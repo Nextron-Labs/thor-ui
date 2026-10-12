@@ -64,6 +64,11 @@ jobs:
           WIN_CSC_LINK: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_LINK || '' }}
           WIN_CSC_KEY_PASSWORD: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
         run: |
+          # A secret that does not exist arrives as an empty variable, and electron-builder reads an empty CSC_LINK as a certificate
+          # path ("not a file"). Pull request builds skip signing, so only a tag or a manual run shows it. Unset the empty ones.
+          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID WIN_CSC_LINK WIN_CSC_KEY_PASSWORD; do
+            [ -n "${!v}" ] || unset "$v"
+          done
           extra=""
           if [ "$RUNNER_OS" = "macOS" ] && [ -n "$APPLE_TEAM_ID" ]; then extra="-c.mac.notarize=true"; fi
           npx electron-builder ${{ matrix.builder }} --publish never $extra
