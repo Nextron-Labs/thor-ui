@@ -9,7 +9,7 @@ export interface SmokeContext {
   portableError?: string
 }
 
-const base = () => ({ platform: process.platform, arch: process.arch, electron: process.versions.electron, packaged: app.isPackaged })
+const base = () => ({ version: app.getVersion(), platform: process.platform, arch: process.arch, electron: process.versions.electron, packaged: app.isPackaged })
 
 /** Reports a failure that happened before a window existed (for example a read-only portable location). */
 export function writeSmokeFailure(file: string, ctx: SmokeContext) {

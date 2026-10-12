@@ -41,14 +41,14 @@ win:
 portable:
   artifactName: thor-forensic-lab-${version}-win-${arch}-portable.exe
 
-# ---- Linux: AppImage (single file) and a tar.gz of the unpacked folder
+# ---- Linux: AppImage (single file) and a zip of the unpacked folder
 appImage:
   artifactName: thor-forensic-lab-${version}-linux-x64.AppImage # AppImage's own ${arch} would say x86_64
 linux:
   executableName: thor-forensic-lab
   target:
     - { target: AppImage, arch: [x64] }
-    - { target: tar.gz, arch: [x64] }
+    - { target: zip, arch: [x64] }
   category: Utility
 
 # ---- macOS: zip of the .app. Signing and notarization switch on from CI secrets (docs/releasing.md).

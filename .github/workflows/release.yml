@@ -2,10 +2,17 @@ name: Release
 
 # Runs when a version tag (v0.2.0) is pushed, or by hand. Builds the portable packages on their native OS, launches them,
 # and (for tags) drafts a GitHub Release with checksums. A draft is published only after the validation on real hardware
-# described in docs/releasing.md.
+# described in docs/releasing.md. A pull request that changes the packaging builds and launches every package too (nothing is
+# released), so the first time a release is built is never the release itself.
 on:
   push:
     tags: ['v*']
+  pull_request:
+    paths:
+      - electron-builder.yml
+      - .github/workflows/release.yml
+      - scripts/smoke-test.mjs
+      - package.json
   workflow_dispatch:
 
 permissions:
@@ -80,10 +87,28 @@ jobs:
             xvfb-run -a node scripts/smoke-test.mjs dist/thor-forensic-lab-*-linux-x64.AppImage # name set in electron-builder.yml
           fi
 
+      - name: The release files are all there
+        shell: bash
+        run: |
+          # Only ZIP archives and single executables are released (electron-builder also writes .blockmap files, which are not).
+          cd dist
+          case "$RUNNER_OS" in
+            Windows) want="thor-forensic-lab-*-win-x64-portable.exe thor-forensic-lab-*-win-x64.zip" ;;
+            Linux) want="thor-forensic-lab-*-linux-x64.AppImage thor-forensic-lab-*-linux-x64.zip" ;;
+            macOS) want="thor-forensic-lab-*-mac-arm64.zip" ;;
+          esac
+          for pattern in $want; do
+            ls $pattern > /dev/null 2>&1 || { echo "Missing: $pattern"; exit 1; }
+          done
+          ls -la thor-forensic-lab-*.zip thor-forensic-lab-*.exe thor-forensic-lab-*.AppImage 2> /dev/null || true
+
       - uses: actions/upload-artifact@v4
         with:
           name: thor-forensic-lab-${{ matrix.name }}
-          path: dist/thor-forensic-lab-*
+          path: |
+            dist/thor-forensic-lab-*.zip
+            dist/thor-forensic-lab-*.exe
+            dist/thor-forensic-lab-*.AppImage
           if-no-files-found: error
 
   release:
@@ -96,6 +121,7 @@ jobs:
       id-token: write # build provenance
       attestations: write
     steps:
+      - uses: actions/checkout@v4 # the release notes are in the repository
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -113,4 +139,9 @@ jobs:
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "THOR Forensic Lab $GITHUB_REF_NAME"
+        shell: bash
+        run: |
+          # docs/releases/<tag>.md holds the written notes; without one, GitHub generates them from the merged pull requests.
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [ -f "$notes" ]; then source=(--notes-file "$notes"); else source=(--generate-notes); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft "${source[@]}" --title "THOR Forensic Lab ${GITHUB_REF_NAME#v}"
