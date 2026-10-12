@@ -4,21 +4,58 @@
 
 # THOR Forensic Lab UI
 
-Local Electron + React + TypeScript app to configure, run and monitor THOR `--lab` scans of mounted evidence directories on Windows and Linux (developed and exercised on macOS).
+A desktop app for Windows, Linux and macOS that sets up, runs and watches THOR 11 `--lab` scans of mounted evidence: several scans at once, with findings, progress, CPU and memory, and what every thread is doing, all live in one window.
 
-## What it does
-- **Set up THOR on first start.** A setup dialog asks for the folder that holds the THOR program and, if that folder has no license file, for a Forensic Lab license to import. THOR is not bundled.
-- **Scans** are listed with state, findings, scan issues, threads, memory and an **Open** button. Several scans run at the same time, each in its own results folder.
-- **CPU budget.** One number says how many threads all scans may use together. A new scan starts with that many threads, the budget caps what running scans use between them, and it can be changed while they run. See [Threads and the CPU budget](#threads-and-the-cpu-budget).
-- **Activity** tab of a scan: what every thread is working on, memory and CPU over time, and a way to **skip an element** a thread is stuck on without stopping the scan. See [Skipping an element](#skipping-an-element-a-thread-is-stuck-on).
-- **Audit trail** (very detailed, 400 MB to 8 GB per scanned system) can be switched on in Settings. The other outputs (JSON log, HTML report, text log, CSV) are always written.
-
-## Demo
 <p align="center">
   <a href="docs/demo/thor-ui-demo.mp4"><img src="docs/demo/thor-ui-demo-poster.jpg" alt="Play the demo video: THOR UI scanning a mounted Windows 11 disk image" width="860"></a>
 </p>
 
-A five-minute tour ([watch the video](docs/demo/thor-ui-demo.mp4), 7 MB, no sound): a Windows 11 disk image is mounted read-only and scanned with real THOR through the app. It shows the first-run set-up, pointing the app at the mounted folders and mapping them back to `C:\`, live progress and findings, what every thread is doing, two scans sharing the CPU budget, triage down to the reasons and the raw record, scan issues, the exact THOR command, the results folder and Settings. Nothing is mocked. The captions and callouts are drawn into the recording by `scripts/demo/` (see [scripts/demo/README.md](scripts/demo/README.md)), which can record it again against another image.
+A five-minute tour ([watch the video](docs/demo/thor-ui-demo.mp4), 7 MB, no sound): a Windows 11 disk image is mounted read-only and scanned with real THOR through the app. Nothing is mocked.
+
+## Why use it instead of the command line?
+
+THOR on the command line is powerful, but a forensic lab run is long, and while it runs the console tells you little: lines scroll past, the findings are in a log you have to open or grep, and you cannot tell what the scanner is busy with or whether it is stuck. Running several images in parallel means several terminals competing for the same CPU. This app keeps THOR doing the scanning and adds what the console cannot give you:
+
+- **One place for all your scans.** Queue, run, cancel and reopen scans of several images side by side. Each scan has its own results folder with predictable file names, and earlier scans are still listed after a restart.
+- **See findings while the scan runs.** Alerts, warnings and notices appear as THOR logs them, sortable and filterable, each with its reasons and the raw record. No waiting for the HTML report, no `jq` on a JSONL file.
+- **Know where the scan stands.** Progress, elapsed time, findings counts and scan issues at a glance, for every scan.
+- **Control the CPU of running scans.** THOR fixes the number of threads at start. The app gives all scans one shared CPU budget that you can change while they run.
+- **Rescue a scan instead of restarting it.** When one thread is stuck on a huge or pathological file, skip just that element and let the rest of the scan carry on.
+- **No command line to assemble.** A form builds the THOR call, including the path mapping of a mounted image back to `C:\` or `/`, checks it before the start, and shows the exact command it ran.
+
+## Features the command line does not have
+
+| | Command line | THOR UI |
+| --- | --- | --- |
+| **Several scans** | one per terminal, managed by hand | a Scans list with state, findings, scan issues, threads and memory; a queue with a limit on concurrent scans |
+| **CPU use** | `--threads` fixed at start; parallel scans fight over the cores | one **CPU budget** shared by all running scans, changeable live; overcommitted scans are flagged ([details](#threads-and-the-cpu-budget)) |
+| **Performance** | none | **memory and CPU graphs** of every scan over time, with the active CPU limit drawn in |
+| **What the threads do** | not visible | **Activity** lists every thread with the element it is on, for how long, its size and step; long-running elements are marked *Hanging?* |
+| **A stuck element** | wait, or kill the whole scan | **Skip** that one element (or its whole archive) from one thread; the skip is recorded under Scan issues ([details](#skipping-an-element-a-thread-is-stuck-on)) |
+| **Findings** | scroll the console, open the report, or grep the JSON log | live findings table: filter by level and module, search, sort by score; a details panel with reasons, context and raw JSON |
+| **Scan issues** | mixed into the log | errors and warnings about the scan itself, kept apart from findings |
+| **Progress** | text lines | a progress bar that counts files, never claims 100 % early, and keeps the reached coverage after a cancel |
+| **Evidence paths** | write `--path-remap` by hand | pick the mounted folder and its original location; findings show the original paths |
+| **Reproducibility** | your shell history | each scan keeps its configuration, the exact THOR command (copyable), THOR's console output and a manifest |
+| **Set-up** | find THOR, place the license | a first-start dialog checks the THOR folder and imports and verifies the Forensic Lab license |
+
+## Getting started
+
+1. **Download** the build for your system from the [**Releases page**](https://github.com/Nextron-Labs/thor-ui/releases) (take the latest release). Pick one file:
+
+   | System | File |
+   | --- | --- |
+   | Windows x64 | `thor-ui.exe` (single executable) or `thor-ui-<version>-win-x64.zip` (unpacked) |
+   | Linux x64 | `thor-ui.AppImage` (single executable) or `thor-ui-<version>-linux-x64.zip` (unpacked) |
+   | macOS (Apple silicon) | `thor-ui-<version>-mac-arm64.zip` (contains `THOR Forensic Lab.app`) |
+
+   Check it against `SHA256SUMS.txt` from the same release (`sha256sum -c SHA256SUMS.txt`, on macOS `shasum -a 256 -c SHA256SUMS.txt`).
+2. **Put it in its own, writable folder.** Nothing is installed: the app keeps its settings and default results in a `ThorLabData` folder beside it. On macOS move the `.app` out of Downloads first (not into `/Applications`).
+3. **Start it.** The builds are not signed yet. On Windows, SmartScreen warns on the first start: *More info*, then *Run anyway*. On Linux, `chmod +x thor-ui.AppImage` first. On macOS, open the app with a right-click, or run `xattr -dr com.apple.quarantine "THOR Forensic Lab.app"`; grant it Full Disk Access if it has to read protected locations.
+4. **Point it at THOR.** THOR is not included. You need **THOR 11** and a **Forensic Lab license** issued for this workstation's host name. The setup dialog asks for the THOR folder and, if it holds no license, for the license file ([details](#first-start)).
+5. **Start a scan.** Mount the evidence read-only, open **New scan**, choose the mounted folder, optionally map it to its original location (`C:\`, `/`), and start. Findings, progress and Activity fill in while it runs.
+
+Release notes for each version are in [docs/releases/](docs/releases/).
 
 ## Screenshots
 Taken from the running app (`docs/screenshots/`, the scripts that produce them are listed under *Testing the real app*).
@@ -32,7 +69,7 @@ Taken from the running app (`docs/screenshots/`, the scripts that produce them a
 | ![A thread that may be hanging](docs/screenshots/27-activity-hanging-simulated.png) | ![Skip dialog](docs/screenshots/28-skip-dialog-simulated.png) |
 | An element in progress for 21 minutes (simulated scanner) | Skip the entry or the whole archive (simulated scanner) |
 
-## Run
+## Building from source
 ```bash
 npm install
 npm run dev        # development
