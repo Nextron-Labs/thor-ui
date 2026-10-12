@@ -1,0 +1,193 @@
+// Shared helpers for driving the real Electron app with Playwright (isolated user data, real THOR).
+import { _electron as electron } from 'playwright-core'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+export const HOME = os.homedir()
+export const THOR_DIR = process.env.THOR_DIR ?? path.join(HOME, 'Downloads', 'thor-osx-11.0.0')
+export const REAL_RUN = process.env.REAL_RUN ?? path.join(HOME, 'Documents', 'THOR Lab Results', fs.readdirSync(path.join(HOME, 'Documents', 'THOR Lab Results')).find((d) => d.startsWith('test_')) ?? '')
+
+export function makeSandbox({ seedRealRun = true, settings = {} } = {}) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-e2e-'))
+  const user = path.join(base, 'user')
+  const results = path.join(base, 'results')
+  fs.mkdirSync(user, { recursive: true })
+  fs.mkdirSync(results, { recursive: true })
+  fs.writeFileSync(path.join(user, 'settings.json'), JSON.stringify({ thorDir: THOR_DIR, resultsDir: results, maxConcurrent: 2, threadBudget: 8, ...settings }))
+  if (seedRealRun && fs.existsSync(path.join(REAL_RUN, 'run.json'))) {
+    // Copy of a real earlier scan; paths inside the manifest are rewritten so the original is never touched.
+    const dest = path.join(results, path.basename(REAL_RUN))
+    fs.mkdirSync(dest)
+    for (const f of ['thor.jsonl', 'thor.log', 'process-output.txt']) if (fs.existsSync(path.join(REAL_RUN, f))) fs.copyFileSync(path.join(REAL_RUN, f), path.join(dest, f))
+    const m = JSON.parse(fs.readFileSync(path.join(REAL_RUN, 'run.json'), 'utf8'))
+    m.config.outputDir = dest
+    m.jsonPath = path.join(dest, 'thor.jsonl')
+    delete m.reportPath
+    fs.writeFileSync(path.join(dest, 'run.json'), JSON.stringify(m, null, 2))
+  }
+  return { base, user, results }
+}
+
+export async function launch(sb, { hidden = true, env = {} } = {}) {
+  const app = await electron.launch({
+    args: [root],
+    cwd: root,
+    env: { ...process.env, THORLAB_USER_DATA: sb.user, ...(hidden ? { THORLAB_E2E_HIDDEN: '1' } : {}), ...env }
+  })
+  const page = await app.firstWindow()
+  page.errors = []
+  page.on('console', (m) => {
+    if (m.type() === 'error') {
+      console.log('[renderer console error]', m.text().slice(0, 300))
+      page.errors.push(m.text())
+    }
+  })
+  page.on('pageerror', (e) => {
+    console.log('[renderer page error]', e.message)
+    page.errors.push(e.message)
+  })
+  await page.waitForSelector('.shell', { timeout: 20000 })
+  return { app, page }
+}
+
+export const setSize = (app, w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [w, h]).then(() => new Promise((r) => setTimeout(r, 400)))
+export const go = async (page, hash) => {
+  await page.evaluate((h) => (window.location.hash = h), hash)
+  await new Promise((r) => setTimeout(r, 500))
+}
+export const shot = (page, name) => page.screenshot({ path: path.join(root, 'docs', 'screenshots', `${name}.png`) })
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+export async function waitFor(pred, { timeout = 120000, interval = 700, label = 'condition' } = {}) {
+  const t = Date.now()
+  for (;;) {
+    const v = await pred()
+    if (v) return v
+    if (Date.now() - t > timeout) throw new Error(`timeout waiting for ${label}`)
+    await sleep(interval)
+  }
+}
+export const listRuns = (page) => page.evaluate(() => window.lab.runs())
+export const runById = async (page, id) => (await listRuns(page)).find((r) => r.config.id === id)
+
+/** A stand-in "THOR" that reports a version but fails when asked to scan, to exercise the Failed state through the real runner. */
+export function makeFailingThor(sb) {
+  const dir = path.join(sb.base, 'failing-thor')
+  fs.mkdirSync(dir, { recursive: true })
+  const script = `#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "THOR 11.0.0-dev.standin"
+  echo "Build standin (2026-01-01 00:00:00) (darwin, arm64)"
+  exit 0
+fi
+echo "FATAL: signature database could not be opened" >&2
+exit 3
+`
+  for (const n of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(dir, n), script, { mode: 0o755 })
+  return dir
+}
+
+/** Measured WCAG contrast of every visible text node and of control boundaries, from the actual rendered styles. */
+export async function audit(page) {
+  return page.evaluate(() => {
+    const parse = (c) => {
+      const m = /rgba?\(([^)]+)\)/.exec(c)
+      if (!m) return null
+      const p = m[1].split(/[,\s/]+/).filter(Boolean).map(Number)
+      return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1]
+    }
+    const over = (fg, bg) => [fg[0] * fg[3] + bg[0] * (1 - fg[3]), fg[1] * fg[3] + bg[1] * (1 - fg[3]), fg[2] * fg[3] + bg[2] * (1 - fg[3])]
+    const lum = ([r, g, b]) => {
+      const f = (v) => ((v /= 255) <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4))
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b)
+    }
+    const ratio = (a, b) => {
+      const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x)
+      return (hi + 0.05) / (lo + 0.05)
+    }
+    const bgOf = (el) => {
+      const chain = []
+      for (let e = el; e; e = e.parentElement) chain.unshift(e)
+      let bg = [8, 15, 20]
+      for (const e of chain) {
+        const c = parse(getComputedStyle(e).backgroundColor)
+        if (c && c[3] > 0) bg = over(c, bg)
+      }
+      return bg
+    }
+    const opacityOf = (el) => {
+      let o = 1
+      for (let e = el; e; e = e.parentElement) o *= Number(getComputedStyle(e).opacity)
+      return o
+    }
+    const visible = (el) => {
+      const r = el.getBoundingClientRect()
+      if (r.width < 1 || r.height < 1) return false
+      for (let e = el; e; e = e.parentElement) {
+        const s = getComputedStyle(e)
+        if (s.visibility === 'hidden' || s.display === 'none') return false
+      }
+      return true
+    }
+    const text = []
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+    const seen = new Set()
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const el = n.parentElement
+      if (!el || !n.textContent.trim() || seen.has(el) || !visible(el) || el.closest('[disabled],[aria-disabled=true]') || el.closest('.sr-only')) continue
+      seen.add(el)
+      const s = getComputedStyle(el)
+      const col = parse(s.color)
+      const bg = bgOf(el)
+      const o = opacityOf(el)
+      const fg = over([col[0], col[1], col[2], col[3] * o], bg)
+      const size = parseFloat(s.fontSize)
+      const bold = Number(s.fontWeight) >= 700
+      const large = size >= 24 || (size >= 18.66 && bold)
+      const r = ratio(fg, bg)
+      text.push({ t: n.textContent.trim().slice(0, 40), cls: el.className?.toString().slice(0, 40), ratio: Math.round(r * 100) / 100, need: large ? 3 : 4.5, size })
+    }
+    const controls = []
+    for (const el of document.querySelectorAll('.input,.select,.textarea,.btn:not(.btn--primary):not(.btn--ghost):not(.btn--danger),.chip,.check input')) {
+      if (el.readOnly) continue // display field, not an interactive control
+      if (!visible(el) || el.disabled) continue
+      const s = getComputedStyle(el)
+      const bc = parse(s.borderTopColor)
+      if (!bc || bc[3] === 0 || parseFloat(s.borderTopWidth) === 0) continue
+      const parentBg = bgOf(el.parentElement)
+      controls.push({ cls: el.className.toString().slice(0, 30), ratio: Math.round(ratio(over(bc, parentBg), parentBg) * 100) / 100 })
+    }
+    return { text, controls }
+  })
+}
+export function summarizeAudit(name, a) {
+  const failText = a.text.filter((x) => x.ratio < x.need)
+  const failCtl = a.controls.filter((x) => x.ratio < 3 && !/chip/.test(x.cls)) // unselected chips are grouped, labelled controls with a visible text label
+  const min = Math.min(...a.text.map((x) => x.ratio))
+  console.log(`[contrast] ${name}: ${a.text.length} text items, min ${min}; text failures ${failText.length}; control-border failures ${failCtl.length}`)
+  for (const f of failText.slice(0, 8)) console.log('   text', JSON.stringify(f))
+  for (const f of failCtl.slice(0, 5)) console.log('   control', JSON.stringify(f))
+  return { failText, failCtl }
+}
+
+/** Fails the run as soon as the renderer has reported an error, so problems are not hidden behind later steps. */
+export function assertClean(page, where) {
+  if (page.errors.length) throw new Error(`renderer reported ${page.errors.length} error(s) at ${where}: ${page.errors[0]}`)
+}
+
+/** Cancels any scan that is still active, waits for it to end, then closes the app. The app asks before quitting with scans running, which would block. */
+export async function closeApp(app, page) {
+  try {
+    await page.evaluate(async () => {
+      const active = (await window.lab.runs()).filter((r) => ['Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state))
+      await Promise.all(active.map((r) => window.lab.cancel(r.config.id)))
+    })
+    await waitFor(async () => (await page.evaluate(() => window.lab.runs())).every((r) => !['Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state)), { timeout: 40000, interval: 500, label: 'scans to end' })
+  } catch {
+    /* closing anyway */
+  }
+  await app.close()
+}

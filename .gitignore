@@ -2,3 +2,6 @@ node_modules
 out
 dist
 .DS_Store
+
+# Release builds
+build/THIRD-PARTY-NOTICES.txt

@@ -2,9 +2,12 @@ import fs from 'node:fs'
 import { StringDecoder } from 'node:string_decoder'
 
 export interface TailHandlers {
-  onRecord(obj: unknown, raw: string, offset: number): void
+  /** `offset` and `length` locate the record (without its line ending) in the file, in bytes. */
+  onRecord(obj: unknown, raw: string, offset: number, length: number): void
   /** A complete (newline-terminated) line that is not valid JSON. */
   onMalformed(raw: string, offset: number): void
+  /** The file was replaced or truncated and is being re-read from the start; discard data derived from it. */
+  onReset?(): void
 }
 
 /**
@@ -75,6 +78,7 @@ export class JsonlTailer {
     this.pendingStart = 0
     this.decoder = new StringDecoder('utf8')
     this.resets++
+    this.h.onReset?.()
   }
 
   private consume(text: string, _chunkStart: number) {
@@ -93,7 +97,7 @@ export class JsonlTailer {
         this.h.onMalformed(line, lineOffset)
         continue
       }
-      this.h.onRecord(obj, line, lineOffset)
+      this.h.onRecord(obj, line, lineOffset, Buffer.byteLength(line))
     }
   }
 }

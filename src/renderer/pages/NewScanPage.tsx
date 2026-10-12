@@ -1,0 +1,300 @@
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, FolderOpen, Plus, X } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
+import { hrefFor, navigate } from '../lib/router'
+import { useLab } from '../lib/store'
+import { Banner } from '../ui/Banner'
+import { Button, LinkButton } from '../ui/Button'
+import { Checkbox, Field } from '../ui/Field'
+import { Ic } from '../ui/Ic'
+
+const trimSep = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase()
+/** Display hint only; the real checks run in the main process. */
+const isScanned = (current: string, roots: string[]) => {
+  const c = trimSep(current)
+  return !!c && roots.some((r) => {
+    const t = trimSep(r)
+    return !!t && (c === t || c.startsWith(t + '/') || c.startsWith(t + '\\'))
+  })
+}
+
+export function NewScanPage() {
+  const lab = useLab()
+  const { settings, scanner, license, capabilities } = lab
+  const cores = capabilities.cpuCores
+  const [host, setHost] = useState('')
+  const [roots, setRoots] = useState<string[]>([''])
+  const [mappings, setMappings] = useState<PathMapping[]>([])
+  const [targetOs, setTargetOs] = useState<TargetOs>('auto')
+  const [advanced, setAdvanced] = useState(false)
+  // Empty means automatic: the scan starts with the CPU budget.
+  const [threads, setThreads] = useState('')
+  const [sizeLimit, setSizeLimit] = useState('')
+  const [excludes, setExcludes] = useState('')
+  const [audit, setAudit] = useState(settings.auditTrail)
+  const [issues, setIssues] = useState<ValidationIssue[]>([])
+  const [attempted, setAttempted] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const hostRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    if (scanner?.ok) void lab.ensureLicense()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scanner?.ok])
+
+  const threadsOk = threads === '' || (/^\d+$/.test(threads) && Number(threads) >= 1 && Number(threads) <= 256)
+  const draft = useMemo<ScanDraft>(
+    () => ({
+      sourceHostname: host,
+      roots: roots.map((r) => r.trim()).filter(Boolean),
+      mappings: mappings.filter((m) => m.current.trim() || m.original.trim()),
+      targetOs,
+      threads: threads !== '' && threadsOk ? Number(threads) : undefined,
+      fileSizeLimit: sizeLimit.trim() || undefined,
+      excludePaths: excludes.split('\n').map((s) => s.trim()).filter(Boolean),
+      auditTrail: audit
+    }),
+    [host, roots, mappings, targetOs, threads, threadsOk, sizeLimit, excludes, audit]
+  )
+
+  // After the first attempt, keep messages current while the user fixes things.
+  useEffect(() => {
+    if (!attempted) return
+    const t = window.setTimeout(() => window.lab.validate(draft).then(setIssues), 250)
+    return () => window.clearTimeout(t)
+  }, [attempted, draft])
+
+  const blocked = !scanner?.ok ? 'scanner' : license.status === 'invalid' ? 'license' : null
+  /** Message for one entry (matched by index) or for a single field; group-level messages are shown once, below the group. */
+  const err = (field: ValidationIssue['field'], index?: number) => issues.find((i) => i.field === field && i.index === index)?.message
+  const groupErr = (field: ValidationIssue['field']) => issues.filter((i) => i.field === field && i.index === undefined && field !== 'sourceHostname' && field !== 'outputDir')
+
+  const pick = async (title: string) => window.lab.pickFolder(title)
+
+  const start = async () => {
+    setAttempted(true)
+    if (!threadsOk) {
+      setAdvanced(true)
+      return
+    }
+    setBusy(true)
+    const r = await window.lab.start(draft)
+    setBusy(false)
+    if (r.summary) navigate({ name: 'run', id: r.summary.config.id, tab: 'findings' })
+    else {
+      setIssues(r.issues)
+      if (r.issues.some((i) => i.field === 'sourceHostname')) hostRef.current?.focus()
+    }
+  }
+
+  const problemCount = issues.length + (threadsOk ? 0 : 1)
+  const rootsForMap = roots.map((r) => r.trim()).filter(Boolean)
+
+  return (
+    <div className="page page--form">
+      <a className="backlink" href={hrefFor({ name: 'scans' })}>
+        <Ic as={ArrowLeft} size={14} />
+        Scans
+      </a>
+      <h1 className="h1" style={{ marginBottom: 'var(--s-4)' }}>
+        New scan
+      </h1>
+
+      {blocked === 'scanner' && (
+        <div style={{ marginBottom: 'var(--s-4)' }}>
+          <Banner tone="error" title="THOR isn’t set up" actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>}>
+            Choose the folder that contains THOR before starting a scan.
+          </Banner>
+        </div>
+      )}
+      {blocked === 'license' && (
+        <div style={{ marginBottom: 'var(--s-4)' }}>
+          <Banner tone="error" title="No usable license for this workstation" actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>}>
+            THOR can’t run a Lab scan on {scanner?.workstationHostname} without a valid license. Import one in Settings.
+          </Banner>
+        </div>
+      )}
+
+      <section className="section" aria-labelledby="sec-source">
+        <div className="section__head">
+          <h2 className="h2" id="sec-source">
+            Source system
+          </h2>
+        </div>
+        <Field label="Source host name or evidence label" help="Written into this scan’s results, for example WKS001. Your workstation’s own name is never used." error={issues.find((i) => i.field === 'sourceHostname')?.message}>
+          {(p) => <input {...p} ref={hostRef} className="input" value={host} onChange={(e) => setHost(e.target.value)} placeholder="WKS001" autoComplete="off" />}
+        </Field>
+      </section>
+
+      <section className="section" aria-labelledby="sec-evidence">
+        <div className="section__head">
+          <h2 className="h2" id="sec-evidence">
+            Evidence directories
+          </h2>
+          <p className="meta">Everything inside these directories is scanned. Mount disk images read-only before selecting them.</p>
+        </div>
+        {roots.map((r, i) => (
+          <Field key={i} label={roots.length > 1 ? `Evidence directory ${i + 1}` : 'Evidence directory'} error={err('roots', i)} invalid={i === 0 && groupErr('roots').length > 0}>
+            {(p) => (
+              <div className="input-row">
+                <input {...p} className="input input--mono" value={r} onChange={(e) => setRoots(roots.map((x, j) => (j === i ? e.target.value : x)))} placeholder="/Volumes/image1" spellCheck={false} />
+                <Button icon={FolderOpen} onClick={async () => {
+                  const d = await pick('Evidence directory')
+                  if (d) setRoots(roots.map((x, j) => (j === i ? d : x)))
+                }}>
+                  Choose…
+                </Button>
+                {roots.length > 1 && <Button variant="ghost" iconOnly icon={X} aria-label={`Remove evidence directory ${i + 1}`} onClick={() => setRoots(roots.filter((_, j) => j !== i))} />}
+              </div>
+            )}
+          </Field>
+        ))}
+        {groupErr('roots').map((i, k) => (
+          <div className="field__error" key={k} role="alert">
+            <Ic as={CircleAlert} size={14} />
+            {i.message}
+          </div>
+        ))}
+        <div>
+          <Button size="sm" icon={Plus} onClick={() => setRoots([...roots, ''])}>
+            Add another directory
+          </Button>
+        </div>
+      </section>
+
+      <section className="section" aria-labelledby="sec-map">
+        <div className="section__head">
+          <h2 className="h2" id="sec-map">
+            Original locations <span className="muted" style={{ fontWeight: 400 }}>(optional)</span>
+          </h2>
+          <p className="meta">Tells THOR where a directory was on the source system, so findings show paths like C:\Windows instead of the mount path. A mapping never adds a directory to the scan.</p>
+        </div>
+        {mappings.length === 0 && <p className="muted">No mapping. Findings show paths as they appear on this workstation.</p>}
+        {mappings.map((m, i) => {
+          const scanned = isScanned(m.current, rootsForMap)
+          const e = err('mappings', i)
+          return (
+            <div key={i}>
+              <div className="pair">
+                <Field label="Local evidence directory">
+                  {(p) => (
+                    <div className="input-row">
+                      <input {...p} className="input input--mono" list="map-roots" value={m.current} onChange={(ev) => setMappings(mappings.map((x, j) => (j === i ? { ...x, current: ev.target.value } : x)))} spellCheck={false} />
+                      <Button iconOnly icon={FolderOpen} aria-label="Choose local evidence directory" onClick={async () => {
+                        const d = await pick('Local evidence directory')
+                        if (d) setMappings(mappings.map((x, j) => (j === i ? { ...x, current: d } : x)))
+                      }} />
+                    </div>
+                  )}
+                </Field>
+                <div className="pair__arrow" aria-hidden="true">
+                  <Ic as={ArrowRight} />
+                </div>
+                <Field label="Original location" error={e}>
+                  {(p) => <input {...p} className="input input--mono" value={m.original} placeholder="C:\ or /" onChange={(ev) => setMappings(mappings.map((x, j) => (j === i ? { ...x, original: ev.target.value } : x)))} spellCheck={false} />}
+                </Field>
+                <Button variant="ghost" iconOnly icon={X} aria-label={`Remove mapping ${i + 1}`} onClick={() => setMappings(mappings.filter((_, j) => j !== i))} />
+              </div>
+              {m.current.trim() && (
+                <div style={{ marginTop: 'var(--s-1)' }}>
+                  {scanned ? <span className="badge badge--success">Scanned directory</span> : <span className="badge badge--warning">Reference only – not scanned</span>}
+                </div>
+              )}
+            </div>
+          )
+        })}
+        <datalist id="map-roots">
+          {rootsForMap.map((r) => (
+            <option key={r} value={r} />
+          ))}
+        </datalist>
+        {groupErr('mappings').map((i, k) => (
+          <div className="field__error" key={k} role="alert">
+            <Ic as={CircleAlert} size={14} />
+            {i.message}
+          </div>
+        ))}
+        <div>
+          <Button size="sm" icon={Plus} onClick={() => setMappings([...mappings, { current: rootsForMap.length === 1 ? rootsForMap[0] : '', original: '' }])}>
+            Add original location
+          </Button>
+        </div>
+      </section>
+
+      <section className="section" aria-labelledby="sec-results">
+        <div className="section__head">
+          <h2 className="h2" id="sec-results">
+            Results
+          </h2>
+        </div>
+        <Field label="Results folder" help={<>Each scan gets its own subfolder. Change the location in <a href={hrefFor({ name: 'settings' })}>Settings</a>.</>} error={issues.find((i) => i.field === 'outputDir')?.message}>
+          {(p) => <input {...p} className="input input--mono" readOnly value={settings.resultsDir} />}
+        </Field>
+        {audit && (
+          <p className="notice-line">
+            <Ic as={CircleAlert} size={16} className="status--warn" />
+            <span>
+              The audit trail is on for this scan and needs roughly 400 MB to 8 GB of disk space. {settings.auditTrail ? 'It is on by default; change that in ' : 'Turn it off under Advanced, or change the default in '}
+              <a href={hrefFor({ name: 'settings' })}>Settings</a>.
+            </span>
+          </p>
+        )}
+      </section>
+
+      <section className="section" aria-labelledby="sec-adv">
+        <button className="disclosure" id="sec-adv" aria-expanded={advanced} aria-controls="adv-body" onClick={() => setAdvanced(!advanced)}>
+          <Ic as={advanced ? ChevronDown : ChevronRight} />
+          Advanced
+        </button>
+        {advanced && (
+          <div id="adv-body" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--s-4)' }}>
+            <Field label="Source operating system" help="Normally detected from the original locations.">
+              {(p) => (
+                <select {...p} className="select" style={{ maxWidth: 280 }} value={targetOs} onChange={(e) => setTargetOs(e.target.value as TargetOs)}>
+                  <option value="auto">Detect automatically</option>
+                  <option value="Windows">Windows</option>
+                  <option value="Linux">Linux</option>
+                </select>
+              )}
+            </Field>
+            <Field
+              label="Threads for this scan"
+              optional
+              help={
+                <>
+                  Leave empty to use the CPU budget ({settings.threadBudget} {settings.threadBudget === 1 ? 'thread' : 'threads'}). A lower number keeps this scan from using more than that many cores, which leaves more for other scans. THOR cannot change it once the scan has started; the budget on the Scans page can.
+                  {threadsOk && threads !== '' && Number(threads) > cores && ` This is more than the ${cores} cores of this computer, which only helps on slow storage.`}
+                </>
+              }
+              error={threadsOk ? undefined : 'Enter a whole number from 1 to 256, or leave it empty'}
+            >
+              {(p) => <input {...p} className="input input--num" inputMode="numeric" value={threads} onChange={(e) => setThreads(e.target.value)} placeholder={`Automatic (${settings.threadBudget})`} />}
+            </Field>
+            <Field label="File size limit" optional help="Files larger than this are skipped. That reduces coverage; the limit is recorded with the scan.">
+              {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder="Default" />}
+            </Field>
+            <Field label="Exclude paths" optional help="Regular expressions matched against the original path, one per line. Exclusions reduce coverage and are recorded with the scan.">
+              {(p) => <textarea {...p} className="textarea" rows={3} value={excludes} onChange={(e) => setExcludes(e.target.value)} spellCheck={false} />}
+            </Field>
+            <Checkbox
+              checked={audit}
+              onChange={setAudit}
+              label="Write an audit trail"
+              help="Records every assessment, including clean files. Needs roughly 400 MB to 8 GB of disk space per scanned system. The default comes from Settings."
+            />
+          </div>
+        )}
+      </section>
+
+      <div className="formactions">
+        <span className="formactions__msg" role="status">
+          {attempted && problemCount > 0 ? `${problemCount} ${problemCount === 1 ? 'problem needs' : 'problems need'} your attention.` : ''}
+        </span>
+        <LinkButton href={hrefFor({ name: 'scans' })}>Cancel</LinkButton>
+        <Button variant="primary" loading={busy} disabled={!!blocked} onClick={start}>
+          Start scan
+        </Button>
+      </div>
+    </div>
+  )
+}

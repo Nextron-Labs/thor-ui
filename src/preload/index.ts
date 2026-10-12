@@ -17,6 +17,17 @@ contextBridge.exposeInMainWorld('lab', {
   findings: (id: string, q: unknown) => call('run:findings', id, q),
   issues: (id: string) => call('run:issues', id),
   command: (id: string) => call('run:command', id),
+  finding: (id: string, seq: number) => call('run:finding', id, seq),
+  reasons: (id: string, seq: number, q: unknown) => call('run:reasons', id, seq, q),
+  raw: (id: string, seq: number) => call('run:raw', id, seq),
+  diagnostics: (id: string) => call('run:diagnostics', id),
+  progress: (id: string) => call('run:progress', id),
+  usage: (id: string) => call('run:usage', id),
+  workers: (id: string) => call('run:workers', id),
+  skip: (id: string, taskId: string) => call('run:skip', id, taskId),
+  copy: (text: string) => call('app:copy', text),
+  capabilities: () => call('app:capabilities'),
+  freeSpace: (dir: string) => call('app:freeSpace', dir),
   open: (id: string, what: 'folder' | 'report') => call('run:open', id, what),
   onUpdate: (cb: (s: unknown) => void) => {
     const h = (_: unknown, s: unknown) => cb(s)

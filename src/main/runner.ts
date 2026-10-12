@@ -2,44 +2,102 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
-import type { FindingRow, IssueRow, RunConfig, RunState, RunSummary, Settings, Severity } from '../shared/types'
+import { formatDuration } from '../shared/format'
+import { clampThreads, cpuCeiling } from '../shared/resources'
+import { toLevels } from '../shared/workers'
+import type {
+  FindingDetail,
+  FindingPage,
+  FindingQuery,
+  IssueRow,
+  ProgressDetail,
+  ReasonsPage,
+  RunConfig,
+  RunDiagnostics,
+  RunResources,
+  RunState,
+  RunSummary,
+  Settings,
+  SkipResult,
+  UsageSeries,
+  WorkersSnapshot
+} from '../shared/types'
 import { buildArgs, redactedCommand, runPaths } from './args'
-import { classify } from './events'
-import { findBinary } from './thor'
+import { CommandChannel } from './command/channel'
+import { buildDetail, buildReasons, RecordCache } from './detail'
+import { classify, isScanModule } from './events'
+import { FindingStore } from './findings'
+import { applyProgress, idleProgress, markStale, ProgressReader } from './progress'
+import { localPathFor } from './localpath'
 import { JsonlTailer } from './tailer'
-import { idleProgress, markStale } from './progress'
+import { findBinary, supportsCommandPipe, supportsProgressOutput } from './thor'
+import { entryOf, snapshotFromProgress, snapshotFromStatus } from './workers'
+import { cpuCores, formatUsageLine, loadUsage, platformSampler, sampleIntervalMs, UsageHistory, type ProcessUsage, type UsageSampler } from './usage'
 
 const ACTIVE: RunState[] = ['Starting', 'Running', 'Finalizing', 'Cancelling']
-const SEV_ORDER: Record<Severity, number> = { Alert: 0, Warning: 1, Notice: 2 }
+/** Issues this application recorded itself (not read from THOR's log), which have to be stored with the run. */
+const isOwnIssue = (i: IssueRow) => i.origin === 'process' || i.origin === 'launcher' || i.origin === 'user'
 
 interface Handle {
   summary: RunSummary
-  findings: FindingRow[]
+  store: FindingStore
   issues: IssueRow[]
   tailer?: JsonlTailer
+  progress?: ProgressReader
   child?: ChildProcess
   timer?: NodeJS.Timeout
   watcher?: fs.FSWatcher
-  seq: number
   issueSeq: number
   /** THOR's final "Thor Scan finished" message was seen in the log (verified on 11.0.0-dev.260609). */
   sawFinished?: boolean
+  /** The user asked for this run to stop; THOR's SIGINT messages are then expected, not scan issues. */
+  cancelRequested?: boolean
   killTimer?: NodeJS.Timeout
+  /** Live command channel to THOR (CPU limit, stop). Absent when this THOR build has none or it could not be set up. */
+  channel?: CommandChannel
+  /** Samples of this scan while it runs; afterwards they are read from usage.jsonl. */
+  usage: UsageHistory
+  usageOut?: fs.WriteStream
+  lastUsage?: { at: number; cpuSeconds: number }
+  /** Tasks this application asked THOR to skip (id -> time), so they can be shown as "Skipping" and not be asked for twice. */
+  skipRequested: Map<string, number>
 }
 
-export interface FindingQuery {
-  search?: string
-  severity?: Severity | 'all'
-  offset: number
-  limit: number
+export interface RunManagerOptions {
+  /** Logical CPU cores. Defaults to the cores of this computer. */
+  cores?: number
+  /** Measures THOR's CPU and memory. Defaults to the sampler of this platform. */
+  sampler?: UsageSampler
+  sampleMs?: number
+  /** false runs scans without the live command channel. */
+  command?: boolean
 }
 
 export class RunManager extends EventEmitter {
   private runs = new Map<string, Handle>()
   private queue: string[] = []
+  private records = new RecordCache()
 
-  constructor(private getSettings: () => Settings) {
+  private cores: number
+  private sampler: UsageSampler
+
+  constructor(
+    private getSettings: () => Settings,
+    private opts: RunManagerOptions = {}
+  ) {
     super()
+    this.cores = Math.max(1, opts.cores ?? cpuCores())
+    this.sampler = opts.sampler ?? platformSampler()
+  }
+
+  /** The CPU budget in threads, within what this computer has. */
+  budget() {
+    return clampThreads(this.getSettings().threadBudget, this.cores)
+  }
+
+  /** The CPU limit (percent of the whole computer) that the budget stands for. */
+  ceiling() {
+    return cpuCeiling(this.budget(), this.cores)
   }
 
   list(): RunSummary[] {
@@ -53,7 +111,7 @@ export class RunManager extends EventEmitter {
   command(id: string): string | undefined {
     const h = this.runs.get(id)
     if (!h) return
-    return redactedCommand(findBinary(this.getSettings().thorDir) ?? 'thor', h.summary.config)
+    return redactedCommand(findBinary(this.getSettings().thorDir) ?? 'thor', h.summary.config, { progressOutput: h.summary.progressFile, ...h.summary.launch })
   }
 
   activeCount() {
@@ -65,17 +123,52 @@ export class RunManager extends EventEmitter {
     for (const d of dirs) {
       try {
         const { extraIssues = [], ...s }: RunSummary & { extraIssues?: IssueRow[] } = JSON.parse(fs.readFileSync(path.join(d, 'run.json'), 'utf8'))
+        // The results folder may have moved (a lab drive with a new letter or mount point): trust where the manifest was found.
+        s.config.outputDir = d
+        s.jsonPath = runPaths(s.config).jsonl
+        if (s.reportPath) s.reportPath = fs.existsSync(runPaths(s.config).html) ? runPaths(s.config).html : undefined
         // Counts and log-derived issues are rebuilt from the persisted log; only process/launcher issues are stored.
         s.counts = { Alert: 0, Warning: 0, Notice: 0 }
         s.issueCount = 0
-        if (ACTIVE.includes(s.state) || s.state === 'Queued') {
+        s.issueErrors = 0
+        s.infoAssessments = 0
+        const wasActive = ACTIVE.includes(s.state)
+        if (wasActive || s.state === 'Queued') {
           s.state = 'Interrupted'
           s.partial = true
+          // No end time was recorded. The last write to the log is the last known sign of life, so elapsed time stops there.
+          if (s.startedAt && !s.endedAt) {
+            try {
+              s.endedAt = fs.statSync(s.jsonPath).mtime.toISOString()
+            } catch {
+              s.endedAt = fs.statSync(path.join(d, 'run.json')).mtime.toISOString()
+            }
+          }
         }
-        s.progress = { ...idleProgress(), stale: true }
+        // Keep the last reported coverage of a finished run ("reached 80 of 115 files"); it is no longer live.
+        s.progress = { ...(s.progress ?? idleProgress()), stale: true }
+        // Nothing measured is live any more. What the scan used at its highest is kept; for a scan that was running when the app
+        // closed, the manifest may predate its peak, so that is read back from the samples.
+        if (s.resources) s.resources = { control: 'none', cpuLimit: s.resources.cpuLimit, peakMemoryMiB: s.resources.peakMemoryMiB, sampledAt: s.resources.sampledAt }
+        if (wasActive) {
+          const peak = Math.max(0, ...loadUsage(runPaths(s.config).usage).map((p) => p.mem))
+          if (peak > 0) s.resources = { ...(s.resources ?? { control: 'none' }), peakMemoryMiB: peak }
+        }
         const h = this.newHandle(s)
+        h.cancelRequested = s.state === 'Cancelled'
         for (const i of extraIssues) this.addIssue(h, i)
         await this.replay(h)
+        // THOR keeps running when the app is killed or crashes. If its own completion message is in the log, it finished the scan by itself.
+        if (wasActive && h.sawFinished) {
+          s.partial = false
+          s.state = h.issues.length > 0 ? 'Completed with issues' : 'Completed'
+        }
+        // The manifest only holds progress from the last state change; the progress file has the last report (an interrupted run keeps its coverage).
+        const progressFile = runPaths(s.config).progress
+        if (fs.existsSync(progressFile)) {
+          await new ProgressReader(progressFile, (d) => applyProgress(h.summary.progress, d)).poll().catch(() => undefined)
+          h.summary.progress.stale = true
+        }
         this.persist(h)
       } catch {
         /* skip unreadable manifests */
@@ -84,15 +177,13 @@ export class RunManager extends EventEmitter {
   }
 
   private newHandle(summary: RunSummary): Handle {
-    const h: Handle = { summary, findings: [], issues: [], seq: 0, issueSeq: 0 }
+    const h: Handle = { summary, store: new FindingStore(), issues: [], issueSeq: 0, usage: new UsageHistory(), skipRequested: new Map() }
     this.runs.set(summary.config.id, h)
     return h
   }
 
   private async replay(h: Handle) {
-    const t = this.makeTailer(h)
-    await t.poll()
-    this.recount(h)
+    await this.makeTailer(h).poll()
   }
 
   enqueue(cfg: RunConfig): RunSummary {
@@ -103,6 +194,8 @@ export class RunManager extends EventEmitter {
       state: 'Queued',
       counts: { Alert: 0, Warning: 0, Notice: 0 },
       issueCount: 0,
+      issueErrors: 0,
+      infoAssessments: 0,
       partial: false,
       progress: idleProgress(),
       jsonPath: runPaths(cfg).jsonl
@@ -110,15 +203,16 @@ export class RunManager extends EventEmitter {
     const h = this.newHandle(summary)
     this.queue.push(cfg.id)
     this.persist(h)
+    // Announce the run right away: a scan that has to queue would otherwise be unknown to the UI.
+    this.emit('update', summary)
     this.pump()
     return summary
   }
 
-  private threadsInUse() {
-    return [...this.runs.values()].filter((h) => ACTIVE.includes(h.summary.state)).reduce((n, h) => n + h.summary.config.threads, 0)
-  }
-
-  /** Admit queued runs while both the concurrency limit and the thread budget allow. */
+  /**
+   * Admit queued runs while the concurrency limit allows. Threads do not limit admission: running scans share the CPU budget
+   * (every scan gets the same CPU limit), so a further scan slows the others down instead of having to wait.
+   */
   private pump() {
     const s = this.getSettings()
     while (this.queue.length) {
@@ -128,44 +222,68 @@ export class RunManager extends EventEmitter {
         this.queue.shift()
         continue
       }
-      const fits = this.activeCount() < s.maxConcurrent && (this.activeCount() === 0 || this.threadsInUse() + h.summary.config.threads <= s.threadBudget)
-      if (!fits) break
+      if (this.activeCount() >= Math.max(1, s.maxConcurrent)) break
       this.queue.shift()
-      this.start(h)
+      this.start(h).catch((e) => this.fail(h, `Could not start the scan: ${e?.message ?? e}`))
     }
   }
 
   private makeTailer(h: Handle) {
     h.tailer = new JsonlTailer(h.summary.jsonPath, {
-      onRecord: (obj) => this.onRecord(h, obj),
+      onRecord: (obj, _raw, offset, length) => this.onRecord(h, obj, offset, length),
       onMalformed: (raw, off) =>
-        this.addIssue(h, { origin: 'parser', level: 'Warning', message: `Malformed JSON record at byte ${off}`, detail: raw.slice(0, 500), time: new Date().toISOString() })
+        this.addIssue(h, { origin: 'parser', level: 'Warning', message: `Malformed JSON record at byte ${off}`, detail: raw.slice(0, 500), time: new Date().toISOString() }),
+      onReset: () => {
+        // The log was replaced or truncated: drop what was derived from the old content so nothing is counted twice.
+        h.store.clear()
+        this.records.clear()
+        h.issues = h.issues.filter(isOwnIssue)
+        h.summary.counts = { Alert: 0, Warning: 0, Notice: 0 }
+        h.summary.infoAssessments = 0
+        this.recountIssues(h)
+        this.markDirty(h)
+      }
     })
     return h.tailer
   }
 
-  private onRecord(h: Handle, obj: unknown) {
+  private onRecord(h: Handle, obj: unknown, offset: number, length: number) {
     const ev = classify(obj)
-    if (ev.kind === 'info' && ev.module === 'Report' && ev.message === 'Thor Scan finished') h.sawFinished = true
-    // On SIGINT THOR logs an Error from SignalHandler. When the user asked for the cancel, it is expected, not a scan issue.
-    if (ev.kind === 'issue' && ev.row.module === 'SignalHandler' && h.summary.state === 'Cancelling') return
+    const s = h.summary
     if (ev.kind === 'finding') {
-      h.findings.push({ ...ev.row, seq: h.seq++ })
-      h.summary.counts[ev.row.severity]++
+      h.store.add(ev.row, ev.searchText, offset, length)
+      s.counts[ev.row.severity]++
+      if (isScanModule(ev.row.module) && !s.progress.reporting) s.progress.phase = ev.row.module
+    } else if (ev.kind === 'infoAssessment') {
+      s.infoAssessments++
     } else if (ev.kind === 'issue') {
-      this.addIssue(h, ev.row)
+      // On SIGINT THOR logs messages from SignalHandler. When the user asked for the cancel they are expected.
+      if (!(ev.row.module === 'SignalHandler' && h.cancelRequested)) this.addIssue(h, ev.row)
+    } else if (ev.kind === 'info') {
+      if (ev.module === 'Report' && ev.message === 'Thor Scan finished') h.sawFinished = true
+      if (ev.versions?.thor) {
+        s.thorVersion = ev.versions.thor
+        s.thorBuild = ev.versions.build
+        s.signatureVersion = ev.versions.signatures
+        s.sigmaVersion = ev.versions.sigma
+      } else if (ev.module === 'Startup') {
+        const m = /^Thor Version:\s*(.+)$/.exec(ev.message)
+        if (m && !s.thorVersion) s.thorVersion = m[1]
+      }
+      if (isScanModule(ev.module) && !s.progress.reporting) s.progress.phase = ev.module
     }
     this.markDirty(h)
   }
 
   private addIssue(h: Handle, row: Omit<IssueRow, 'seq'>) {
     h.issues.push({ ...row, seq: h.issueSeq++ })
-    h.summary.issueCount = h.issues.length
+    this.recountIssues(h)
     this.markDirty(h)
   }
 
-  private recount(h: Handle) {
+  private recountIssues(h: Handle) {
     h.summary.issueCount = h.issues.length
+    h.summary.issueErrors = h.issues.filter((i) => i.level === 'Error').length
   }
 
   private dirty = new Set<Handle>()
@@ -188,37 +306,92 @@ export class RunManager extends EventEmitter {
 
   private persist(h: Handle) {
     try {
-      fs.writeFileSync(path.join(h.summary.config.outputDir, 'run.json'), JSON.stringify({ ...h.summary, extraIssues: h.issues.filter((i) => i.origin === 'process' || i.origin === 'launcher') }, null, 2))
+      // The memory trail is for small charts while the scan is shown; the samples themselves are in usage.jsonl.
+      const resources = h.summary.resources ? { ...h.summary.resources, trail: undefined } : undefined
+      fs.writeFileSync(
+        path.join(h.summary.config.outputDir, 'run.json'),
+        JSON.stringify({ ...h.summary, resources, extraIssues: h.issues.filter(isOwnIssue) }, null, 2)
+      )
     } catch {
       /* output dir may be gone */
     }
   }
 
-  private start(h: Handle) {
+  /** Cancelled while still starting, before THOR was launched. */
+  private cancelBeforeLaunch(h: Handle) {
+    h.summary.endedAt = new Date().toISOString()
+    this.setState(h, 'Cancelled')
+    this.pump()
+  }
+
+  private async start(h: Handle) {
     const cfg = h.summary.config
-    const bin = findBinary(this.getSettings().thorDir)
+    const thorDir = this.getSettings().thorDir
+    const bin = findBinary(thorDir)
     h.summary.startedAt = new Date().toISOString()
     this.setState(h, 'Starting')
     if (!bin) return this.fail(h, 'THOR executable not found. Check the THOR folder in Settings.')
+    // The progress stream and the command channel are hidden flags: they are used only when this build understands them,
+    // otherwise the scan runs without them.
+    const [useProgress, useCommand] = await Promise.all([
+      supportsProgressOutput(bin, thorDir).catch(() => false),
+      this.opts.command === false ? false : supportsCommandPipe(bin, thorDir).catch(() => false)
+    ])
+    if (h.cancelRequested) return this.cancelBeforeLaunch(h)
+    let channel: CommandChannel | undefined
+    let controlNote = useCommand ? undefined : 'This THOR build has no command channel, so the CPU limit is fixed when the scan starts.'
+    if (useCommand) {
+      try {
+        channel = await CommandChannel.open()
+      } catch (e: any) {
+        controlNote = `The command channel could not be set up (${e?.message ?? e}), so the CPU limit is fixed when the scan starts.`
+      }
+      if (h.cancelRequested) {
+        void channel?.close()
+        return this.cancelBeforeLaunch(h)
+      }
+    }
+    h.summary.progressFile = useProgress ? runPaths(cfg).progress : undefined
+    // THOR starts with the CPU limit the budget stands for, so it is right from the first second; the channel changes it later.
+    const launch = { commandPipe: channel?.path, cpuLimit: this.ceiling() }
+    h.summary.launch = launch
+    h.summary.resources = { control: channel ? 'connecting' : 'none', cpuLimit: launch.cpuLimit, ...(controlNote ? { controlNote } : {}) }
     const out = fs.createWriteStream(runPaths(cfg).stdout, { flags: 'a' })
     let child: ChildProcess
     try {
-      child = spawn(bin, buildArgs(cfg), { cwd: this.getSettings().thorDir, stdio: ['ignore', 'pipe', 'pipe'] })
+      child = spawn(bin, buildArgs(cfg, { progressOutput: h.summary.progressFile, ...launch }), {
+        cwd: thorDir,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        // The key and certificate for the command channel go to THOR in its environment, as the ThorCommand library does.
+        env: channel ? { ...process.env, ...channel.env } : process.env
+      })
     } catch (e: any) {
+      void channel?.close()
       return this.fail(h, `Could not launch THOR: ${e.message}`)
     }
     h.child = child
+    if (channel) this.attachChannel(h, channel)
+    h.usageOut = fs.createWriteStream(runPaths(cfg).usage, { flags: 'a' })
+    h.usageOut.on('error', () => undefined)
+    this.startMonitor()
     // Always drain both pipes, including during startup and cancellation.
     child.stdout?.pipe(out, { end: false })
     child.stderr?.pipe(out, { end: false })
     const tailer = this.makeTailer(h)
     const poll = () => tailer.poll().catch((e) => this.addIssue(h, { origin: 'parser', level: 'Warning', message: `Log read error: ${e.message}`, time: new Date().toISOString() }))
+    // Progress is best effort and independent of the process state and of the finding log: a problem here never fails a scan.
+    h.progress = h.summary.progressFile ? new ProgressReader(h.summary.progressFile, (d) => this.onProgress(h, d)) : undefined
+    const pollProgress = () => (h.progress ? h.progress.poll().catch(() => undefined) : Promise.resolve())
     h.timer = setInterval(() => {
       poll()
-      markStale(h.summary.progress)
+      void pollProgress()
+      if (markStale(h.summary.progress)) this.markDirty(h)
     }, 1000)
     try {
-      h.watcher = fs.watch(cfg.outputDir, () => poll()) // hint only; the timer reconciles
+      h.watcher = fs.watch(cfg.outputDir, () => {
+        poll()
+        void pollProgress()
+      }) // hint only; the timer reconciles
     } catch {
       /* optional */
     }
@@ -226,19 +399,29 @@ export class RunManager extends EventEmitter {
       if (h.summary.state === 'Starting') this.setState(h, 'Running')
     })
     child.once('error', (e) => this.addIssue(h, { origin: 'launcher', level: 'Error', message: `Process error: ${e.message}`, time: new Date().toISOString() }))
-    child.once('close', async (code) => {
+    // The run finishes on 'close' (all output read). A helper process that keeps THOR's pipes open would delay that
+    // indefinitely, so a short time after the process itself has exited the run is finished anyway.
+    let finished = false
+    const finish = async (code: number | null, signal: NodeJS.Signals | null) => {
+      if (finished) return
+      finished = true
+      this.endUsage(h)
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+
       out.end()
       if (h.timer) clearInterval(h.timer)
       h.watcher?.close()
       if (h.killTimer) clearTimeout(h.killTimer)
-      const wasCancelling = h.summary.state === 'Cancelling'
+      const wasCancelling = !!h.cancelRequested
       this.setState(h, 'Finalizing')
-      await poll()
+      await Promise.all([poll(), pollProgress()])
       if (tailer.partial.trim()) {
         this.addIssue(h, { origin: 'parser', level: 'Warning', message: 'Log ends with an incomplete record', detail: tailer.partial.slice(0, 500), time: new Date().toISOString() })
       }
       h.child = undefined
       h.summary.exitCode = code
+      h.summary.signal = signal
       h.summary.endedAt = new Date().toISOString()
       if (fs.existsSync(runPaths(cfg).html)) h.summary.reportPath = runPaths(cfg).html
       h.summary.progress = { ...h.summary.progress, stale: true }
@@ -247,9 +430,9 @@ export class RunManager extends EventEmitter {
         h.summary.partial = true
         this.setState(h, 'Cancelled')
       } else if (code !== 0) {
-        h.summary.partial = h.findings.length > 0
+        h.summary.partial = h.store.size > 0
         if (h.issues.length === 0) {
-          this.addIssue(h, { origin: 'process', level: 'Error', message: `THOR exited with code ${code}. See process-output.txt.`, time: new Date().toISOString() })
+          this.addIssue(h, { origin: 'process', level: 'Error', message: `THOR exited with code ${code ?? signal}. See Diagnostics for the process output.`, time: new Date().toISOString() })
         }
         this.setState(h, 'Failed')
       } else {
@@ -259,7 +442,242 @@ export class RunManager extends EventEmitter {
         this.setState(h, h.issues.length > 0 || hardIssues ? 'Completed with issues' : 'Completed')
       }
       this.pump()
+    }
+    child.once('exit', (code, signal) => {
+      const t = setTimeout(() => void finish(code, signal), 3000)
+      t.unref?.()
     })
+    child.once('close', (code, signal) => void finish(code, signal))
+  }
+
+  private onProgress(h: Handle, d: ProgressDetail) {
+    applyProgress(h.summary.progress, d)
+    this.markDirty(h)
+  }
+
+  private attachChannel(h: Handle, channel: CommandChannel) {
+    h.channel = channel
+    channel.on('connected', () => {
+      this.setControl(h, 'connected')
+      void this.pushLimit(h)
+    })
+    channel.on('disconnected', () => {
+      if (h.child) this.setControl(h, 'connecting')
+    })
+    // A connection that is not THOR (or a failed attempt) is dropped by the channel; THOR dials again if it was THOR.
+    channel.on('problem', () => undefined)
+  }
+
+  private setControl(h: Handle, control: RunResources['control']) {
+    const r = h.summary.resources
+    if (!r || r.control === control) return
+    r.control = control
+    this.markDirty(h)
+  }
+
+  /** Tells THOR the CPU limit the budget stands for right now. */
+  private async pushLimit(h: Handle) {
+    const channel = h.channel
+    if (!channel) return
+    const limit = this.ceiling()
+    try {
+      await channel.setCpuLimit(limit)
+      if (h.summary.resources) {
+        h.summary.resources.cpuLimit = limit
+        this.markDirty(h)
+      }
+    } catch {
+      /* THOR keeps the limit it has; the next change tries again */
+    }
+  }
+
+  /** The CPU budget changed: every running scan that can be reached gets the new limit at once. Scans still starting get it when they connect. */
+  applyBudget() {
+    for (const h of this.runs.values()) if (ACTIVE.includes(h.summary.state) && h.channel?.connected) void this.pushLimit(h)
+  }
+
+  private monitor?: NodeJS.Timeout
+  private sampling = false
+  private samplerFailures = 0
+
+  private startMonitor() {
+    if (this.monitor) return
+    this.samplerFailures = 0
+    this.monitor = setInterval(() => void this.sampleAll(), this.opts.sampleMs ?? sampleIntervalMs())
+    // The first sample comes soon, so the graph starts with the scan.
+    setTimeout(() => void this.sampleAll(), 400)
+  }
+
+  private stopMonitor() {
+    if (this.monitor) clearInterval(this.monitor)
+    this.monitor = undefined
+  }
+
+  private async sampleAll() {
+    if (this.sampling) return
+    const live = [...this.runs.values()].filter((h) => h.child?.pid && ACTIVE.includes(h.summary.state))
+    if (live.length === 0) return this.stopMonitor()
+    this.sampling = true
+    try {
+      const got = await this.sampler(live.map((h) => h.child!.pid!))
+      this.samplerFailures = 0
+      const now = Date.now()
+      for (const h of live) {
+        const u = h.child?.pid ? got.get(h.child.pid) : undefined
+        if (u && h.usageOut) this.recordUsage(h, u, now) // not after the scan has ended while the sample was being taken
+      }
+    } catch {
+      // The system calls this relies on failed. Scans are unaffected; they just have no figures.
+      if (++this.samplerFailures >= 3) {
+        this.stopMonitor()
+        for (const h of live) {
+          if (h.summary.resources) h.summary.resources.samplingFailed = true
+          this.markDirty(h)
+        }
+      }
+    } finally {
+      this.sampling = false
+    }
+  }
+
+  private recordUsage(h: Handle, u: ProcessUsage, now: number) {
+    const r = (h.summary.resources ??= { control: 'none' })
+    const prev = h.lastUsage
+    let cpu: number | undefined
+    if (prev && now > prev.at && u.cpuSeconds >= prev.cpuSeconds) cpu = (u.cpuSeconds - prev.cpuSeconds) / ((now - prev.at) / 1000)
+    h.lastUsage = { at: now, cpuSeconds: u.cpuSeconds }
+    const point = { t: now, mem: Math.round((u.rssKiB / 1024) * 10) / 10, cpu: cpu === undefined ? undefined : Math.round(cpu * 100) / 100, limit: r.cpuLimit }
+    h.usage.add(point)
+    h.usageOut?.write(formatUsageLine(point) + '\n')
+    r.memoryMiB = point.mem
+    r.cpuCores = point.cpu
+    r.peakMemoryMiB = Math.max(r.peakMemoryMiB ?? 0, point.mem)
+    r.sampledAt = new Date(now).toISOString()
+    r.trail = h.usage.trail()
+    this.markDirty(h)
+    // The manifest is otherwise written on state changes only; keep the peak current in case the app is killed.
+    if (h.usage.samples % 20 === 0) this.persist(h)
+  }
+
+  /** The scan ended: stop measuring, close the channel and drop what is only meaningful while it runs. */
+  private endUsage(h: Handle) {
+    h.usageOut?.end()
+    h.usageOut = undefined
+    const channel = h.channel
+    h.channel = undefined
+    void channel?.close().catch(() => undefined)
+    const r = h.summary.resources
+    if (r) {
+      r.control = 'none'
+      delete r.cpuCores
+      delete r.memoryMiB
+      delete r.trail
+    }
+    h.usage = new UsageHistory() // everything is in usage.jsonl
+    h.lastUsage = undefined
+    if (![...this.runs.values()].some((x) => x !== h && x.child && ACTIVE.includes(x.summary.state))) this.stopMonitor()
+  }
+
+  /** CPU and memory of a scan over time: from memory while it runs, from usage.jsonl afterwards. */
+  usage(id: string): UsageSeries | undefined {
+    const h = this.runs.get(id)
+    if (!h) return
+    if (h.usage.samples > 0) return h.usage.series(this.cores)
+    return UsageHistory.from(loadUsage(runPaths(h.summary.config).usage)).series(this.cores)
+  }
+
+  /**
+   * What each busy worker is doing. Taken from THOR's command channel when it is connected, because that knows the id of every task
+   * (needed to skip one); otherwise from the progress file, which can only be looked at.
+   */
+  async workers(id: string): Promise<WorkersSnapshot | undefined> {
+    const h = this.runs.get(id)
+    if (!h || (h.summary.state !== 'Running' && h.summary.state !== 'Starting')) return undefined
+    const progress = h.progress?.detail
+    if (h.channel?.connected) {
+      try {
+        return snapshotFromStatus(await h.channel.status(), progress, new Set(h.skipRequested.keys()))
+      } catch {
+        /* THOR did not answer in time: show what the progress file says */
+      }
+    }
+    const reason = h.channel
+      ? 'THOR has not opened the live connection yet. It does that a few seconds after the scan starts.'
+      : (h.summary.resources?.controlNote ?? 'This scan has no live connection to THOR.')
+    return snapshotFromProgress(progress, reason)
+  }
+
+  /**
+   * Skips one element a worker is stuck on (and everything inside it) without stopping the scan. The scan carries on with the rest,
+   * so what was skipped is a gap in coverage. THOR does not log a skipped task, so it is recorded here, as a scan issue and in
+   * skipped-elements.jsonl, at the moment THOR accepts the request.
+   */
+  async skipElement(id: string, taskId: string): Promise<SkipResult> {
+    const h = this.runs.get(id)
+    if (h && (h.summary.state === 'Queued' || h.summary.state === 'Starting')) return { ok: false, error: 'The scan is still starting up.' }
+    if (!h || h.summary.state !== 'Running') return { ok: false, error: 'This scan is not running.' }
+    const channel = h.channel
+    if (!channel?.connected) return { ok: false, error: 'There is no live connection to THOR for this scan, so elements cannot be skipped.' }
+    let status
+    try {
+      status = await channel.status()
+    } catch (e: any) {
+      return { ok: false, error: `THOR did not answer: ${e?.message ?? e}` }
+    }
+    // Look the task up again: a stale id must not skip something else, and the record needs what THOR knows right now.
+    const stack = status.workerTasks.find((s) => s.some((t) => t.id === taskId))
+    if (!stack) return { ok: false, error: 'THOR has already finished with this element.' }
+    const levels = toLevels(stack.map(entryOf))
+    const index = levels.findIndex((l) => l.taskId === taskId)
+    if (index < 0) return { ok: false, error: 'That is a step on an element, not an element.' }
+    if (levels.slice(0, index + 1).some((l) => l.taskId && h.skipRequested.has(l.taskId))) return { ok: false, error: 'This element is already being skipped.' }
+    try {
+      await channel.cancelTask(taskId)
+    } catch (e: any) {
+      return { ok: false, error: e?.grpcStatus === 5 ? 'THOR has already finished with this element.' : `THOR could not skip it: ${e?.message ?? e}` }
+    }
+    h.skipRequested.set(taskId, Date.now())
+    this.recordSkip(h, taskId, levels, index)
+    return { ok: true }
+  }
+
+  private recordSkip(h: Handle, taskId: string, levels: ReturnType<typeof toLevels>, index: number) {
+    const now = Date.now()
+    const level = levels[index]
+    const runningFor = Math.max(0, now - Date.parse(level.startedAt))
+    const inside = levels.slice(index + 1)
+    const detail = [
+      `Element: ${level.element}`,
+      `Skipped by the user after ${formatDuration(runningFor)} of work on it. The scan continued with the rest.`,
+      inside.length > 0 ? `Everything inside it was skipped as well: ${inside.map((l) => l.element).join(' › ')}` : undefined,
+      index > 0 ? `It was inside ${levels[index - 1].element}, which THOR continued with.` : undefined,
+      'THOR does not log a skipped element. It was not scanned, or only partly, so this is a gap in coverage.'
+    ]
+      .filter(Boolean)
+      .join('\n')
+    this.addIssue(h, { origin: 'user', level: 'Warning', module: 'Skip', message: `Element skipped by the user: ${level.element}`, detail, time: new Date(now).toISOString() })
+    const record = {
+      time: new Date(now).toISOString(),
+      scan: h.summary.config.id,
+      element: level.element,
+      startedAt: level.startedAt,
+      runningForMs: runningFor,
+      container: index > 0 ? levels[index - 1].element : undefined,
+      skippedInside: inside.map((l) => l.element),
+      taskId
+    }
+    // Written now, not at the end of the scan, and before the caller is told it worked: a record of a gap must survive a crash.
+    try {
+      fs.appendFileSync(runPaths(h.summary.config).skipped, JSON.stringify(record) + '\n')
+    } catch {
+      /* the issue below and the manifest still hold it */
+    }
+    this.persist(h)
+  }
+
+  /** The latest full progress record (including the files in progress) for the Diagnostics view. */
+  progressDetail(id: string): ProgressDetail | undefined {
+    return this.runs.get(id)?.progress?.detail
   }
 
   private fail(h: Handle, msg: string) {
@@ -278,11 +696,21 @@ export class RunManager extends EventEmitter {
       h.summary.endedAt = new Date().toISOString()
       return this.setState(h, 'Cancelled')
     }
+    if (h.summary.state === 'Starting' && !h.child) {
+      h.cancelRequested = true // honoured as soon as the start sequence reaches the point of launching THOR
+      return
+    }
     if (!h.child || !['Starting', 'Running'].includes(h.summary.state)) return
+    h.cancelRequested = true
     this.setState(h, 'Cancelling')
-    // SIGINT is THOR's graceful path on unix (report finalisation unverified). Windows has no equivalent for child
-    // processes, so kill() terminates; escalate on timeout everywhere.
-    h.child.kill(process.platform === 'win32' ? undefined : 'SIGINT')
+    // SIGINT is THOR's graceful path on unix (it finalises the log). Windows has no equivalent for child processes, so there THOR
+    // is asked to stop over the command channel, and only terminated when that is not possible; escalate on timeout everywhere.
+    const child = h.child
+    if (process.platform === 'win32' && h.channel?.connected) {
+      void h.channel.stop().then((stopping) => {
+        if (!stopping) child.kill()
+      })
+    } else child.kill(process.platform === 'win32' ? undefined : 'SIGINT')
     h.killTimer = setTimeout(() => h.child?.kill('SIGTERM'), 15_000)
   }
 
@@ -290,20 +718,80 @@ export class RunManager extends EventEmitter {
     for (const id of this.runs.keys()) this.cancel(id)
   }
 
-  findings(id: string, q: FindingQuery): { rows: FindingRow[]; filtered: number } {
+  findings(id: string, q: FindingQuery): FindingPage {
     const h = this.runs.get(id)
-    if (!h) return { rows: [], filtered: 0 }
-    const needle = q.search?.trim().toLowerCase()
-    let rows = h.findings
-    if (q.severity && q.severity !== 'all') rows = rows.filter((r) => r.severity === q.severity)
-    if (needle) {
-      rows = rows.filter((r) => `${r.message}\n${r.path ?? ''}\n${r.module}\n${r.ruleNames.join('\n')}`.toLowerCase().includes(needle))
-    }
-    const sorted = [...rows].sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity] || (b.score ?? -1) - (a.score ?? -1) || a.seq - b.seq)
-    return { rows: sorted.slice(q.offset, q.offset + q.limit), filtered: sorted.length }
+    if (!h) return { rows: [], filtered: 0, snapshotTotal: 0, latest: 0, modules: [] }
+    return h.store.query(q)
+  }
+
+  private async record(id: string, seq: number) {
+    const h = this.runs.get(id)
+    const loc = h?.store.location(seq)
+    if (!h || !loc) throw new Error('Finding not found')
+    const rec = await this.records.load(`${id}:${seq}`, h.summary.jsonPath, loc.offset, loc.length)
+    return { h, rec, loc }
+  }
+
+  async finding(id: string, seq: number): Promise<FindingDetail> {
+    const { h, rec, loc } = await this.record(id, seq)
+    const row = h.store.row(seq)!
+    return { ...buildDetail(rec.obj, row, loc.length), localPath: row.path ? localPathFor(row.path, h.summary.config.mappings) : undefined }
+  }
+
+  async reasons(id: string, seq: number, q: { search?: string; offset: number; limit: number }): Promise<ReasonsPage> {
+    const { rec } = await this.record(id, seq)
+    return buildReasons(rec.obj, q)
+  }
+
+  /** Complete original record as pretty-printed JSON. */
+  async raw(id: string, seq: number): Promise<string> {
+    const { rec } = await this.record(id, seq)
+    return JSON.stringify(rec.obj, null, 2)
   }
 
   issues(id: string): IssueRow[] {
     return this.runs.get(id)?.issues ?? []
+  }
+
+  diagnostics(id: string): RunDiagnostics | undefined {
+    const h = this.runs.get(id)
+    if (!h) return
+    const cfg = h.summary.config
+    const p = runPaths(cfg)
+    const stat = (file: string) => {
+      try {
+        return { exists: true, size: fs.statSync(file).size }
+      } catch {
+        return { exists: false, size: undefined }
+      }
+    }
+    const files = [
+      { label: 'THOR log (JSON Lines)', path: p.jsonl },
+      { label: 'Text log', path: p.text },
+      { label: 'HTML report', path: p.html },
+      { label: 'File hashes and scores (CSV)', path: p.csv },
+      ...(cfg.auditTrail ? [{ label: 'Audit trail', path: p.audit }] : []),
+      { label: 'Resource samples', path: p.usage },
+      { label: 'Skipped elements', path: p.skipped },
+      { label: 'Process output', path: p.stdout },
+      { label: 'Run manifest', path: path.join(cfg.outputDir, 'run.json') }
+    ].map((f) => ({ ...f, ...stat(f.path) }))
+    let stdoutTail = ''
+    let stdoutBytes = 0
+    try {
+      const buf = fs.readFileSync(p.stdout)
+      stdoutBytes = buf.length
+      stdoutTail = buf.subarray(Math.max(0, buf.length - 16_384)).toString('utf8')
+    } catch {
+      /* none captured */
+    }
+    return {
+      command: this.command(id) ?? '',
+      stdoutTail,
+      stdoutBytes,
+      files,
+      logBytesRead: h.tailer?.bytesRead ?? 0,
+      logResets: h.tailer?.resets ?? 0
+    }
   }
 }

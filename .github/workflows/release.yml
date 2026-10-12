@@ -1,0 +1,116 @@
+name: Release
+
+# Runs when a version tag (v0.2.0) is pushed, or by hand. Builds the portable packages on their native OS, launches them,
+# and (for tags) drafts a GitHub Release with checksums. A draft is published only after the validation on real hardware
+# described in docs/releasing.md.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x64, os: ubuntu-latest, builder: '--linux --x64' }
+          - { name: windows-x64, os: windows-latest, builder: '--win --x64' }
+          - { name: macos-arm64, os: macos-latest, builder: '--mac --arm64' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: The tag matches the version in package.json
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          expected="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package.json ($expected)"
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run notices
+
+      - name: Package
+        shell: bash
+        env:
+          # Signing is optional: each block switches on only when its secrets exist (see docs/releasing.md).
+          CSC_LINK: ${{ matrix.os == 'macos-latest' && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ matrix.os == 'macos-latest' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ matrix.os == 'macos-latest' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.os == 'macos-latest' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ matrix.os == 'macos-latest' && secrets.APPLE_TEAM_ID || '' }}
+          WIN_CSC_LINK: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+        run: |
+          extra=""
+          if [ "$RUNNER_OS" = "macOS" ] && [ -n "$APPLE_TEAM_ID" ]; then extra="-c.mac.notarize=true"; fi
+          npx electron-builder ${{ matrix.builder }} --publish never $extra
+
+      - name: Launch the unpacked app
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a node scripts/smoke-test.mjs
+          else
+            node scripts/smoke-test.mjs
+          fi
+
+      - name: Launch the shipped single file (Windows portable exe, Linux AppImage)
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            node scripts/smoke-test.mjs dist/thor-forensic-lab-*-win-x64-portable.exe
+          else
+            xvfb-run -a node scripts/smoke-test.mjs dist/thor-forensic-lab-*-linux-x64.AppImage # name set in electron-builder.yml
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thor-forensic-lab-${{ matrix.name }}
+          path: dist/thor-forensic-lab-*
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the draft release
+      id-token: write # build provenance
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: thor-forensic-lab-*
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum thor-forensic-lab-* | tee SHA256SUMS.txt
+      - name: Build provenance
+        uses: actions/attest-build-provenance@v2
+        continue-on-error: true # needs a repository plan that supports attestations
+        with:
+          subject-path: dist/thor-forensic-lab-*
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "THOR Forensic Lab $GITHUB_REF_NAME"

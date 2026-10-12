@@ -1,0 +1,120 @@
+# Releasing THOR Forensic Lab
+
+Portable builds for Windows, Linux and macOS are produced by GitHub Actions (`.github/workflows/`). This guide covers what is
+built, how "portable" works, how to cut a release, how to add signing later, and what has to be checked on real hardware
+before a draft release is published.
+
+## What a release contains
+
+| Platform | Artifacts | Notes |
+| --- | --- | --- |
+| Windows x64 | `thor-forensic-lab-<v>-win-x64-portable.exe`, `thor-forensic-lab-<v>-win-x64.zip` | The `.exe` is one self-extracting file that unpacks to a temp folder on every start (a few seconds slower; some antivirus products flag it). The `.zip` is the unpacked app: extract it into its own folder. |
+| Linux x64 | `thor-forensic-lab-<v>-linux-x64.AppImage`, `thor-forensic-lab-<v>-linux-x64.tar.gz` | See *Linux notes*. |
+| macOS arm64 | `thor-forensic-lab-<v>-mac-arm64.zip` | Contains `THOR Forensic Lab.app`. |
+| all | `SHA256SUMS.txt`, build-provenance attestation | Verify downloads before use. |
+
+THOR itself is not bundled: the analyst points the app at their own THOR folder in Settings. Adding more targets (Windows/Linux
+arm64, macOS x64) is a one-line change in `electron-builder.yml` and the matrix in `release.yml`; THOR's binary names are the
+same on every architecture.
+
+## Portable mode (strict)
+
+A packaged build keeps **everything beside the application**, in a `ThorLabData` folder, and writes nothing to the user profile:
+
+- settings, the browser profile and logs: `ThorLabData/`
+- default results folder: `ThorLabData/results/`
+- paths that point inside the application folder (for example the THOR folder next to the app) are saved relative to it, so
+  the whole folder can be copied to another drive or get a new drive letter and everything still resolves; earlier runs are
+  restored from wherever their folder now lives
+
+"Beside the application" means: the folder of the portable `.exe` (Windows), of the `.AppImage` file or unpacked executable
+(Linux), or of the `.app` bundle (macOS). Consequences:
+
+- The location must be writable. If it is not, the app says so and quits instead of silently writing to the profile.
+- macOS: do not run the app straight from the download. Gatekeeper runs quarantined apps from a read-only temporary copy; move
+  the `.app` to its own folder in Finder first. Avoid `/Applications` (a `ThorLabData` folder would be created there).
+- Development runs (`npm run dev`) are not portable; they use the normal user-data folder.
+
+Checked on macOS with `scripts/portable-check.mjs` (see *Local builds*): data folder placement, relative settings, moving the folder,
+restoring a run, a read-only location, and no files left in `~/Library`. Not yet checked on Windows and Linux.
+
+## Cutting a release
+
+1. Set the new version in `package.json` (artifact names and the tag check use it) and merge to `main` once CI is green.
+2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+3. `release.yml` builds each platform on its own OS, runs the tests, **launches every package** (`scripts/smoke-test.mjs`), uploads the
+   artifacts and drafts a GitHub Release with checksums.
+4. Do the validation below on real machines. Publish the draft only afterwards.
+
+`workflow_dispatch` builds the same artifacts without creating a release (download them from the run).
+
+## What the pipelines check, and what they cannot
+
+- `ci.yml` (every push and pull request): type check and unit tests on Ubuntu, Windows and macOS; then packages the app on each OS and
+  starts it. The start-up check renders the real UI, calls the preload bridge and one IPC round trip, and fails on any console error.
+  It works with the release fuses on.
+- Not covered: real THOR scans. THOR is licensed software and is not available to CI. The scenarios in `scripts/capture*.mjs` run on a
+  workstation with THOR and a license for that host.
+
+## Signing (switched off until secrets exist)
+
+Unsigned builds work but trigger SmartScreen (Windows) and Gatekeeper (macOS) warnings. Add these repository secrets to sign;
+`release.yml` already passes them to the right job and does nothing when they are empty.
+
+| Secret | Platform | Purpose |
+| --- | --- | --- |
+| `MAC_CSC_LINK`, `MAC_CSC_KEY_PASSWORD` | macOS | Developer ID Application certificate (`.p12`, base64) and its password |
+| `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` | macOS | Notarization (turns on `-c.mac.notarize=true`) |
+| `WIN_CSC_LINK`, `WIN_CSC_KEY_PASSWORD` | Windows | Authenticode certificate (`.pfx`) and its password |
+
+Azure Trusted Signing is an alternative for Windows; it needs `win.azureSignOptions` in `electron-builder.yml` and Azure secrets,
+which are not wired yet. A stable macOS signing identity matters beyond Gatekeeper: macOS ties the Full Disk Access grant that
+THOR needs to the app's identity, so unsigned rebuilds lose it. Unsigned macOS builds are ad-hoc signed so they launch on Apple
+silicon; users remove the quarantine flag (`xattr -dr com.apple.quarantine "THOR Forensic Lab.app"`) or open via right-click.
+
+Hardening to do when convenient: pin the actions in the workflows to commit SHAs (Dependabot is configured for them), and enable
+`electronFuses.enableEmbeddedAsarIntegrityValidation` after testing it on all three platforms.
+
+## Local builds
+
+```bash
+npm run pack          # unpacked app for this OS into dist/ (fast; used by CI)
+npm run dist:mac      # or dist:win / dist:linux: the release artifacts for that platform (build on that OS)
+npm run smoke         # starts the unpacked build and checks it (Linux: xvfb-run -a npm run smoke)
+```
+
+Portable-mode end-to-end check (macOS/Linux): build with the debugger fuse on, then run the script against that build.
+
+```bash
+npx electron-builder --dir -c.electronFuses.enableNodeCliInspectArguments=true -c.directories.output=/tmp/unfused
+node scripts/portable-check.mjs "/tmp/unfused/mac-arm64/THOR Forensic Lab.app/Contents/MacOS/THOR Forensic Lab"
+```
+
+Cross-building from macOS works for the Linux `tar.gz` and the Windows `zip`; the AppImage and the Windows portable `.exe` need their
+own OS (or an x86 Mac). App icons are not set yet: put `icon.ico`, `icon.icns` and `icon.png` in `build/` (approved Nextron artwork)
+and electron-builder picks them up.
+
+## Validation before publishing a draft (real hardware, real THOR)
+
+Windows (portable `.exe` and `.zip`):
+
+- [ ] Starts from a USB drive and from a folder with spaces; `ThorLabData` appears beside it; nothing in `%AppData%`.
+- [ ] Settings → THOR folder → license check accepts a license for that host.
+- [ ] Scan with a `C:\` mapping on a mounted image: findings show `C:\…`; log is read **while THOR is still writing it** and the
+      final counts equal the log (file sharing is the main open Windows risk).
+- [ ] The progress bar moves (`progress.jsonl` is read while THOR writes it) and shows the reached coverage after a cancel.
+- [ ] Cancel: THOR is terminated (no graceful signal on Windows), the run shows Cancelled with partial results.
+- [ ] Copy the folder to another drive letter: settings and earlier runs still resolve.
+
+Linux (AppImage and `tar.gz`) on Ubuntu 22.04 and 24.04 and the distribution the lab uses:
+
+- [ ] AppImage starts (needs FUSE 2; otherwise `APPIMAGE_EXTRACT_AND_RUN=1`).
+- [ ] Ubuntu 24.04+ restricts the Chromium sandbox for unpackaged apps. If the window does not open, use the `tar.gz`, run
+      `sudo chown root chrome-sandbox && sudo chmod 4755 chrome-sandbox` once, or start with `--no-sandbox` (acceptable here because the app
+      only loads its own local UI).
+- [ ] Scan of a mounted image with `/` mapping; the progress bar moves; cancel (SIGINT) keeps partial results and the reached coverage.
+
+macOS (arm64):
+
+- [ ] Opens after moving the `.app` out of Downloads; Full Disk Access granted to the app; scan with `C:` mapping.
+- [ ] Unsigned: the quarantine/right-click steps above work; signed: no warning.

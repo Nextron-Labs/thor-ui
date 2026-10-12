@@ -1,0 +1,276 @@
+import { ArrowLeft, X } from 'lucide-react'
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { formatBytes, formatCount, formatDateTimeZone } from '../../../shared/format'
+import type { FindingDetail } from '../../../shared/types'
+import { useAsync } from '../../lib/useAsync'
+import { SeverityBadge } from '../../ui/Badges'
+import { Button } from '../../ui/Button'
+import { CopyButton, CopyValue } from '../../ui/CopyButton'
+import { Tabs } from '../../ui/Tabs'
+import { ReasonsList } from './ReasonsList'
+import type { PanelTab } from './FindingGrid'
+
+const RAW_LIMIT = 150_000
+
+const KV = ({ label, children }: { label: string; children: ReactNode }) => (
+  <>
+    <dt>{label}</dt>
+    <dd>{children}</dd>
+  </>
+)
+
+const label = (k: string) => k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())
+const rwx = (m: any) => (m ? `${m.readable ? 'r' : '-'}${m.writable ? 'w' : '-'}${m.executable ? 'x' : '-'}` : '')
+const maskString = (mask: any) => (mask ? `${rwx(mask.user)}${rwx(mask.group)}${rwx(mask.world)}` : '')
+
+const HANDLED = new Set(['type', 'path', 'exists', 'extension', 'magic_header', 'hashes', 'first_bytes', 'file_times', 'size', 'unpack_source', 'content', 'permissions', 'line', 'line_index', 'mode'])
+
+function ObjectTab({ d }: { d: FindingDetail }) {
+  const s: any = d.subject
+  const row = d.row
+  const times = s.file_times ?? {}
+  const hashes = s.hashes ?? {}
+  const perms = s.permissions
+  const others = Object.entries(s).filter(([k, v]) => !HANDLED.has(k) && ['string', 'number', 'boolean'].includes(typeof v))
+  return (
+    <>
+      <section className="dsection">
+        <h3 className="h2">Object</h3>
+        <dl className="kv">
+          {row.path ? (
+            <KV label="Path">
+              <CopyValue value={row.path} label="path" mono />
+            </KV>
+          ) : (
+            row.dir && (
+              <KV label="Found in">
+                <CopyValue value={row.dir} label="location" mono />
+              </KV>
+            )
+          )}
+          {d.localPath && (
+            <KV label="On this workstation">
+              <CopyValue value={d.localPath} label="local path" mono />
+              <div className="field__help">Derived from this scan’s original-location mapping.</div>
+            </KV>
+          )}
+          {row.archive && <KV label="Archive">{row.archive.join(' › ')}</KV>}
+          <KV label="Type">{[s.type, s.magic_header && s.magic_header !== 'UNKNOWN' ? s.magic_header : null].filter(Boolean).join(' · ') || '–'}</KV>
+          {s.extension && <KV label="Extension">{s.extension}</KV>}
+          {typeof s.size === 'number' && (
+            <KV label="Size">
+              <span className="num">
+                {formatBytes(s.size)} ({formatCount(s.size)} bytes)
+              </span>
+            </KV>
+          )}
+          {s.exists && <KV label="Exists">{s.exists}</KV>}
+          {typeof s.line_index === 'number' && <KV label="Line number">{s.line_index}</KV>}
+          {typeof s.line === 'string' && (
+            <KV label="Line">
+              <CopyValue value={s.line} label="line" mono />
+            </KV>
+          )}
+          {others.map(([k, v]) => (
+            <KV key={k} label={label(k)}>
+              {String(v)}
+            </KV>
+          ))}
+        </dl>
+      </section>
+      {(hashes.md5 || hashes.sha1 || hashes.sha256) && (
+        <section className="dsection">
+          <h3 className="h2">Hashes</h3>
+          <dl className="kv">
+            {(['md5', 'sha1', 'sha256'] as const).map((h) => hashes[h] && <KV key={h} label={h.toUpperCase()}><CopyValue value={hashes[h]} label={h.toUpperCase()} mono /></KV>)}
+          </dl>
+        </section>
+      )}
+      {(times.modified || times.created || perms) && (
+        <section className="dsection">
+          <h3 className="h2">File times and permissions</h3>
+          <dl className="kv">
+            {(['modified', 'accessed', 'changed', 'created'] as const).map((k) => times[k] && <KV key={k} label={k[0].toUpperCase() + k.slice(1)}><span className="num">{formatDateTimeZone(times[k])}</span></KV>)}
+            {perms?.owner && <KV label="Owner">{[perms.owner, perms.group].filter(Boolean).join(' : ')}</KV>}
+            {perms?.mask && <KV label="Mode"><span className="mono">{maskString(perms.mask)}</span></KV>}
+          </dl>
+        </section>
+      )}
+    </>
+  )
+}
+
+function ContextTab({ d }: { d: FindingDetail }) {
+  const meta: any = d.meta
+  const content: any = (d.subject as any).content
+  const first = content?.elements?.[0]?.data
+  return (
+    <>
+      <section className="dsection">
+        <h3 className="h2">Scan information</h3>
+        <dl className="kv">
+          <KV label="Module">{d.row.module}</KV>
+          <KV label="Reported"><span className="num">{formatDateTimeZone(meta.time)}</span></KV>
+          {meta.hostname && <KV label="Source host">{meta.hostname}</KV>}
+          {meta.scan_id && <KV label="Scan ID"><span className="mono">{meta.scan_id}</span></KV>}
+          {Object.entries(d.extra).filter(([, v]) => typeof v === 'string').map(([k, v]) => <KV key={k} label={label(k)}>{String(v)}</KV>)}
+        </dl>
+      </section>
+      {d.issues.length > 0 && (
+        <section className="dsection">
+          <h3 className="h2">Issues reported for this finding</h3>
+          <ul style={{ margin: 0, paddingLeft: 18 }}>
+            {d.issues.map((i, k) => (
+              <li key={k}>
+                <strong style={{ fontWeight: 500 }}>{i.category ?? 'issue'}</strong>
+                {i.description ? ` – ${i.description}` : ''}
+                {i.affected && <span className="meta mono"> ({i.affected})</span>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {d.related.length > 0 && (
+        <section className="dsection">
+          <h3 className="h2">Related objects</h3>
+          {d.related.map((r, k) => (
+            <div key={k} style={{ marginBottom: 8 }}>
+              {r.path ? <CopyValue value={r.path} label="related path" mono /> : <span className="muted">{r.type ?? 'object'}</span>}
+              <div className="meta">{[r.type, r.relations.join(', '), r.exists ? `exists: ${r.exists}` : ''].filter(Boolean).join(' · ')}</div>
+            </div>
+          ))}
+        </section>
+      )}
+      {first && typeof first.data === 'string' && (
+        <section className="dsection">
+          <h3 className="h2">Content excerpt</h3>
+          <div className="meta" style={{ marginBottom: 4 }}>
+            {content.type ?? 'content'} · {first.encoding ?? 'plain'} · {typeof content.length === 'number' ? `${formatBytes(content.length)} total` : ''}
+          </div>
+          <pre className="rawjson">{first.data.slice(0, 2000)}</pre>
+        </section>
+      )}
+    </>
+  )
+}
+
+function RawTab({ runId, seq }: { runId: string; seq: number }) {
+  const r = useAsync(() => window.lab.raw(runId, seq), [runId, seq])
+  if (r.error) return <p className="status status--err">{r.error}</p>
+  if (!r.data) return <p className="muted">Loading…</p>
+  const cut = r.data.length > RAW_LIMIT
+  return (
+    <>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <span className="meta">{cut ? `Showing the first ${formatCount(RAW_LIMIT)} of ${formatCount(r.data.length)} characters. Copy includes everything.` : 'Complete original record.'}</span>
+        <span style={{ marginLeft: 'auto' }}>
+          <CopyButton text={r.data} label="Copy JSON" />
+        </span>
+      </div>
+      <pre className="rawjson">{cut ? r.data.slice(0, RAW_LIMIT) + '\n…' : r.data}</pre>
+    </>
+  )
+}
+
+interface Props {
+  runId: string
+  seq: number
+  tab: PanelTab
+  onTab(t: PanelTab): void
+  mode: 'side' | 'drawer'
+  onClose(): void
+  style?: React.CSSProperties
+}
+
+export function FindingPanel({ runId, seq, tab, onTab, mode, onClose, style }: Props) {
+  const d = useAsync(() => window.lab.finding(runId, seq), [runId, seq])
+  const detail = d.data && d.data.row.seq === seq ? d.data : undefined
+  const ref = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    if (mode !== 'drawer') return
+    const opener = document.activeElement as HTMLElement | null
+    ref.current?.querySelector<HTMLElement>('button')?.focus()
+    return () => opener?.focus?.()
+  }, [mode])
+
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation()
+      onClose()
+    } else if (mode === 'drawer' && e.key === 'Tab') {
+      const f = [...(ref.current?.querySelectorAll<HTMLElement>('button, a[href], input, [tabindex="0"]') ?? [])].filter((el) => !el.hasAttribute('disabled'))
+      if (!f.length) return
+      if (e.shiftKey && document.activeElement === f[0]) {
+        e.preventDefault()
+        f[f.length - 1].focus()
+      } else if (!e.shiftKey && document.activeElement === f[f.length - 1]) {
+        e.preventDefault()
+        f[0].focus()
+      }
+    }
+  }
+
+  const row = detail?.row
+  return (
+    <>
+      {mode === 'drawer' && <div className="scrim" onClick={onClose} />}
+      <aside ref={ref} className={`dpanel ${mode === 'drawer' ? 'dpanel--drawer' : ''}`} style={style} role={mode === 'drawer' ? 'dialog' : 'complementary'} aria-modal={mode === 'drawer' || undefined} aria-label="Finding details" onKeyDown={onKey}>
+        <div className="dpanel__head">
+          <div className="dpanel__top">
+            {mode === 'drawer' && (
+              <Button size="sm" icon={ArrowLeft} onClick={onClose}>
+                Back to findings
+              </Button>
+            )}
+            {row && <SeverityBadge severity={row.severity} />}
+            {row?.score !== undefined && <span className="badge num">Score {row.score}</span>}
+            {row && (
+              <button type="button" className="reasonsbadge" onClick={() => onTab('reasons')} aria-label={`${formatCount(row.reasonCount)} ${row.reasonCount === 1 ? 'reason' : 'reasons'}. Show reasons`}>
+                {formatCount(row.reasonCount)} {row.reasonCount === 1 ? 'reason' : 'reasons'}
+              </button>
+            )}
+            <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 4 }}>
+              {row?.path && <CopyButton text={row.path} label="Copy path" />}
+              {mode === 'side' && <Button variant="ghost" size="sm" iconOnly icon={X} aria-label="Close details" onClick={onClose} />}
+            </span>
+          </div>
+          <div className="dpanel__title">{row ? row.name : d.error ? 'Could not load this finding' : 'Loading…'}</div>
+          {row && (
+            <div className="dpanel__sub">
+              {row.message} · {row.module}
+            </div>
+          )}
+          {d.error && <p className="status status--err">{d.error}</p>}
+        </div>
+        <div className="dpanel__tabs">
+          <Tabs<PanelTab>
+            label="Finding sections"
+            idPrefix="fp"
+            value={tab}
+            onChange={onTab}
+            items={[
+              { key: 'object', label: 'Object' },
+              { key: 'reasons', label: 'Reasons', count: row?.reasonCount },
+              { key: 'context', label: 'Context' },
+              { key: 'raw', label: 'Raw JSON' }
+            ]}
+          />
+        </div>
+        <div className="dpanel__body" role="tabpanel" id={`fp-panel-${tab}`} aria-labelledby={`fp-tab-${tab}`} tabIndex={0}>
+          {!detail ? (
+            d.error ? null : <p className="muted">Loading…</p>
+          ) : tab === 'object' ? (
+            <ObjectTab d={detail} />
+          ) : tab === 'reasons' ? (
+            <ReasonsList runId={runId} seq={seq} total={detail.row.reasonCount} />
+          ) : tab === 'context' ? (
+            <ContextTab d={detail} />
+          ) : (
+            <RawTab runId={runId} seq={seq} />
+          )}
+        </div>
+      </aside>
+    </>
+  )
+}

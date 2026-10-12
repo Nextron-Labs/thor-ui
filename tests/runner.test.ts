@@ -6,15 +6,31 @@ import { RunManager } from '../src/main/runner'
 import type { RunConfig, RunSummary, Settings } from '../src/shared/types'
 
 // SIMULATED scanner: a shell script standing in for THOR (posix only). Not a real-scanner test.
+// --version (the check for the hidden --progress-output flag) prints a version only when FAKE_PROGRESS is set, as a build that
+// knows the flag would; then the "scan" appends progress records (JSON + blank line) like THOR does. This build never knows the
+// hidden --command-pipe flag; the live command channel is tested with tests/helpers/fake-thor.cjs (runner-command.test.ts).
 const FAKE = `#!/bin/sh
-while [ $# -gt 0 ]; do case "$1" in --json) J="$2";; --overwrite-hostname) H="$2";; esac; shift; done
+for a in "$@"; do [ "$a" = "--version" ] && V=1; [ "$a" = "--progress-output" ] && HASP=1; [ "$a" = "--command-pipe" ] && HASC=1; done
+if [ -n "$V" ]; then
+  if [ -n "$HASC" ]; then echo "Usage Error"; exit 1; fi
+  if [ -n "$HASP" ] && [ -z "$FAKE_PROGRESS" ]; then echo "Usage Error"; exit 1; fi
+  echo "THOR 11.0.0-fake"; exit 0
+fi
+while [ $# -gt 0 ]; do case "$1" in --json) J="$2";; --overwrite-hostname) H="$2";; --progress-output) P="$2";; esac; shift; done
 trap 'echo \'{"type":"THOR message","meta":{"level":"Error","module":"SignalHandler","time":"t"},"message":"Non-interactive mode, exiting."}\' >> "$J"; exit 1' INT
+prog() { [ -n "$P" ] && printf '%s\\n\\n' "$1" >> "$P"; }
+prog '{"CurrentModuleIndex":0,"TotalModuleCount":0,"CurrentModuleName":"Initializing","ModuleStart":1791816424,"ModuleProgressTotal":0,"ModuleProgressCurrent":0,"WorkerTasks":[],"RecentCpuWaitPercentage":0.0}'
 echo '{"type":"THOR message","meta":{"level":"Info","module":"Init","time":"t"},"message":"start"}' > "$J"
 echo '{"type":"THOR message","meta":{"level":"Warning","module":"Filescan","time":"t"},"message":"Could not read file"}' >> "$J"
 echo '{"type":"THOR assessment","meta":{"level":"Alert","module":"Filescan","time":"t","hostname":"'$H'"},"message":"m","score":90,"subject":{"path":"/a"},"reasons":[{"signature":{"rule_name":"R1"}},{"signature":{"rule_name":"R2"}}],"reason_count":2}' >> "$J"
-i=0; while [ $i -lt \${FAKE_TICKS:-3} ]; do sleep 0.2 & wait $!; i=$((i+1)); done
+prog '{"CurrentModuleIndex":1,"TotalModuleCount":1,"CurrentModuleName":"Filescan","ModuleStart":1791816430,"ModuleProgressTotal":10,"ModuleProgressCurrent":0,"WorkerTasks":[{"Element":"/ev/big.zip","Start":1791816430,"StackTrace":[{"Element":"/ev/big.zip","Start":1791816430},{"Element":"/ev/big.zip (parse ZIP archive)","Start":1791816431}]}],"RecentCpuWaitPercentage":0.0}'
+i=0; while [ $i -lt \${FAKE_TICKS:-3} ]; do
+  sleep 0.2 & wait $!; i=$((i+1))
+  prog '{"CurrentModuleIndex":1,"TotalModuleCount":1,"CurrentModuleName":"Filescan","ModuleStart":1791816430,"ModuleProgressTotal":10,"ModuleProgressCurrent":'$((i<8?i:8))',"WorkerTasks":[],"RecentCpuWaitPercentage":0.0}'
+done
 printf '{"type":"THOR assessment","meta":{"level":"Notice","module":"Filescan","time":"t"},"message":"n"' >> "$J"
 echo '}' >> "$J"
+[ -n "$FAKE_HOLD" ] && sleep 6 &
 [ -z "$FAKE_NOFINISH" ] && echo '{"type":"THOR message","meta":{"level":"Info","module":"Report","time":"t"},"message":"Thor Scan finished"}' >> "$J"
 exit \${FAKE_EXIT:-0}
 `
@@ -23,7 +39,7 @@ function setup(over: Partial<Settings> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-'))
   fs.writeFileSync(path.join(dir, 'thor-macosx'), FAKE, { mode: 0o755 })
   fs.writeFileSync(path.join(dir, 'thor-linux-64'), FAKE, { mode: 0o755 })
-  const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, ...over }
+  const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false, ...over }
   return { dir, mgr: new RunManager(() => settings) }
 }
 const cfg = (dir: string, id: string, threads = 2): RunConfig => ({
@@ -32,6 +48,9 @@ const cfg = (dir: string, id: string, threads = 2): RunConfig => ({
 })
 const until = async (f: () => boolean, ms = 8000) => { const t = Date.now(); while (!f()) { if (Date.now() - t > ms) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 50)) } }
 const st = (m: RunManager, id: string) => m.get(id)!.state
+// An app that is killed mid-scan leaves a log without THOR's completion message; this removes it to model that.
+const withoutFinish = (file: string) =>
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter((l) => !/Thor Scan finished/.test(l)).join('\n'))
 
 describe.skipIf(process.platform === 'win32')('RunManager (simulated scanner)', () => {
   it('runs two same-hostname scans concurrently with isolated outputs and correct counts', async () => {
@@ -48,12 +67,85 @@ describe.skipIf(process.platform === 'win32')('RunManager (simulated scanner)', 
       expect(fs.existsSync(path.join(dir, id, 'thor.jsonl'))).toBe(true)
     }
   })
-  it('queues beyond the thread budget and starts the next run when one finishes', async () => {
+  it('does not hold a scan back because of its threads: scans share the CPU budget, only the concurrency limit queues', async () => {
     const { dir, mgr } = setup({ threadBudget: 2 })
+    mgr.enqueue(cfg(dir, 'a')); mgr.enqueue(cfg(dir, 'b')) // 2 threads each against a budget of 2: the old thread rule queued the second
+    expect(st(mgr, 'b')).not.toBe('Queued')
+    expect(mgr.activeCount()).toBe(2)
+    await until(() => st(mgr, 'a').startsWith('Completed') && st(mgr, 'b').startsWith('Completed'))
+  })
+  it('starts the next queued run when one finishes', async () => {
+    const { dir, mgr } = setup({ maxConcurrent: 1 })
     mgr.enqueue(cfg(dir, 'a')); mgr.enqueue(cfg(dir, 'b'))
     expect(st(mgr, 'b')).toBe('Queued')
     await until(() => st(mgr, 'b') !== 'Queued')
     await until(() => st(mgr, 'b').startsWith('Completed'))
+  })
+  it('announces a run that has to queue, so the UI knows it exists immediately', async () => {
+    process.env.FAKE_TICKS = '10'
+    const { dir, mgr } = setup({ maxConcurrent: 1 })
+    const seen: string[] = []
+    mgr.on('update', (s: RunSummary) => seen.push(`${s.config.id}:${s.state}`))
+    mgr.enqueue(cfg(dir, 'a', 1))
+    mgr.enqueue(cfg(dir, 'b', 1))
+    expect(seen).toContain('b:Queued') // regression: a queued scan was invisible to the UI until something else changed
+    mgr.cancelAll()
+    await until(() => ['a', 'b'].every((id) => st(mgr, id) === 'Cancelled'))
+    delete process.env.FAKE_TICKS
+  })
+  it('follows THOR\'s progress stream, keeps the last reported coverage, and ends without needing a 100% record', async () => {
+    process.env.FAKE_PROGRESS = '1'
+    process.env.FAKE_TICKS = '8'
+    const { dir, mgr } = setup()
+    mgr.enqueue(cfg(dir, 'p', 1))
+    await until(() => (mgr.get('p')!.progress.percent ?? -1) > 0, 8000)
+    const live = mgr.get('p')!.progress
+    expect(live).toMatchObject({ reporting: true, phase: 'Filescan', unit: 'files', scope: 'module', total: 10 })
+    expect(live.stale).toBe(false)
+    expect(mgr.command('p')).toContain('--progress-output')
+    await until(() => st(mgr, 'p').startsWith('Completed'))
+    const end = mgr.get('p')!
+    expect(end.progressFile).toBe(path.join(dir, 'p', 'progress.jsonl'))
+    expect(end.progress.stale).toBe(true) // no longer live
+    expect(end.progress.completed).toBe(8) // the stream never reached 10 of 10; the state comes from the process and the log
+    expect(end.state).toBe('Completed with issues')
+    expect(mgr.progressDetail('p')!.moduleName).toBe('Filescan')
+    // The app was closed mid-scan: the manifest still says Running and has no progress. Restore recovers the coverage from the progress file.
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'p', 'run.json'), 'utf8'))
+    withoutFinish(path.join(dir, 'p', 'thor.jsonl'))
+    fs.writeFileSync(path.join(dir, 'p', 'run.json'), JSON.stringify({ ...manifest, state: 'Running', progress: { stale: false }, endedAt: undefined }))
+    const m2 = new RunManager(() => ({ thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false }))
+    await m2.restore([path.join(dir, 'p')])
+    expect(m2.get('p')!.state).toBe('Interrupted')
+    expect(m2.get('p')!.progress).toMatchObject({ completed: 8, total: 10, stale: true, phase: 'Filescan' })
+    delete process.env.FAKE_PROGRESS
+    delete process.env.FAKE_TICKS
+  })
+  it('runs without the flag when this THOR build does not know it', async () => {
+    delete process.env.FAKE_PROGRESS
+    const { dir, mgr } = setup()
+    mgr.enqueue(cfg(dir, 'n', 1))
+    await until(() => st(mgr, 'n').startsWith('Completed'))
+    expect(mgr.get('n')!.progressFile).toBeUndefined()
+    expect(mgr.get('n')!.progress.reporting).toBeFalsy()
+    expect(mgr.command('n')).not.toContain('--progress-output')
+    expect(mgr.get('n')!.counts.Alert).toBe(1) // the scan itself is unaffected
+  })
+  it('finishes a run even when a helper process keeps THOR\'s output pipes open', async () => {
+    process.env.FAKE_HOLD = '1' // the script leaves "sleep 6" running in the background with the same stdout/stderr
+    const { dir, mgr } = setup()
+    const t0 = Date.now()
+    mgr.enqueue(cfg(dir, 'h', 1))
+    await until(() => st(mgr, 'h').startsWith('Completed'), 5500)
+    expect(Date.now() - t0).toBeLessThan(5500) // not 6 s+: the run did not wait for the helper
+    delete process.env.FAKE_HOLD
+  })
+  it('cancelling while the start-up check is still running ends Cancelled and never launches THOR', async () => {
+    const { dir, mgr } = setup()
+    mgr.enqueue(cfg(dir, 'c', 1))
+    mgr.cancel('c')
+    await until(() => st(mgr, 'c') === 'Cancelled')
+    expect(fs.existsSync(path.join(dir, 'c', 'thor.jsonl'))).toBe(false)
   })
   it('cancels one run only, keeps partial findings and leaves the other running', async () => {
     process.env.FAKE_TICKS = '25'
@@ -76,15 +168,48 @@ describe.skipIf(process.platform === 'win32')('RunManager (simulated scanner)', 
     delete process.env.FAKE_NOFINISH
     expect(mgr.issues('n').some((i) => /no completion message/.test(i.message))).toBe(true)
   })
+  it('restores runs from a folder that moved, reading the log where the manifest was found', async () => {
+    const { dir, mgr } = setup()
+    mgr.enqueue(cfg(dir, 'm'))
+    await until(() => st(mgr, 'm').startsWith('Completed'))
+    // A lab drive got a new letter / mount point: the manifest still names the old absolute paths.
+    const moved = path.join(dir, 'moved')
+    fs.mkdirSync(moved)
+    fs.cpSync(path.join(dir, 'm'), path.join(moved, 'm'), { recursive: true })
+    fs.rmSync(path.join(dir, 'm'), { recursive: true })
+    const m2 = new RunManager(() => ({ thorDir: dir, resultsDir: moved, maxConcurrent: 2, threadBudget: 4, auditTrail: false }))
+    await m2.restore([path.join(moved, 'm')])
+    expect(m2.get('m')!.counts.Alert).toBe(1)
+    expect(m2.get('m')!.config.outputDir).toBe(path.join(moved, 'm'))
+    expect(m2.get('m')!.jsonPath.startsWith(moved)).toBe(true)
+    expect((await m2.finding('m', 0)).row.severity).toBe('Alert') // details are read from the moved log
+  })
+  it('restores a scan that THOR finished on its own after the app was killed as Completed, not Interrupted', async () => {
+    const { dir, mgr } = setup()
+    mgr.enqueue(cfg(dir, 'k'))
+    await until(() => st(mgr, 'k').startsWith('Completed'))
+    // The app died while the scan ran, so the manifest still says Running. THOR carried on and logged its completion message.
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'k', 'run.json'), 'utf8'))
+    fs.writeFileSync(path.join(dir, 'k', 'run.json'), JSON.stringify({ ...manifest, state: 'Running', partial: true, endedAt: undefined, exitCode: undefined }))
+    const m2 = new RunManager(() => ({ thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false }))
+    await m2.restore([path.join(dir, 'k')])
+    expect(m2.get('k')!.state.startsWith('Completed')).toBe(true)
+    expect(m2.get('k')!.partial).toBe(false)
+    expect(m2.get('k')!.counts.Alert).toBe(1)
+  })
   it('marks non-zero exit as Failed and restores active runs as Interrupted', async () => {
     process.env.FAKE_EXIT = '3'
     const { dir, mgr } = setup()
     mgr.enqueue(cfg(dir, 'f')); await until(() => st(mgr, 'f') === 'Failed')
     delete process.env.FAKE_EXIT
     const run = JSON.parse(fs.readFileSync(path.join(dir, 'f', 'run.json'), 'utf8')) as RunSummary
+    withoutFinish(path.join(dir, 'f', 'thor.jsonl'))
     run.state = 'Running'; fs.writeFileSync(path.join(dir, 'f', 'run.json'), JSON.stringify(run))
-    const m2 = new RunManager(() => ({ thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4 }))
+    const m2 = new RunManager(() => ({ thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false }))
     await m2.restore([path.join(dir, 'f')])
     expect(m2.get('f')!.state).toBe('Interrupted'); expect(m2.get('f')!.counts.Alert).toBe(1)
+    // elapsed time must not keep growing: the end is the last write to the log
+    expect(m2.get('f')!.endedAt).toBeTruthy()
+    expect(Date.parse(m2.get('f')!.endedAt!)).toBeLessThanOrEqual(Date.now())
   })
 })

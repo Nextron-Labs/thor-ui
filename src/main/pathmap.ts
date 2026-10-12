@@ -1,5 +1,5 @@
 import path from 'node:path'
-import type { PathMapping, ScanRoot, TargetOs } from '../shared/types'
+import type { PathMapping, ScanRoot, TargetOs, ValidationIssue } from '../shared/types'
 
 /** Normalise an original location to the form THOR accepts: "C" or an absolute unix path. */
 export function normalizeOriginal(original: string): { value: string; os: TargetOs } | { error: string } {
@@ -51,11 +51,6 @@ export function isInside(child: string, parent: string): boolean {
   return rel === '' || (!rel.startsWith('..') && !impl.isAbsolute(rel))
 }
 
-export interface ValidationIssue {
-  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname'
-  message: string
-}
-
 /** Pure validation; filesystem checks (existence, realpath) are done by the caller and passed in. */
 export function validateScope(opts: {
   roots: ScanRoot[]
@@ -68,38 +63,39 @@ export function validateScope(opts: {
 }): ValidationIssue[] {
   const issues: ValidationIssue[] = []
   if (!opts.sourceHostname.trim()) {
-    issues.push({ field: 'sourceHostname', message: 'Enter the original host name or an evidence label' })
+    issues.push({ field: 'sourceHostname', message: 'Enter the host name of the source system, or a label for this evidence' })
   }
   if (opts.roots.length === 0 || opts.roots.some((r) => !r.path.trim())) {
-    issues.push({ field: 'roots', message: 'Choose at least one evidence directory' })
+    issues.push({ field: 'roots', message: 'Choose at least one evidence directory to scan' })
   }
   const seenRoots = new Set<string>()
-  for (const r of opts.roots) {
+  opts.roots.forEach((r, index) => {
+    if (!r.path.trim()) return
     const k = path.resolve(r.path)
-    if (seenRoots.has(k)) issues.push({ field: 'roots', message: `Duplicate evidence directory: ${r.path}` })
+    if (seenRoots.has(k)) issues.push({ field: 'roots', index, message: `This directory is already in the list: ${r.path}` })
     seenRoots.add(k)
-  }
+  })
   const seenOrig = new Map<string, string>()
-  for (const m of opts.mappings) {
+  opts.mappings.forEach((m, index) => {
     const n = normalizeOriginal(m.original)
     if ('error' in n) {
-      issues.push({ field: 'mappings', message: n.error })
-      continue
+      issues.push({ field: 'mappings', index, message: n.error })
+      return
     }
-    if (!m.current.trim()) issues.push({ field: 'mappings', message: 'Mapping has no accessible path' })
+    if (!m.current.trim()) issues.push({ field: 'mappings', index, message: 'Choose the local evidence directory for this location' })
     const prev = seenOrig.get(n.value)
     if (prev && prev !== m.current) {
-      issues.push({ field: 'mappings', message: `Original location ${n.value} is mapped to two different paths` })
+      issues.push({ field: 'mappings', index, message: `${n.value === '/' ? 'The root /' : `Drive ${n.value}:`} is already mapped to a different directory` })
     }
     seenOrig.set(n.value, m.current)
-  }
+  })
   const out = opts.realOutputDir ?? opts.outputDir
   if (!opts.outputDir.trim()) issues.push({ field: 'outputDir', message: 'Choose a results folder' })
   const roots = opts.realRoots ?? opts.roots.map((r) => r.path)
-  for (const r of roots) {
+  roots.forEach((r, index) => {
     if (r && out && (isInside(out, r) || isInside(r, out))) {
-      issues.push({ field: 'outputDir', message: `Results folder overlaps evidence directory ${r}` })
+      issues.push({ field: 'outputDir', index, message: `The results folder overlaps the evidence directory ${r}. Choose a results folder outside the evidence.` })
     }
-  }
+  })
   return issues
 }

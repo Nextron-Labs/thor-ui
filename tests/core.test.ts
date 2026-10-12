@@ -47,6 +47,29 @@ describe('args', () => {
     expect(a[a.indexOf('--threads') + 1]).toBe('4')
   })
   it('refuses empty scope', () => { expect(() => buildArgs(cfg({ roots: [] }))).toThrow() })
+  it('gives every output an explicit file in the scan folder and writes the CSV too', () => {
+    const a = buildArgs(cfg())
+    const after = (f: string) => a[a.indexOf(f) + 1]
+    // Explicit names (not THOR's host-name-and-time-stamp defaults) so the application knows where each file is.
+    expect(after('--output-directory')).toBe('/tmp/out')
+    expect(after('--json')).toBe(path.join('/tmp/out', 'thor.jsonl'))
+    expect(after('--html')).toBe(path.join('/tmp/out', 'thor.html'))
+    expect(after('--text')).toBe(path.join('/tmp/out', 'thor.log'))
+    expect(after('--csv')).toBe(path.join('/tmp/out', 'thor.csv'))
+    expect(a).not.toContain('--no-csv')
+    expect(a).not.toContain('--audit-trail')
+  })
+  it('writes the audit trail only when the scan asks for it', () => {
+    const a = buildArgs(cfg({ auditTrail: true }))
+    expect(a[a.indexOf('--audit-trail') + 1]).toBe(path.join('/tmp/out', 'audit.jsonl.gz'))
+  })
+  it('adds the CPU limit and the command pipe only when given', () => {
+    expect(buildArgs(cfg())).not.toContain('--cpu-limit')
+    expect(buildArgs(cfg())).not.toContain('--command-pipe')
+    const a = buildArgs(cfg(), { cpuLimit: 83.4, commandPipe: '/tmp/x/c.sock' })
+    expect(a[a.indexOf('--cpu-limit') + 1]).toBe('83')
+    expect(a[a.indexOf('--command-pipe') + 1]).toBe('/tmp/x/c.sock')
+  })
 })
 
 describe('classification (real THOR 11 sample)', () => {
@@ -57,6 +80,10 @@ describe('classification (real THOR 11 sample)', () => {
     const issues = ev.filter((e) => e.kind === 'issue')
     expect(issues.every((e: any) => e.row.origin === 'thor')).toBe(true)
     for (const e of ev) if (e.kind === 'finding') expect(['Alert', 'Warning', 'Notice']).toContain(e.row.severity)
+  })
+  it('does not turn Info-level assessments into findings or scan issues', () => {
+    const e = classify({ type: 'THOR assessment', meta: { level: 'Info', module: 'Filescan' }, message: 'Interesting file found', score: 30, subject: { type: 'file', path: '/a/b' } })
+    expect(e.kind).toBe('infoAssessment')
   })
 })
 
