@@ -13,8 +13,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 function defaultExecutable() {
   const dist = path.join(root, 'dist')
   const candidates = {
-    win32: [path.join(dist, 'win-unpacked', 'THOR Forensic Lab.exe')],
-    linux: [path.join(dist, 'linux-unpacked', 'thor-forensic-lab')],
+    win32: [path.join(dist, 'win-unpacked', 'thor-ui.exe')],
+    linux: [path.join(dist, 'linux-unpacked', 'thor-ui')],
     darwin: ['mac-arm64', 'mac'].map((d) => path.join(dist, d, 'THOR Forensic Lab.app', 'Contents', 'MacOS', 'THOR Forensic Lab'))
   }[process.platform]
   return candidates?.find((c) => fs.existsSync(c))

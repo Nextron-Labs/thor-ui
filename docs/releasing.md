@@ -8,9 +8,9 @@ before a draft release is published.
 
 | Platform | Artifacts | Notes |
 | --- | --- | --- |
-| Windows x64 | `thor-forensic-lab-<v>-win-x64-portable.exe`, `thor-forensic-lab-<v>-win-x64.zip` | The `.exe` is one self-extracting file that unpacks to a temp folder on every start (a few seconds slower; some antivirus products flag it). The `.zip` is the unpacked app: extract it into its own folder. |
-| Linux x64 | `thor-forensic-lab-<v>-linux-x64.AppImage`, `thor-forensic-lab-<v>-linux-x64.zip` | The AppImage is one file: `chmod +x` and run (FUSE 2, or `APPIMAGE_EXTRACT_AND_RUN=1`). The `.zip` is the unpacked app: extract it into its own folder and run `thor-forensic-lab`. |
-| macOS arm64 | `thor-forensic-lab-<v>-mac-arm64.zip` | Contains `THOR Forensic Lab.app`. |
+| Windows x64 | `thor-ui.exe`, `thor-ui-<v>-win-x64.zip` | The `.exe` is one self-extracting file that unpacks to a temp folder on every start (a few seconds slower; some antivirus products flag it). The `.zip` is the unpacked app: extract it into its own folder. |
+| Linux x64 | `thor-ui.AppImage`, `thor-ui-<v>-linux-x64.zip` | The AppImage is one file: `chmod +x` and run (FUSE 2, or `APPIMAGE_EXTRACT_AND_RUN=1`). The `.zip` is the unpacked app: extract it into its own folder and run `thor-forensic-lab`. |
+| macOS arm64 | `thor-ui-<v>-mac-arm64.zip` | Contains `THOR Forensic Lab.app`. |
 | all | `SHA256SUMS.txt`, build-provenance attestation | Verify downloads before use. |
 
 THOR itself is not bundled: the analyst points the app at their own THOR folder in Settings. Adding more targets (Windows/Linux
