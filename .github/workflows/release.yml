@@ -102,7 +102,7 @@ jobs:
           done
           ls -la thor-forensic-lab-*.zip thor-forensic-lab-*.exe thor-forensic-lab-*.AppImage 2> /dev/null || true
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: thor-forensic-lab-${{ matrix.name }}
           path: |
