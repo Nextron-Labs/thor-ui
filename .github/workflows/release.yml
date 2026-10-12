@@ -82,9 +82,9 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            node scripts/smoke-test.mjs dist/thor-forensic-lab-*-win-x64-portable.exe
+            node scripts/smoke-test.mjs dist/thor-ui.exe
           else
-            xvfb-run -a node scripts/smoke-test.mjs dist/thor-forensic-lab-*-linux-x64.AppImage # name set in electron-builder.yml
+            xvfb-run -a node scripts/smoke-test.mjs dist/thor-ui.AppImage # names are set in electron-builder.yml
           fi
 
       - name: The release files are all there
@@ -93,22 +93,22 @@ jobs:
           # Only ZIP archives and single executables are released (electron-builder also writes .blockmap files, which are not).
           cd dist
           case "$RUNNER_OS" in
-            Windows) want="thor-forensic-lab-*-win-x64-portable.exe thor-forensic-lab-*-win-x64.zip" ;;
-            Linux) want="thor-forensic-lab-*-linux-x64.AppImage thor-forensic-lab-*-linux-x64.zip" ;;
-            macOS) want="thor-forensic-lab-*-mac-arm64.zip" ;;
+            Windows) want="thor-ui.exe thor-ui-*-win-x64.zip" ;;
+            Linux) want="thor-ui.AppImage thor-ui-*-linux-x64.zip" ;;
+            macOS) want="thor-ui-*-mac-arm64.zip" ;;
           esac
           for pattern in $want; do
             ls $pattern > /dev/null 2>&1 || { echo "Missing: $pattern"; exit 1; }
           done
-          ls -la thor-forensic-lab-*.zip thor-forensic-lab-*.exe thor-forensic-lab-*.AppImage 2> /dev/null || true
+          ls -la thor-ui-*.zip thor-ui.exe thor-ui.AppImage 2> /dev/null || true
 
       - uses: actions/upload-artifact@v4
         with:
-          name: thor-forensic-lab-${{ matrix.name }}
+          name: thor-ui-${{ matrix.name }}
           path: |
-            dist/thor-forensic-lab-*.zip
-            dist/thor-forensic-lab-*.exe
-            dist/thor-forensic-lab-*.AppImage
+            dist/thor-ui-*.zip
+            dist/thor-ui.exe
+            dist/thor-ui.AppImage
           if-no-files-found: error
 
   release:
@@ -125,17 +125,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-          pattern: thor-forensic-lab-*
+          pattern: thor-ui-*
           merge-multiple: true
       - name: Checksums
         run: |
           cd dist
-          sha256sum thor-forensic-lab-* | tee SHA256SUMS.txt
+          sha256sum thor-ui* | tee SHA256SUMS.txt
       - name: Build provenance
         uses: actions/attest-build-provenance@v2
         continue-on-error: true # needs a repository plan that supports attestations
         with:
-          subject-path: dist/thor-forensic-lab-*
+          subject-path: dist/thor-ui*
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}

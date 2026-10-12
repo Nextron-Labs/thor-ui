@@ -6,19 +6,19 @@ import { APP_TOKEN, appFolder, dataDirFor, ensureWritableDir, freeSpace, fromSto
 
 describe('where "beside the app" is', () => {
   it('Windows portable exe: the launcher reports the real folder (the exe itself runs from a temp folder)', () => {
-    const l = { platform: 'win32' as const, execPath: 'C:\\Users\\a\\AppData\\Local\\Temp\\1a2b3c\\THOR Forensic Lab.exe', env: { PORTABLE_EXECUTABLE_DIR: 'E:\\LabTools' } }
+    const l = { platform: 'win32' as const, execPath: 'C:\\Users\\a\\AppData\\Local\\Temp\\1a2b3c\\thor-ui.exe', env: { PORTABLE_EXECUTABLE_DIR: 'E:\\LabTools' } }
     expect(appFolder(l)).toBe('E:\\LabTools')
     expect(dataDirFor(l)).toBe('E:\\LabTools\\ThorLabData')
   })
   it('Windows unpacked build: the folder of the executable', () => {
-    expect(dataDirFor({ platform: 'win32', execPath: 'D:\\tools\\thor-lab\\THOR Forensic Lab.exe', env: {} })).toBe('D:\\tools\\thor-lab\\ThorLabData')
+    expect(dataDirFor({ platform: 'win32', execPath: 'D:\\tools\\thor-lab\\thor-ui.exe', env: {} })).toBe('D:\\tools\\thor-lab\\ThorLabData')
   })
   it('Linux AppImage: the folder of the AppImage file, not the read-only mount', () => {
-    const l = { platform: 'linux' as const, execPath: '/tmp/.mount_thorXYZ/thor-forensic-lab', env: { APPIMAGE: '/media/lab/tools/thor-forensic-lab-0.1.0-linux-x64.AppImage' } }
+    const l = { platform: 'linux' as const, execPath: '/tmp/.mount_thorXYZ/thor-ui', env: { APPIMAGE: '/media/lab/tools/thor-ui.AppImage' } }
     expect(dataDirFor(l)).toBe('/media/lab/tools/ThorLabData')
   })
   it('Linux tar.gz: the folder of the executable', () => {
-    expect(dataDirFor({ platform: 'linux', execPath: '/opt/lab/thor-forensic-lab/thor-forensic-lab', env: {} })).toBe('/opt/lab/thor-forensic-lab/ThorLabData')
+    expect(dataDirFor({ platform: 'linux', execPath: '/opt/lab/thor-ui/thor-ui', env: {} })).toBe('/opt/lab/thor-ui/ThorLabData')
   })
   it('macOS: the folder that contains the .app, even with spaces in names', () => {
     const l = { platform: 'darwin' as const, execPath: '/Volumes/Lab Drive/Tools/THOR Forensic Lab.app/Contents/MacOS/THOR Forensic Lab', env: {} }
