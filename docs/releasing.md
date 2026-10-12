@@ -9,7 +9,7 @@ before a draft release is published.
 | Platform | Artifacts | Notes |
 | --- | --- | --- |
 | Windows x64 | `thor-ui.exe`, `thor-ui-<v>-win-x64.zip` | The `.exe` is one self-extracting file that unpacks to a temp folder on every start (a few seconds slower; some antivirus products flag it). The `.zip` is the unpacked app: extract it into its own folder. |
-| Linux x64 | `thor-ui.AppImage`, `thor-ui-<v>-linux-x64.zip` | The AppImage is one file: `chmod +x` and run (FUSE 2, or `APPIMAGE_EXTRACT_AND_RUN=1`). The `.zip` is the unpacked app: extract it into its own folder and run `thor-forensic-lab`. |
+| Linux x64 | `thor-ui.AppImage`, `thor-ui-<v>-linux-x64.zip` | The AppImage is one file: `chmod +x` and run (FUSE 2, or `APPIMAGE_EXTRACT_AND_RUN=1`). The `.zip` is the unpacked app: extract it into its own folder and run `thor-ui`. |
 | macOS arm64 | `thor-ui-<v>-mac-arm64.zip` | Contains `THOR Forensic Lab.app`. |
 | all | `SHA256SUMS.txt`, build-provenance attestation | Verify downloads before use. |
 
@@ -43,11 +43,15 @@ restoring a run, a read-only location, and no files left in `~/Library`. Not yet
 1. Set the new version in `package.json` (artifact names and the tag check use it) and write the release notes in `docs/releases/v<version>.md`
    (the draft release uses that file; without it GitHub generates notes from the merged pull requests). Merge to `main` once CI is green.
    A pull request that changes `electron-builder.yml`, `package.json`, the smoke test or `release.yml` also runs `release.yml`, which builds and
-   launches every package without releasing anything, so the first build of a release is not the release.
-2. Tag the commit on `main` and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
-3. `release.yml` builds each platform on its own OS, runs the tests, **launches every package** (`scripts/smoke-test.mjs`, including the shipped single
+   launches every package without releasing anything. It does not cover code signing: electron-builder skips signing in every pull request
+   build, which is why step 2 exists.
+2. Rehearse on `main`: run the Release workflow by hand (`gh workflow run release.yml --ref main`, or Actions → Release → Run workflow). It takes
+   the same path as a tag build, signing included when the secrets exist, and releases nothing. Wait for it to pass. Its last job (checksums,
+   attestation, draft release) runs only for a tag, so the tag itself is the first run of that job.
+3. Tag the commit on `main` and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+4. `release.yml` builds each platform on its own OS, runs the tests, **launches every package** (`scripts/smoke-test.mjs`, including the shipped single
    files), uploads the artifacts and drafts a GitHub Release with the notes, the assets and `SHA256SUMS.txt`.
-4. Do the validation below on real machines. Publish the draft only afterwards (mark it a pre-release if it should not become "latest").
+5. Do the validation below on real machines. Publish the draft only afterwards (mark it a pre-release if it should not become "latest").
 
 `workflow_dispatch` builds the same artifacts without creating a release (download them from the run).
 
