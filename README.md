@@ -13,6 +13,13 @@ Local Electron + React + TypeScript app to configure, run and monitor THOR `--la
 - **Activity** tab of a scan: what every thread is working on, memory and CPU over time, and a way to **skip an element** a thread is stuck on without stopping the scan. See [Skipping an element](#skipping-an-element-a-thread-is-stuck-on).
 - **Audit trail** (very detailed, 400 MB to 8 GB per scanned system) can be switched on in Settings. The other outputs (JSON log, HTML report, text log, CSV) are always written.
 
+## Demo
+<p align="center">
+  <a href="docs/demo/thor-ui-demo.mp4"><img src="docs/demo/thor-ui-demo-poster.jpg" alt="Play the demo video: THOR UI scanning a mounted Windows 11 disk image" width="860"></a>
+</p>
+
+A five-minute tour ([watch the video](docs/demo/thor-ui-demo.mp4), 7 MB, no sound): a Windows 11 disk image is mounted read-only and scanned with real THOR through the app. It shows the first-run set-up, pointing the app at the mounted folders and mapping them back to `C:\`, live progress and findings, what every thread is doing, two scans sharing the CPU budget, triage down to the reasons and the raw record, scan issues, the exact THOR command, the results folder and Settings. Nothing is mocked. The captions and callouts are drawn into the recording by `scripts/demo/` (see [scripts/demo/README.md](scripts/demo/README.md)), which can record it again against another image.
+
 ## Screenshots
 Taken from the running app (`docs/screenshots/`, the scripts that produce them are listed under *Testing the real app*).
 
@@ -93,6 +100,7 @@ npm run smoke       # starts the unpacked build and checks it
 - `src/renderer/` – UI. `styles/tokens.css` (design tokens), `ui/` (reusable components, including `SetupDialog`, `CpuBudget` and the charts), `pages/` (Scans, New scan, Settings, scan detail with `run/` tabs), `lib/` (router, store, hooks)
 - `docs/integration-note.md` – verified scanner interfaces and open items
 - `docs/screenshots/` – screenshots of the running app
+- `docs/demo/` – the demo video and its poster image, recorded by `scripts/demo/`
 
 ## Design system
 Visual direction follows the Nextron reference slides: near-black blue-green surfaces, cyan as the single brand accent, cool white / blue-grey text, condensed headings, outlined icons, restrained borders.
@@ -115,6 +123,8 @@ It also records layout measurements at 1366×768, 1280×800, 1440×900 and 1920�
 Two shorter scripts cover states that need no real scan: `scripts/capture-states.mjs` (the first-run setup dialog end to end, unavailable license, a clean Completed run, an Interrupted run; it uses small shell-script stand-ins for THOR, the license one emitting the log records the real THOR wrote for a mismatched host) and `scripts/capture-newscan.mjs` (the filled New scan form).
 
 Against real THOR: `scripts/capture-progress.mjs` (progress stream), `scripts/capture-resources.mjs` (two scans sharing a CPU budget, changing it live, the charts, and skipping a real element) and `scripts/e2e-outputs.mjs` (audit trail from Settings, CSV). `scripts/capture-workers.mjs` shows a stuck thread with a **simulated** scanner (`tests/helpers/fake-thor.cjs`), because real THOR does not hang on demand; its screenshots show the interface, not THOR results.
+
+`scripts/demo/record.mjs` records the demo video the same way, with on-screen annotations; it needs the app built, a THOR folder with a license for this workstation and a mounted image. See [scripts/demo/README.md](scripts/demo/README.md).
 
 ## Configuration switches
 - `THORLAB_PORTAL=1` – shows Customer Portal license retrieval in Settings. It is implemented but not yet verified against a live account, so it is off by default and the UI points to license import instead.
