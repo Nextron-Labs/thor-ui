@@ -43,7 +43,14 @@ if (process.env.THORLAB_USER_DATA) {
  * Customer Portal license retrieval is implemented but not yet verified against a live account,
  * so the UI keeps it off. THORLAB_PORTAL=1 enables it for testing with a real API key.
  */
-const capabilities = (): Capabilities => ({ portalRetrieval: process.env.THORLAB_PORTAL === '1', portableDataDir: portable?.dataDir, cpuCores: cpuCores() })
+const capabilities = (): Capabilities => ({
+  portalRetrieval: process.env.THORLAB_PORTAL === '1',
+  portableDataDir: portable?.dataDir,
+  cpuCores: cpuCores(),
+  appVersion: app.getVersion(),
+  electron: process.versions.electron,
+  platform: `${process.platform} ${process.arch}`
+})
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json')
 const defaults = (): Settings => ({

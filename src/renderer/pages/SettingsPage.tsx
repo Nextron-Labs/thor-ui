@@ -302,6 +302,17 @@ export function SettingsPage() {
         )}
       </Section>
 
+      <Section title="About">
+        <dl className="kv">
+          <dt>THOR Forensic Lab</dt>
+          <dd className="num">{capabilities.appVersion || '–'}</dd>
+          <dt>Runs on</dt>
+          <dd>
+            Electron {capabilities.electron} · {capabilities.platform}
+          </dd>
+        </dl>
+      </Section>
+
       {(dirty || saved || saveError) && (
         <div className="savebar" role="region" aria-label="Save settings">
           {saveError ? (

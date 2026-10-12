@@ -79,7 +79,7 @@ Each scan has its own folder under the results folder, with explicit file names 
 | `run.json`, `process-output.txt` | the app's manifest and THOR's console output |
 
 ## Portable builds
-`electron-builder.yml` defines the release packages (Windows portable `.exe` and `.zip`, Linux AppImage and `.tar.gz`, macOS `.zip`). Packaged builds run in strict portable mode: settings and results live in a `ThorLabData` folder beside the application and nothing is written to the user profile. GitHub Actions builds, launches and drafts releases (`.github/workflows/`). Everything is described in [docs/releasing.md](docs/releasing.md).
+`electron-builder.yml` defines the release packages (Windows portable `.exe` and `.zip`, Linux AppImage and `.zip`, macOS `.zip`). Packaged builds run in strict portable mode: settings and results live in a `ThorLabData` folder beside the application and nothing is written to the user profile. GitHub Actions builds, launches and drafts releases (`.github/workflows/`). Everything is described in [docs/releasing.md](docs/releasing.md).
 
 ```bash
 npm run pack        # unpacked app for this OS in dist/

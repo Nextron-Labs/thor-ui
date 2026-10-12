@@ -396,6 +396,10 @@ export interface Capabilities {
   portableDataDir?: string
   /** Logical CPU cores of this computer: the upper limit of the CPU budget. */
   cpuCores: number
+  /** This application's version, the Electron it runs on and the platform: shown under About in Settings. */
+  appVersion: string
+  electron: string
+  platform: string
 }
 
 /** What the New scan form submits. */

@@ -9,7 +9,7 @@ before a draft release is published.
 | Platform | Artifacts | Notes |
 | --- | --- | --- |
 | Windows x64 | `thor-forensic-lab-<v>-win-x64-portable.exe`, `thor-forensic-lab-<v>-win-x64.zip` | The `.exe` is one self-extracting file that unpacks to a temp folder on every start (a few seconds slower; some antivirus products flag it). The `.zip` is the unpacked app: extract it into its own folder. |
-| Linux x64 | `thor-forensic-lab-<v>-linux-x64.AppImage`, `thor-forensic-lab-<v>-linux-x64.tar.gz` | See *Linux notes*. |
+| Linux x64 | `thor-forensic-lab-<v>-linux-x64.AppImage`, `thor-forensic-lab-<v>-linux-x64.zip` | The AppImage is one file: `chmod +x` and run (FUSE 2, or `APPIMAGE_EXTRACT_AND_RUN=1`). The `.zip` is the unpacked app: extract it into its own folder and run `thor-forensic-lab`. |
 | macOS arm64 | `thor-forensic-lab-<v>-mac-arm64.zip` | Contains `THOR Forensic Lab.app`. |
 | all | `SHA256SUMS.txt`, build-provenance attestation | Verify downloads before use. |
 
@@ -40,11 +40,14 @@ restoring a run, a read-only location, and no files left in `~/Library`. Not yet
 
 ## Cutting a release
 
-1. Set the new version in `package.json` (artifact names and the tag check use it) and merge to `main` once CI is green.
-2. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
-3. `release.yml` builds each platform on its own OS, runs the tests, **launches every package** (`scripts/smoke-test.mjs`), uploads the
-   artifacts and drafts a GitHub Release with checksums.
-4. Do the validation below on real machines. Publish the draft only afterwards.
+1. Set the new version in `package.json` (artifact names and the tag check use it) and write the release notes in `docs/releases/v<version>.md`
+   (the draft release uses that file; without it GitHub generates notes from the merged pull requests). Merge to `main` once CI is green.
+   A pull request that changes `electron-builder.yml`, `package.json`, the smoke test or `release.yml` also runs `release.yml`, which builds and
+   launches every package without releasing anything, so the first build of a release is not the release.
+2. Tag the commit on `main` and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+3. `release.yml` builds each platform on its own OS, runs the tests, **launches every package** (`scripts/smoke-test.mjs`, including the shipped single
+   files), uploads the artifacts and drafts a GitHub Release with the notes, the assets and `SHA256SUMS.txt`.
+4. Do the validation below on real machines. Publish the draft only afterwards (mark it a pre-release if it should not become "latest").
 
 `workflow_dispatch` builds the same artifacts without creating a release (download them from the run).
 
@@ -90,7 +93,7 @@ npx electron-builder --dir -c.electronFuses.enableNodeCliInspectArguments=true -
 node scripts/portable-check.mjs "/tmp/unfused/mac-arm64/THOR Forensic Lab.app/Contents/MacOS/THOR Forensic Lab"
 ```
 
-Cross-building from macOS works for the Linux `tar.gz` and the Windows `zip`; the AppImage and the Windows portable `.exe` need their
+Cross-building from macOS works for the Linux `zip` and the Windows `zip`; the AppImage and the Windows portable `.exe` need their
 own OS (or an x86 Mac). App icons are not set yet: put `icon.ico`, `icon.icns` and `icon.png` in `build/` (approved Nextron artwork)
 and electron-builder picks them up.
 
@@ -106,10 +109,10 @@ Windows (portable `.exe` and `.zip`):
 - [ ] Cancel: THOR is terminated (no graceful signal on Windows), the run shows Cancelled with partial results.
 - [ ] Copy the folder to another drive letter: settings and earlier runs still resolve.
 
-Linux (AppImage and `tar.gz`) on Ubuntu 22.04 and 24.04 and the distribution the lab uses:
+Linux (AppImage and `zip`) on Ubuntu 22.04 and 24.04 and the distribution the lab uses:
 
 - [ ] AppImage starts (needs FUSE 2; otherwise `APPIMAGE_EXTRACT_AND_RUN=1`).
-- [ ] Ubuntu 24.04+ restricts the Chromium sandbox for unpackaged apps. If the window does not open, use the `tar.gz`, run
+- [ ] Ubuntu 24.04+ restricts the Chromium sandbox for unpackaged apps. If the window does not open, use the `zip`, run
       `sudo chown root chrome-sandbox && sudo chmod 4755 chrome-sandbox` once, or start with `--no-sandbox` (acceptable here because the app
       only loads its own local UI).
 - [ ] Scan of a mounted image with `/` mapping; the progress bar moves; cancel (SIGINT) keeps partial results and the reached coverage.
