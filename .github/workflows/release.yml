@@ -106,7 +106,7 @@ jobs:
           cd dist
           sha256sum thor-forensic-lab-* | tee SHA256SUMS.txt
       - name: Build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         continue-on-error: true # needs a repository plan that supports attestations
         with:
           subject-path: dist/thor-forensic-lab-*
