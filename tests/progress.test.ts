@@ -9,7 +9,7 @@ import type { ProgressInfo, RunConfig } from '../src/shared/types'
 // Real records captured from THOR 11.0.0-dev.260609 (--progress-output), paths sanitised.
 const sample = fs
   .readFileSync(path.join(__dirname, 'fixtures/thor-progress-sample.txt'), 'utf8')
-  .split('\n\n')
+  .split(/\r?\n\r?\n/) // THOR separates records by a blank line; a Windows checkout may have turned the file's line endings into CRLF
   .filter((d) => d.trim())
   .map((d) => JSON.parse(d))
 

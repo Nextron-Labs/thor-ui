@@ -103,4 +103,40 @@ describe('JsonlTailer', () => {
     fs.writeFileSync(f, '{"z":1}\n'); await t.poll()
     expect(t.resets).toBe(1); expect(recs.at(-1)).toEqual({ z: 1 })
   })
+  it('a poll that arrives while a read is in progress waits for a pass that includes what was written before it', async () => {
+    // Regression: poll() used to return at once when a read was running, so the final poll at the end of a scan could return before
+    // the last records were read. On Linux the file watcher makes a read in flight the normal case.
+    const f = tmp(); const recs: any[] = []
+    const t = new JsonlTailer(f, { onRecord: (o) => recs.push(o), onMalformed: () => undefined })
+    fs.writeFileSync(f, '{"n":1}\n')
+    const first = t.poll() // a read is now in flight
+    fs.appendFileSync(f, '{"n":2}\n')
+    await t.poll() // the caller wants everything written so far
+    expect(recs.map((r) => r.n)).toEqual([1, 2])
+    await first
+  })
+  it('delivers every record once and in order when polls overlap with writes', async () => {
+    const f = tmp(); const recs: any[] = []
+    const t = new JsonlTailer(f, { onRecord: (o) => recs.push(o), onMalformed: () => undefined })
+    const polls: Promise<void>[] = []
+    for (let i = 0; i < 200; i++) {
+      fs.appendFileSync(f, JSON.stringify({ n: i }) + '\n')
+      if (i % 3 === 0) polls.push(t.poll())
+    }
+    await Promise.all(polls)
+    await t.poll()
+    expect(recs.map((r) => r.n)).toEqual(Array.from({ length: 200 }, (_, i) => i))
+    expect(t.resets).toBe(0)
+  })
+  it('reads files with Windows line endings, including THOR\'s blank-line separated records, with correct offsets', async () => {
+    const f = tmp(); const recs: { obj: any; offset: number; length: number }[] = []
+    const t = new JsonlTailer(f, { onRecord: (obj, _raw, offset, length) => recs.push({ obj, offset, length }), onMalformed: () => undefined })
+    const text = '{"a":1}\r\n\r\n{"b":"é"}\r\n\r\n{"c":3}\r\n'
+    fs.writeFileSync(f, text)
+    await t.poll()
+    expect(recs.map((r) => r.obj)).toEqual([{ a: 1 }, { b: 'é' }, { c: 3 }])
+    // offset and length locate the record itself (without its line ending) in the file, so it can be re-read on demand
+    const bytes = fs.readFileSync(f)
+    for (const r of recs) expect(JSON.parse(bytes.subarray(r.offset, r.offset + r.length).toString('utf8'))).toEqual(r.obj)
+  })
 })

@@ -14,6 +14,10 @@ export interface TailHandlers {
  * Incremental JSON Lines reader. Tracks a byte offset, buffers a partial last line and
  * incomplete UTF-8 sequences, tolerates a not-yet-existing file, and detects truncation/replacement.
  * Call poll() on fs.watch hints and on a timer; poll() is idempotent.
+ *
+ * A poll() that arrives while a read is in progress does not return early: that read may have looked at the file before what the
+ * caller wants read was written (on Linux a file watcher fires on every write, so this is the normal case at the end of a scan).
+ * It asks for one more pass and resolves when a pass that started after the call has finished.
  */
 export class JsonlTailer {
   private offset = 0
@@ -21,7 +25,8 @@ export class JsonlTailer {
   private pendingStart = 0
   private decoder = new StringDecoder('utf8')
   private ino: number | undefined
-  private busy = false
+  private running?: Promise<void>
+  private again = false
   /** Number of times the file was replaced/truncated and re-read from the start. */
   resets = 0
 
@@ -39,36 +44,49 @@ export class JsonlTailer {
     return this.pending
   }
 
-  async poll(): Promise<void> {
-    if (this.busy) return
-    this.busy = true
+  poll(): Promise<void> {
+    if (this.running) {
+      this.again = true
+      return this.running
+    }
+    this.running = this.drain().finally(() => {
+      this.running = undefined
+    })
+    return this.running
+  }
+
+  /** Reads until nobody asked for another pass while the last one ran. */
+  private async drain(): Promise<void> {
+    do {
+      this.again = false
+      await this.readNew()
+    } while (this.again)
+  }
+
+  private async readNew(): Promise<void> {
+    let fh: fs.promises.FileHandle
     try {
-      let fh: fs.promises.FileHandle
-      try {
-        fh = await fs.promises.open(this.file, 'r')
-      } catch (e: any) {
-        if (e.code === 'ENOENT') return
-        throw e
+      fh = await fs.promises.open(this.file, 'r')
+    } catch (e: any) {
+      if (e.code === 'ENOENT') return
+      throw e
+    }
+    try {
+      const st = await fh.stat()
+      if ((this.ino !== undefined && st.ino !== this.ino) || st.size < this.offset) {
+        this.reset()
       }
-      try {
-        const st = await fh.stat()
-        if ((this.ino !== undefined && st.ino !== this.ino) || st.size < this.offset) {
-          this.reset()
-        }
-        this.ino = st.ino
-        const buf = Buffer.allocUnsafe(1 << 20)
-        while (this.offset < st.size) {
-          const { bytesRead } = await fh.read(buf, 0, buf.length, this.offset)
-          if (bytesRead === 0) break
-          const chunkStart = this.offset
-          this.offset += bytesRead
-          this.consume(this.decoder.write(buf.subarray(0, bytesRead)), chunkStart)
-        }
-      } finally {
-        await fh.close()
+      this.ino = st.ino
+      const buf = Buffer.allocUnsafe(1 << 20)
+      while (this.offset < st.size) {
+        const { bytesRead } = await fh.read(buf, 0, buf.length, this.offset)
+        if (bytesRead === 0) break
+        const chunkStart = this.offset
+        this.offset += bytesRead
+        this.consume(this.decoder.write(buf.subarray(0, bytesRead)), chunkStart)
       }
     } finally {
-      this.busy = false
+      await fh.close()
     }
   }
 
