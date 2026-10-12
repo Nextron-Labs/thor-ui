@@ -22,6 +22,8 @@ interface Handle {
   watcher?: fs.FSWatcher
   seq: number
   issueSeq: number
+  /** THOR's final "Thor Scan finished" message was seen in the log (verified on 11.0.0-dev.260609). */
+  sawFinished?: boolean
   killTimer?: NodeJS.Timeout
 }
 
@@ -144,6 +146,9 @@ export class RunManager extends EventEmitter {
 
   private onRecord(h: Handle, obj: unknown) {
     const ev = classify(obj)
+    if (ev.kind === 'info' && ev.module === 'Report' && ev.message === 'Thor Scan finished') h.sawFinished = true
+    // On SIGINT THOR logs an Error from SignalHandler. When the user asked for the cancel, it is expected, not a scan issue.
+    if (ev.kind === 'issue' && ev.row.module === 'SignalHandler' && h.summary.state === 'Cancelling') return
     if (ev.kind === 'finding') {
       h.findings.push({ ...ev.row, seq: h.seq++ })
       h.summary.counts[ev.row.severity]++
@@ -248,6 +253,9 @@ export class RunManager extends EventEmitter {
         }
         this.setState(h, 'Failed')
       } else {
+        if (!h.sawFinished) {
+          this.addIssue(h, { origin: 'process', level: 'Warning', message: 'THOR exited normally but its log has no completion message; results may be incomplete.', time: new Date().toISOString() })
+        }
         this.setState(h, h.issues.length > 0 || hardIssues ? 'Completed with issues' : 'Completed')
       }
       this.pump()

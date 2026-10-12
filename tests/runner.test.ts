@@ -8,13 +8,14 @@ import type { RunConfig, RunSummary, Settings } from '../src/shared/types'
 // SIMULATED scanner: a shell script standing in for THOR (posix only). Not a real-scanner test.
 const FAKE = `#!/bin/sh
 while [ $# -gt 0 ]; do case "$1" in --json) J="$2";; --overwrite-hostname) H="$2";; esac; shift; done
-trap 'exit 130' INT
+trap 'echo \'{"type":"THOR message","meta":{"level":"Error","module":"SignalHandler","time":"t"},"message":"Non-interactive mode, exiting."}\' >> "$J"; exit 1' INT
 echo '{"type":"THOR message","meta":{"level":"Info","module":"Init","time":"t"},"message":"start"}' > "$J"
 echo '{"type":"THOR message","meta":{"level":"Warning","module":"Filescan","time":"t"},"message":"Could not read file"}' >> "$J"
 echo '{"type":"THOR assessment","meta":{"level":"Alert","module":"Filescan","time":"t","hostname":"'$H'"},"message":"m","score":90,"subject":{"path":"/a"},"reasons":[{"signature":{"rule_name":"R1"}},{"signature":{"rule_name":"R2"}}],"reason_count":2}' >> "$J"
 i=0; while [ $i -lt \${FAKE_TICKS:-3} ]; do sleep 0.2 & wait $!; i=$((i+1)); done
 printf '{"type":"THOR assessment","meta":{"level":"Notice","module":"Filescan","time":"t"},"message":"n"' >> "$J"
 echo '}' >> "$J"
+[ -z "$FAKE_NOFINISH" ] && echo '{"type":"THOR message","meta":{"level":"Info","module":"Report","time":"t"},"message":"Thor Scan finished"}' >> "$J"
 exit \${FAKE_EXIT:-0}
 `
 
@@ -64,8 +65,16 @@ describe.skipIf(process.platform === 'win32')('RunManager (simulated scanner)', 
     expect(mgr.get('a')!.partial).toBe(true)
     expect(mgr.get('a')!.counts.Alert).toBe(1)
     expect(['Running', 'Starting']).toContain(st(mgr, 'b'))
+    expect(mgr.issues('a').some((i) => i.module === 'SignalHandler')).toBe(false) // expected on user cancel
     mgr.cancel('b'); await until(() => st(mgr, 'b') === 'Cancelled')
     delete process.env.FAKE_TICKS
+  })
+  it('flags a zero exit without THOR\'s completion message', async () => {
+    process.env.FAKE_NOFINISH = '1'
+    const { dir, mgr } = setup()
+    mgr.enqueue(cfg(dir, 'n')); await until(() => st(mgr, 'n').startsWith('Completed'))
+    delete process.env.FAKE_NOFINISH
+    expect(mgr.issues('n').some((i) => /no completion message/.test(i.message))).toBe(true)
   })
   it('marks non-zero exit as Failed and restores active runs as Interrupted', async () => {
     process.env.FAKE_EXIT = '3'

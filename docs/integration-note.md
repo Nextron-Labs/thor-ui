@@ -51,4 +51,5 @@ Status: read-only discovery from `--fullhelp`. No scans run yet.
 - `--lab -p <dir> --target-os Windows --path-remap <dir>:C -j WKS001 --threads 2 --scan-id lab-test1` -> exit 0; findings reported as `C:\readme.txt`, `C:\Windows\Temp\mk test.exe`; `meta.hostname` = WKS001 and `meta.scan_id` = lab-test1 on every record; HTML report written.
 - Completion signal: final `THOR message` "Thor Scan finished" (module Report).
 - Always-present startup Warnings on macOS: missing Full Disk Access, signatures older than 60 days. They surface as Scan issues (so such runs are "Completed with issues").
-- Not yet exercised with real scans: Linux root mapping, concurrent runs, cancel (SIGINT), audit trail.
+- **Cancel (SIGINT, real scan, macOS):** sent during the scan phase -> THOR logs Error `SignalHandler` "Non-interactive mode, exiting.", still writes the closing `Report` records, exits with code 1 within ~0.3 s, and writes **no HTML report**; no "Thor Scan finished" message. Sent during startup (signature loading) -> killed by the signal (exit -2), no log finalisation. The app treats the SignalHandler Error as expected when the user cancelled, and requires "Thor Scan finished" to call a zero-exit run complete.
+- Not yet exercised with real scans: Linux root mapping, concurrent runs, audit trail, non-cancel failure exit codes.
