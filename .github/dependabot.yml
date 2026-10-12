@@ -1,7 +1,12 @@
 version: 2
 updates:
-  # Keeps the workflow actions current; pin them to commit SHAs when accepting the updates.
+  # Keeps the workflow actions current. All updates of a week arrive as ONE pull request: they edit neighbouring lines of the same
+  # workflow files, so separate pull requests conflict with each other and each would need its own run of the (long) release build.
+  # Pin the actions to commit SHAs when accepting the updates.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
