@@ -5,3 +5,6 @@ dist
 
 # Release builds
 build/THIRD-PARTY-NOTICES.txt
+
+# Demo recordings (frames, videos, sandbox) are large and local
+/demo
