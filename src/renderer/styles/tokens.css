@@ -1,0 +1,75 @@
+/*
+ * Design tokens. Starting values are sampled from the Nextron reference slides and validated numerically
+ * (tests/design-tokens.test.ts) for WCAG contrast. Swap these for approved brand tokens when available.
+ */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg: #080f14;
+  --surface: #101d23;
+  --raised: #16282f;
+  --tint: #0b262d; /* selected / tinted */
+  --hover: rgba(247, 250, 250, 0.05);
+  --pressed: rgba(247, 250, 250, 0.09);
+
+  /* Lines. --line is a quiet separator; --control-line is a component boundary (>= 3:1 on surfaces). */
+  --line: #1d313a;
+  --line-strong: #2b434e;
+  --control-line: #5a7581;
+
+  /* Text */
+  --text: #f7fafa;
+  --text-2: #b6c6ce;
+  --text-3: #93a7b1;
+
+  /* Brand accent: primary actions, active navigation, selection, progress */
+  --accent: #13d1d6;
+  --accent-hover: #4be3e7;
+  --accent-press: #0fb5ba;
+  --accent-ink: #031519; /* text on filled accent */
+  --accent-bg: rgba(19, 209, 214, 0.14);
+  --accent-line: rgba(19, 209, 214, 0.45);
+
+  /* Keyboard focus is white so it never reads as the (cyan) active/selected state. */
+  --focus: #ffffff;
+
+  /* Semantics. Always paired with an icon and a text label. */
+  --alert: #ff8a8a;
+  --alert-bg: rgba(255, 92, 92, 0.16);
+  --alert-line: rgba(255, 138, 138, 0.45);
+  --warning: #f3bc52;
+  --warning-bg: rgba(243, 188, 82, 0.14);
+  --warning-line: rgba(243, 188, 82, 0.45);
+  --notice: #8fb8ff;
+  --notice-bg: rgba(143, 184, 255, 0.14);
+  --notice-line: rgba(143, 184, 255, 0.45);
+  --success: #5fd38d;
+  --success-bg: rgba(95, 211, 141, 0.14);
+  --success-line: rgba(95, 211, 141, 0.45);
+  --neutral-bg: rgba(182, 198, 206, 0.1);
+  --neutral-line: rgba(182, 198, 206, 0.3);
+
+  /* 4 px spacing scale */
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+  --s-12: 48px;
+
+  --r-1: 4px;
+  --r-2: 6px;
+  --r-3: 8px;
+
+  --h-control: 36px;
+  --h-control-sm: 28px;
+  --h-header: 48px;
+
+  --font-body: 'Roboto', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-head: 'Roboto Condensed', 'Roboto', system-ui, sans-serif;
+  --font-mono: 'Roboto Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
+}

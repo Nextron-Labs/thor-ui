@@ -1,0 +1,84 @@
+'use strict'
+// SIMULATED scanner (not THOR): writes a THOR-like JSON log, and, when started with --command-pipe, plays THOR's side of the command
+// channel (see fake-command-server.cjs). Every argument and every command it receives is recorded in the output directory so the
+// tests can check what the application asked for. Environment: FAKE_MS (how long the "scan" takes), FAKE_COMMAND_DELAY (ms until it
+// dials the command pipe, as THOR does after initializing), FAKE_NO_COMMAND (behave like a build that does not know --command-pipe),
+// FAKE_TASKS (JSON: stacks of tasks that Status reports as the workers' work; CancelTask flags a task and what depends on it, and
+// THOR drops the stack a moment later).
+const fs = require('node:fs')
+const path = require('node:path')
+const { startFakeThorCommand } = require('./fake-command-server.cjs')
+
+const args = process.argv.slice(2)
+const has = (f) => args.includes(f)
+const val = (f) => (args.includes(f) ? args[args.indexOf(f) + 1] : undefined)
+
+if (has('--version')) {
+  if (has('--progress-output') && process.env.FAKE_NO_PROGRESS) {
+    console.log('Usage Error: unknown flag --progress-output')
+    process.exit(1)
+  }
+  if (has('--command-pipe') && process.env.FAKE_NO_COMMAND) {
+    console.log('Usage Error: unknown flag --command-pipe')
+    process.exit(1)
+  }
+  console.log('THOR 11.0.0-fake')
+  process.exit(0)
+}
+
+const json = val('--json')
+const out = val('--output-directory')
+const pipe = val('--command-pipe')
+fs.writeFileSync(path.join(out, 'args.json'), JSON.stringify(args))
+const log = (level, module, message) => fs.appendFileSync(json, JSON.stringify({ type: 'THOR message', meta: { level, module, time: new Date().toISOString() }, message }) + '\n')
+log('Info', 'Init', 'start')
+
+let stacks = process.env.FAKE_TASKS ? JSON.parse(process.env.FAKE_TASKS) : []
+const find = (id) => stacks.findIndex((s) => s.some((t) => t.id === id))
+if (pipe) {
+  startFakeThorCommand({
+    socketPath: pipe,
+    env: process.env,
+    delayMs: Number(process.env.FAKE_COMMAND_DELAY ?? 150),
+    status: () => ({ modules: ['Filescan'], currentModule: 'Filescan', moduleStart: 1791816456, moduleProgress: 0.2, workerTasks: stacks }),
+    knownTask: (id) => find(id) >= 0,
+    onCall: (call) => {
+      fs.appendFileSync(path.join(out, 'calls.log'), JSON.stringify(call) + '\n')
+      if (call.method === 'CancelTask' && find(call.id) >= 0) {
+        const stack = stacks[find(call.id)]
+        for (const t of stack.slice(stack.findIndex((x) => x.id === call.id))) t.canceled = true // the task and what depends on it
+        setTimeout(() => (stacks = stacks.filter((s) => s !== stack)), 400) // THOR drops it as soon as the work has stopped
+      }
+      if (call.method === 'Stop') {
+        log('Info', 'CommandListener', 'Stop requested via command pipe')
+        log('Info', 'Filescan', 'Stored current position for resume. Use --resume in addition to the current command line options to resume later.')
+        setTimeout(() => process.exit(1), 30)
+      }
+    }
+  })
+}
+
+// THOR's progress stream (--progress-output): a JSON record about once a second, each followed by a blank line. A worker is its stack:
+// the element, then "<element> (<step>)", then the entry inside it, and so on. Tasks about the same element come in pairs.
+const progressFile = val('--progress-output')
+if (progressFile) {
+  const write = () => {
+    const workers = stacks.map((s) => ({
+      Element: s[0].element.path,
+      Start: s[0].start,
+      StackTrace: s.map((t, i) => ({ Element: i > 0 && s[i - 1].element.path === t.element.path ? `${t.element.path} (${process.env.FAKE_STEP ?? 'scan with file YARA rules'})` : t.element.path, Start: t.start }))
+    }))
+    fs.appendFileSync(progressFile, JSON.stringify({ CurrentModuleIndex: 1, TotalModuleCount: 1, CurrentModuleName: 'Filescan', ModuleStart: 1791816456, ModuleProgressTotal: 1000, ModuleProgressCurrent: 100, WorkerTasks: workers, RecentCpuWaitPercentage: 0 }) + '\n\n')
+  }
+  write()
+  setInterval(write, 1000)
+}
+
+process.on('SIGINT', () => {
+  log('Error', 'SignalHandler', 'Non-interactive mode, exiting.')
+  process.exit(1)
+})
+setTimeout(() => {
+  log('Info', 'Report', 'Thor Scan finished')
+  process.exit(Number(process.env.FAKE_EXIT ?? 0))
+}, Number(process.env.FAKE_MS ?? 1500))

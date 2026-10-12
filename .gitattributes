@@ -1,0 +1,3 @@
+# Fixtures are byte-exact copies of what THOR wrote (JSON Lines, records separated by a blank line). Keep LF on every OS so tests that
+# read them, and the byte offsets recorded for them, do not depend on a contributor's autocrlf setting.
+tests/fixtures/** text eol=lf

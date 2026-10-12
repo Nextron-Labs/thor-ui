@@ -1,0 +1,265 @@
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { clampThreads } from '../shared/resources'
+import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings } from '../shared/types'
+import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
+import { inferTargetOs, validateScope } from './pathmap'
+import { RunManager } from './runner'
+import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
+import { getThorInfo, importLicenseFile, killHelpers, portalRetrieve } from './thor'
+import { cpuCores } from './usage'
+
+const launch = { platform: process.platform, execPath: process.execPath, env: process.env }
+const smoke = smokeFile(process.argv)
+
+/**
+ * Strict portable mode (packaged builds): settings, the browser profile and the default results folder live in
+ * ThorLabData beside the application, so nothing is left in the user profile. This must run before the app is ready.
+ */
+let portable: { root: string; dataDir: string } | undefined
+let portableProblem: string | undefined
+if (process.env.THORLAB_USER_DATA) {
+  // Test harness hook (never set in normal use): isolate settings and results.
+  app.setPath('userData', process.env.THORLAB_USER_DATA)
+} else if (app.isPackaged) {
+  const dataDir = dataDirFor(launch)
+  const writable = ensureWritableDir(dataDir)
+  if (writable.ok) {
+    portable = { root: resolveReal(appFolder(launch)), dataDir: resolveReal(dataDir) }
+    app.setPath('userData', dataDir)
+    app.setPath('sessionData', path.join(dataDir, 'session'))
+    app.setPath('logs', path.join(dataDir, 'logs'))
+  } else {
+    portableProblem = unwritableMessage(dataDir, writable.error, process.execPath)
+    // While the problem is explained, keep Chromium from creating a profile in the user's home.
+    app.setPath('userData', path.join(os.tmpdir(), 'thor-forensic-lab-unwritable'))
+  }
+}
+
+/**
+ * Customer Portal license retrieval is implemented but not yet verified against a live account,
+ * so the UI keeps it off. THORLAB_PORTAL=1 enables it for testing with a real API key.
+ */
+const capabilities = (): Capabilities => ({ portalRetrieval: process.env.THORLAB_PORTAL === '1', portableDataDir: portable?.dataDir, cpuCores: cpuCores() })
+
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json')
+const defaults = (): Settings => ({
+  thorDir: '',
+  resultsDir: portable ? path.join(portable.dataDir, 'results') : path.join(app.getPath('documents'), 'THOR Lab Results'),
+  maxConcurrent: 2,
+  // The CPU budget starts at every core: a single scan uses the whole computer unless the user lowers it.
+  threadBudget: cpuCores(),
+  // Off: the audit trail needs 400 MB to 8 GB of disk per scanned system.
+  auditTrail: false
+})
+let settings: Settings
+function loadSettings() {
+  try {
+    settings = { ...defaults(), ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }
+    // Paths under the application folder are saved relative to it so they survive a moved drive.
+    settings.thorDir = fromStoredPath(settings.thorDir, portable?.root)
+    settings.resultsDir = fromStoredPath(settings.resultsDir, portable?.root)
+    // Settings can travel with a portable drive to a computer with fewer cores.
+    settings.threadBudget = clampThreads(settings.threadBudget, cpuCores())
+  } catch {
+    settings = defaults()
+  }
+}
+// Settings never hold secrets; API keys live in memory only (OS credential store is a later step).
+function saveSettings(s: Settings) {
+  settings = { ...s, threadBudget: clampThreads(s.threadBudget, cpuCores()), maxConcurrent: Math.max(1, Math.floor(s.maxConcurrent) || 1) }
+  s = settings
+  const stored = { ...s, thorDir: toStoredPath(s.thorDir, portable?.root, path, resolveReal), resultsDir: toStoredPath(s.resultsDir, portable?.root, path, resolveReal) }
+  fs.writeFileSync(settingsFile(), JSON.stringify(stored, null, 2))
+}
+
+const real = (p: string) => {
+  try {
+    return fs.realpathSync(p)
+  } catch {
+    return p
+  }
+}
+
+function prepare(draft: ScanDraft) {
+  const roots = draft.roots.map((p) => ({ path: p }))
+  const id = crypto.randomBytes(4).toString('hex')
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+  const safeHost = draft.sourceHostname.replace(/[^\w.-]+/g, '_').slice(0, 40) || 'evidence'
+  const outputDir = path.join(settings.resultsDir, `${safeHost}_${stamp}_${id}`)
+  const issues = validateScope({
+    roots,
+    mappings: draft.mappings,
+    outputDir,
+    sourceHostname: draft.sourceHostname,
+    realRoots: roots.map((r) => real(r.path)),
+    realOutputDir: path.join(real(settings.resultsDir), path.basename(outputDir))
+  })
+  for (const r of roots) {
+    try {
+      fs.accessSync(r.path, fs.constants.R_OK)
+      if (!fs.statSync(r.path).isDirectory()) issues.push({ field: 'roots', message: `Not a directory: ${r.path}` })
+    } catch {
+      issues.push({ field: 'roots', message: `Not readable: ${r.path}` })
+    }
+  }
+  // A thread count chosen for this scan is used as given; without one, the scan gets the CPU budget. More threads than cores can
+  // help on slow storage, so this only guards against nonsense.
+  const manual = draft.threads
+  if (manual !== undefined && !(Number.isInteger(manual) && manual >= 1 && manual <= 256)) {
+    issues.push({ field: 'threads', message: 'Use a whole number from 1 to 256, or leave it empty to use the CPU budget' })
+  }
+  const config: RunConfig = {
+    id,
+    evidenceLabel: draft.sourceHostname,
+    sourceHostname: draft.sourceHostname.trim(),
+    roots,
+    mappings: draft.mappings,
+    targetOs: draft.targetOs === 'auto' ? inferTargetOs(draft.mappings) : draft.targetOs,
+    threads: manual === undefined ? clampThreads(settings.threadBudget, cpuCores()) : Math.max(1, Math.floor(manual) || 1),
+    threadsAuto: manual === undefined,
+    fileSizeLimit: draft.fileSizeLimit || undefined,
+    excludePaths: draft.excludePaths.filter(Boolean),
+    auditTrail: draft.auditTrail ?? settings.auditTrail,
+    outputDir,
+    createdAt: new Date().toISOString()
+  }
+  return { config, issues }
+}
+
+let win: BrowserWindow | null = null
+let runs: RunManager
+let quitting = false
+
+async function createWindow() {
+  win = new BrowserWindow({
+    width: 1280,
+    height: 860,
+    minWidth: 960,
+    minHeight: 600,
+    show: !process.env.THORLAB_E2E_HIDDEN && !smoke,
+    backgroundColor: '#080F14',
+    title: 'THOR Forensic Lab',
+    webPreferences: {
+      preload: path.join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (e) => e.preventDefault())
+  if (process.env.ELECTRON_RENDERER_URL) await win.loadURL(process.env.ELECTRON_RENDERER_URL)
+  else await win.loadFile(path.join(__dirname, '../renderer/index.html'))
+}
+
+function restoreRuns() {
+  const dirs: string[] = []
+  try {
+    for (const d of fs.readdirSync(settings.resultsDir)) {
+      const p = path.join(settings.resultsDir, d)
+      if (fs.existsSync(path.join(p, 'run.json'))) dirs.push(p)
+    }
+  } catch {
+    /* results dir not created yet */
+  }
+  return runs.restore(dirs)
+}
+
+app.whenReady().then(async () => {
+  if (portableProblem) {
+    // Strict portable: say why instead of silently writing to the user profile.
+    if (smoke) {
+      writeSmokeFailure(smoke, { portableError: portableProblem })
+      return app.exit(1)
+    }
+    dialog.showErrorBox('THOR Forensic Lab cannot start', portableProblem)
+    return app.quit()
+  }
+  loadSettings()
+  // THORLAB_NO_COMMAND=1 runs scans without the live command channel (the CPU limit is then fixed when a scan starts).
+  runs = new RunManager(() => settings, { command: process.env.THORLAB_NO_COMMAND !== '1' })
+  runs.on('update', (s) => win?.webContents.send('runs:update', s))
+  await restoreRuns()
+
+  ipcMain.handle('settings:get', () => settings)
+  ipcMain.handle('settings:set', (_e, s: Settings) => {
+    saveSettings(s)
+    // The CPU budget also governs scans that are already running.
+    runs.applyBudget()
+    return settings
+  })
+  ipcMain.handle('thor:info', (_e, withLicenses: boolean) => getThorInfo(settings.thorDir, withLicenses))
+  ipcMain.handle('dialog:folder', async (_e, title: string) => {
+    const r = await dialog.showOpenDialog(win!, { title, properties: ['openDirectory', 'createDirectory'] })
+    return r.canceled ? null : r.filePaths[0]
+  })
+  ipcMain.handle('dialog:lic', async () => {
+    const r = await dialog.showOpenDialog(win!, { title: 'Select license', properties: ['openFile'], filters: [{ name: 'THOR license', extensions: ['lic'] }] })
+    return r.canceled ? null : r.filePaths[0]
+  })
+  ipcMain.handle('license:import', (_e, file: string) => importLicenseFile(settings.thorDir, file))
+  // The key is used for this call only and is not stored or logged.
+  ipcMain.handle('license:portal', (_e, key: string, existingOnly: boolean, contracts?: string) =>
+    portalRetrieve(settings.thorDir, key, { existingOnly, contracts })
+  )
+  ipcMain.handle('scan:validate', (_e, d: ScanDraft) => prepare(d).issues)
+  ipcMain.handle('scan:start', (_e, d: ScanDraft) => {
+    const { config, issues } = prepare(d)
+    if (issues.length) return { issues }
+    return { summary: runs.enqueue(config), issues: [] }
+  })
+  ipcMain.handle('runs:list', () => runs.list())
+  ipcMain.handle('run:cancel', (_e, id: string) => runs.cancel(id))
+  ipcMain.handle('run:findings', (_e, id: string, q: FindingQuery) => runs.findings(id, q))
+  ipcMain.handle('run:issues', (_e, id: string) => runs.issues(id))
+  ipcMain.handle('run:command', (_e, id: string) => runs.command(id))
+  ipcMain.handle('run:finding', (_e, id: string, seq: number) => runs.finding(id, seq))
+  ipcMain.handle('run:reasons', (_e, id: string, seq: number, q: { search?: string; offset: number; limit: number }) => runs.reasons(id, seq, q))
+  ipcMain.handle('run:raw', (_e, id: string, seq: number) => runs.raw(id, seq))
+  ipcMain.handle('run:diagnostics', (_e, id: string) => runs.diagnostics(id))
+  ipcMain.handle('run:progress', (_e, id: string) => runs.progressDetail(id))
+  ipcMain.handle('run:usage', (_e, id: string) => runs.usage(id))
+  ipcMain.handle('run:workers', (_e, id: string) => runs.workers(id))
+  ipcMain.handle('run:skip', (_e, id: string, taskId: string) => runs.skipElement(String(id), String(taskId).slice(0, 200)))
+  ipcMain.handle('app:copy', (_e, text: string) => clipboard.writeText(String(text)))
+  ipcMain.handle('app:capabilities', () => capabilities())
+  ipcMain.handle('app:freeSpace', (_e, dir: string) => freeSpace(String(dir)))
+  ipcMain.handle('run:open', async (_e, id: string, what: 'folder' | 'report') => {
+    const s = runs.get(id)
+    if (!s) return
+    if (what === 'folder') return shell.openPath(s.config.outputDir)
+    if (s.reportPath && fs.existsSync(s.reportPath)) return shell.openPath(s.reportPath)
+  })
+  await createWindow()
+  if (smoke) app.exit((await runSmokeTest(win!, smoke, { dataDir: portable?.dataDir })) ? 0 : 1)
+})
+
+app.on('before-quit', (e) => {
+  if (quitting || !runs || runs.activeCount() === 0) return
+  e.preventDefault()
+  const choice = dialog.showMessageBoxSync({
+    type: 'warning',
+    message: `${runs.activeCount()} scan(s) are still running.`,
+    detail: 'Cancel them and exit, or keep the application open.',
+    buttons: ['Keep open', 'Cancel scans and exit'],
+    defaultId: 0,
+    cancelId: 0
+  })
+  if (choice === 1) {
+    runs.cancelAll()
+    const wait = setInterval(() => {
+      if (runs.activeCount() === 0) {
+        clearInterval(wait)
+        quitting = true
+        app.quit()
+      }
+    }, 300)
+  }
+})
+
+app.on('will-quit', killHelpers)
+app.on('window-all-closed', () => app.quit())

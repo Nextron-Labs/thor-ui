@@ -1,0 +1,127 @@
+# THOR Lab UI – Integration Note (2026-10-12)
+
+Status: started as read-only discovery from `--fullhelp`; the sections below record what was then verified by running THOR 11.0.0-dev.260609154301 on macOS arm64. Windows and Linux builds of THOR were not available for testing.
+
+## Builds found
+| Build | Path | Result |
+| --- | --- | --- |
+| THOR 11.0.0-dev.260609154301 (darwin/arm64) | ~/Downloads/thor-osx-11.0.0 | Runs. Bundled Forensic Lab license `...20250729-20260723.lic` is **expired**. |
+| thor11-macos-tp | ~/Downloads/thor11-macos-tp | `thor-macosx --version` **segfaults** (SIGSEGV, cgo) on this host. Contains a valid `thor-lab-...-20260807-20270209.lic`. |
+
+## Verified flags (from --fullhelp, 11.0.0-dev.260609)
+- `--lab` (Lab license): file system only, deep mode, no resource checks, no ThorDB, all CPU cores, no scan lock.
+- `-p <path>` scan root; `-j/--overwrite-hostname` (Lab license).
+- `--path-remap/--virtual-map orig:current` (Lab license). **The original path must not contain a colon; the current path may** (e.g. `D:\root:C`). Style is auto-detected from the original path and must match `--target-os`. Split on the *last* colon after the original side is known — do not naive-split.
+- `--target-os Windows|Linux`: use with `--lab`, `--path`, `--path-remap`.
+- `--threads N` (0 = all cores, negative = subtract). Default 1, but `--lab` forces all cores unless set.
+- `--no-scan-lock` (alias `--nodoublecheck`) allows concurrent runs; already implied by `--lab`.
+- Outputs: `--json <file>` (newline-delimited JSON), `--html`, `--text/-l`, `--csv`, `-e/--output-directory`, `-i/--scan-id`, `--no-scan-id`, `--silent`, `--console-json`.
+- `--exclude-path <regex,...>` (regexes, not globs).
+- `--file-size-limit` (default 64MB; Lab uses intense limit).
+- Licensing: `--portal-api-key`, `--portal-contracts <ids>`, `--portal-existing-license` (download only, never issue), `--asgard-host/--asgard-token`.
+
+## Discrepancy vs public manual (10.7)
+`--lab` effects differ in 11 (no `--nosoft`/`--minimum-sigma-level` lines; adds deep mode, ThorDB off). Treat the binary as authority.
+
+## Portal API (from screenshot, not reachable)
+`POST /contract/issue/{contractID}` – "Issue licenses on a contract", formData: `check_only` (bool), `description`, `hostname`, `hostname_type` (host|hash|fhost|fhash|auto), `hostnames` (compat), `multi_count` (int), `skip_existing` (bool), `starts_on`.
+- `check_only=true` is a safe, non-consuming dry run.
+- `skip_existing=true` avoids consuming capacity for hosts that already have a license.
+- Base URL, auth header name and response schema are still unknown.
+
+## Verified by running (macOS arm64, 11.0.0-dev.260609154301)
+- JSON log is JSON Lines, `log_version` v3.0.0. Findings are `"type":"THOR assessment"` with `meta.level` Alert/Warning/Notice, `score`, `subject.path`, `reasons[]`, `reason_count`. Status lines are `"type":"THOR message"` with level Info/Warning/Error. (The public jsonlog docs call findings "THOR finding"; the binary emits "THOR assessment".)
+- License problems appear as `THOR message` records ("License file found" with `fields.file.valid` / `reason`, then Error "No valid license file found") — usable for validation without scanning evidence.
+- **Licenses are hostname-bound.** Both Lab licenses in the folder report `valid:false, reason:"Invalid hostname"` on this Mac (`Temps-MacBook-Pro.local`); they were issued for another host (e.g. `ion.local`). Real scans on this machine are blocked until a license for this host is obtained (the portal flow's purpose).
+- `meta.hostname` carries the `-j` override even in startup messages.
+- `--config <yaml>` accepts flag names as keys, so the portal API key is passed through a 0600 temp file, not the command line.
+- `thor11-macos-tp/thor-macosx` crashes (SIGSEGV) on `--version` on this host; `thor-osx-11.0.0` works.
+
+## Not yet verified
+- Real-scanner results for path-remap / target-os combinations, exit codes, SIGINT graceful finalisation (Windows has no equivalent; app terminates), Windows file sharing, whether `--config` key naming `portal-api-key` is honoured.
+
+## Open items
+- Progress on Windows: the stream is a plain file (see below), so no pipe handshake is needed; still to confirm that `progress.jsonl` can be read while THOR writes it on Windows (same question as for the log).
+- Whether the Lab entitlement works via `--portal-api-key` or only the issue endpoint.
+- Working THOR binary + valid Lab license combination for real test scans.
+- JSON log format/version of 11.0.0 build (`NextronSystems/jsonlog`).
+
+## Real-scanner verification (macOS arm64, host `ion.local`, 2026-10-12)
+- With hostname `ion.local` the Lab license is accepted. THOR logs nothing for an accepted license; rejection logs "License file found ... valid:false" plus Error "No valid license file found". App treats "no license Error" as usable.
+- `--lab -p <dir> --target-os Windows --path-remap <dir>:C -j WKS001 --threads 2 --scan-id lab-test1` -> exit 0; findings reported as `C:\readme.txt`, `C:\Windows\Temp\mk test.exe`; `meta.hostname` = WKS001 and `meta.scan_id` = lab-test1 on every record; HTML report written.
+- Completion signal: final `THOR message` "Thor Scan finished" (module Report).
+- Always-present startup Warnings on macOS: missing Full Disk Access, signatures older than 60 days. They surface as Scan issues (so such runs are "Completed with issues").
+- **Cancel (SIGINT, real scan, macOS):** sent during the scan phase -> THOR logs Error `SignalHandler` "Non-interactive mode, exiting.", still writes the closing `Report` records, exits with code 1 within ~0.3 s, and writes **no HTML report**; no "Thor Scan finished" message. Sent during startup (signature loading) -> killed by the signal (exit -2), no log finalisation. The app treats the SignalHandler Error as expected when the user cancelled, and requires "Thor Scan finished" to call a zero-exit run complete.
+- Not yet exercised with real scans: Linux root mapping, non-cancel failure exit codes. Concurrent scans, the CSV, the command channel and the audit trail are covered below.
+
+## Log facts learned from a real 440-finding scan (macOS, 2026-10-12)
+- `THOR assessment` records carry `meta.level` Alert / Warning / Notice **and also Info** (score below Notice, e.g. score 30 "Interesting file found"). Info assessments are neither findings nor scan issues; the app counts them (Diagnostics) and does not list them. An earlier build counted them as scan issues (54 of the 58 issues shown for that run).
+- Findings of module `LogScan` have `subject.type` "log line" (`line_index`, `line`) and no path; the containing file is in `context[0].object.path`.
+- Objects inside archives have `subject.unpack_source` (e.g. `["GZIP","TAR"]`); the archive file is a prefix of `subject.path`.
+- A finding can carry its own `issues` (`{affected, category, description}`, e.g. "truncated"): the only explicit finding-to-issue relation in the data.
+- `context[]` holds related objects with `relations`.
+- One finding had 1,226 reasons (2.1 MB record). The UI therefore keeps list rows small, reads a finding from the log by byte offset on demand, and pages/searches its reasons.
+- `Init` message "Scan Information" carries `fields.object.versions` (thor, build, signatures, sigma_rules) and the full argument list.
+- On SIGINT THOR logs two messages from module `SignalHandler` at Error level ("Received interrupt signal.", "Non-interactive mode, exiting."); the app treats them as expected when the user cancelled.
+- THOR scanned 164 MB in about 19 s on this machine (2 threads), so tests that need a scan to stay running use multi-GB folders.
+
+## Progress stream: `--progress-output <file>` (hidden flag; verified on macOS arm64, 11.0.0-dev.260609)
+Not in `--fullhelp`, but accepted by the macOS and Windows binaries and present as the config key `progress-output`
+(`OutputSection.ProgressOutputFile`). Per the THOR team it takes a file or a FIFO (named pipe on Windows).
+
+**Format.** One JSON object per update, each followed by a blank line, about once a second:
+
+```json
+{"CurrentModuleIndex":1,"TotalModuleCount":1,"CurrentModuleName":"Filescan","ModuleStart":1791816456,
+ "ModuleProgressTotal":115,"ModuleProgressCurrent":47,
+ "WorkerTasks":[{"Element":"/ev/a.json.gz","Start":1791816456,"StackTrace":[{"Element":"/ev/a.json.gz","Start":1791816456},{"Element":"/ev/a.json.gz (parse GZIP archive)","Start":1791816457}]}],
+ "RecentCpuWaitPercentage":0.0055}
+```
+
+**Measured.**
+- No record for the first ~7-12 s (signature loading), then `Initializing` with all totals 0, then `Filescan` (Lab mode has one module: index 1 of 1).
+- `ModuleProgressTotal` is the number of **files** under all scan roots combined (115 for a folder with 115 files; two roots gave one summed total), fixed once Filescan starts, minus a few hundred files THOR skips. `ModuleProgressCurrent` is monotonic. It counts files, not bytes: it stalls while a large archive is processed (it sat at 80/115 for the last seconds).
+- `WorkerTasks` lists the file each thread is on, with the archive chain in `StackTrace`; the parenthesised suffix is usually an action ("parse GZIP archive", "apply Sigma rules"), sometimes an object id (`(id 6235…)`), which the app ignores.
+- The stream ends **without** a final 100% record (last record 7453 of 7853 before a clean exit): completion comes from the process and the log.
+- SIGINT adds nothing to the stream; cancel is unchanged.
+- **FIFO:** if the FIFO exists but nothing has it open for reading, THOR **blocks at start-up** (log frozen after 36 lines for 75 s on a scan that takes 8 s). With a reader attached before THOR starts it works, and the reader sees EOF when THOR exits. A reader that never drains did not stop the scan within 100 s, but the buffer (~19 KB) filled.
+- **Unknown flag:** a build that does not know the flag exits with a usage error, which would fail the scan; `thor --progress-output <path> --version` prints the version only when the flag is known, which the app uses as a check before passing it (cached per executable).
+
+**Decision.** The app passes a per-run **file** (`<results>/<run>/progress.jsonl`) and tails it with the same incremental reader as the log. A file behaves the same on every OS, cannot hang THOR, works on FAT/exFAT lab drives (no mkfifo), and the file path is the per-run association. FIFO/named-pipe transport is not used: Windows pipe direction (who creates the pipe) is unverified from here. The file stays with the run (about 1-2 KB per second of scanning).
+
+
+## Command channel: `--command-pipe` (the "ThorCommand" interface; hidden flag; verified on macOS arm64, 11.0.0-dev.260609)
+The protocol comes from the `thorcommand` Go library (client and server) and its `proto/command.proto`. The application implements the **client** side in Node, without any gRPC or protobuf package (`src/main/command/`).
+
+**Connecting (reverse connection: the application listens, THOR dials in).**
+1. The app creates a socket in a private folder with a short path (macOS and Linux; the limit is about 100 bytes) or the named pipe `\\.\pipe\thorlab-<id>` (Windows), listens on it and starts THOR with `--command-pipe <path>`.
+2. It generates a self-signed RSA-2048 certificate for the name `thor-command` and hands key and certificate to THOR in its environment, as the library does: `ENVPASS_KEY` (base64 PKCS#8 DER) and `ENVPASS_CERT` (base64 DER).
+3. THOR connects **about ten seconds after it starts** (10.4 s on the test Mac: after its initialisation), writes `HANDSHAKE\n` and expects the same back.
+4. The app is then the TLS client (ALPN `h2`, server name `thor-command`) and **pins the certificate it generated**; any other peer is dropped. On top of TLS it speaks gRPC over HTTP/2 (`node:http2`, 5-byte message frames, a hand-written protobuf codec) and checks the connection with `Ping`.
+5. THOR serves one connection at a time and dials again when it ends. The key never appears on a command line, in the run manifest or in the logs.
+
+The flag is checked like `--progress-output`: `thor --command-pipe <path> --version` prints the version only when the flag is known. A THOR without it, a channel that cannot be set up or one that never connects leave the scan running with the CPU limit it started with (`--cpu-limit`), and the scan page says why.
+
+**The five calls (`/thor.CommandService/…`).**
+- `Ping` – used as the connection check.
+- `Status` – module, progress (0 to 1) and, per worker, a stack of tasks, each with `ID` (UUID), `Start` (seconds since the epoch), `Canceled` and `Element` (the JSON log object of the element: `type`, `path`, `exists`, `extension`, `magic_header`, `size`, and `hashes`, `first_bytes`, `file_times`, `permissions` for top-level files; `unpack_source` for entries inside archives). The stack of a `.json.gz` that holds a `.json` has **four** tasks: the archive, a step on it, the entry inside, a step on that. Consecutive tasks about the same element are therefore one *level*; the name of the step ("parse GZIP archive") is only in the progress file. **The `Canceled` flag is also set, for less than a poll, on about 2 % of tasks nobody cancelled** (measured over 934 tasks): it is set as tasks finish, so the app does not use it, and shows "Skipping…" only for skips it requested itself.
+- `CancelTask(ID)` – cancels the task and everything that depends on it, so cancelling a level skips that element and what is inside it. Cancelling the innermost element left the rest of its archive running; cancelling the outermost took the entry with it. The tasks were gone from `Status` within 0.7 s. An id THOR does not know gives gRPC status 5 "Task not found" (what the app shows as "THOR has already finished with this element": real THOR gets through small files in milliseconds). **THOR writes nothing to its log about a cancelled task**, which is why the app records every skip itself (a scan issue, `skipped-elements.jsonl`, the manifest).
+- `Stop` – THOR logs "Stop requested via command pipe" (module `CommandListener`) and "Stored current position for resume. Use --resume in addition to the current command line options to resume later.", exits with code 1 within about 0.3 s, usually before it has answered, and writes no closing `Report` records (SIGINT does). The app uses it to cancel on Windows, where a child process has no SIGINT; on macOS and Linux it keeps SIGINT. (`--resume` after a `Stop` re-reads some files: in a test, 3 of 10 findings of the resumed run were duplicates and a restart costs about 10 s.)
+- `SetCPULimit(percent)` – see below. **No call changes the number of threads.**
+
+**What the CPU limit does (measured, 15 logical CPUs).** `thor --help` says it *pauses any THOR actions when the system-wide CPU usage exceeds the threshold*, clipped to 15 to 100 %, default 95.
+- One scan with 15 threads: limit 100 gave THOR 11 to 13 cores and a computer at 83 to 97 %; limit 50 held the computer at 46 to 52 %; limit 15 left THOR 1.5 to 2.6 cores. The share of the last minute THOR spent waiting (`RecentCpuWaitPercentage`, also in the progress stream) rose towards 0.8.
+- Two scans with the same limit share the CPU about evenly (default limit: 6.1 to 7.8 cores each). With limit 50 the computer's total ranged from 44 to 73 %: the control is loose with two scans.
+- Two scans with **different** limits: the lower one is starved while the other is busy (50 and 25: the second got 0.0 to 1.1 cores, the first took the rest; the reverse likewise). A system-wide ceiling per scan is a priority, not a share, so the app sets the **same limit on every scan** and calls the number the CPU budget.
+- Because the ceiling is system-wide, anything else running on the computer (another person's scans, a browser) counts against it. In one test the scans got 2 cores of an allowed 8 for this reason.
+- The pause happens between actions: scans that were held at 15 % or starved for 20 seconds logged no timeout, error or cancellation.
+
+**Not verified:** Windows (whether THOR wants `\\.\pipe\<name>` in full, as the library's `npipe` does, and whether the pipe direction works), Linux, and a task that is truly hung (a cancel may then take longer, or never finish).
+
+## Memory and CPU of a scan
+THOR reports neither, so they are sampled from outside, every 3 s (5 s on Windows, which starts PowerShell for each sample), for THOR and the processes it started: macOS `ps -A -o pid=,ppid=,rss=,time=`, Linux `/proc/<pid>/stat` and `status`, Windows `Get-Process`. Memory is the resident set. macOS compresses the memory of a process that has been paused for a while and then reports it as almost nothing (seen on a starved scan), so there it is a lower bound. Samples are kept in `usage.jsonl`; the graph thins long scans and keeps the highest memory of every stretch.
+
+## Output files
+- `-e/--output-directory` on its own makes THOR name the files `<hostname>_thor_<time>.*`, with the host name given by the person and a time stamp. The app passes explicit `--json`, `--html`, `--text` and `--csv` paths inside each scan's own folder, so every file is where the app expects it and nothing depends on the name THOR would have chosen.
+- `--csv <file>` – "MD5, file paths, and scores for all files with at least the minimum score" (default `<hostname>_files_md5s.csv`). Verified on a real scan: 349 KB for a 29 GB folder. It is written for every scan.
+- `--audit-trail <file>` (default `<hostname>_audit_<time>.jsonl.gz`) – "all assessments THOR made, including those of undetected files and objects, and the relationships between them". According to the THOR team it takes 400 MB to 8 GB per scanned system. Off by default; switched on in Settings (or per scan under Advanced). Verified: `--audit-trail <path>.jsonl.gz` writes a gzip of JSON Lines, one record per assessed object (directories included), `{"id":"File:<path>","object":{…type, path, hashes, first_bytes, file_times, permissions…},"timestamps":{…},"reasons":…,"references":…}`, about 2 KB per object compressed in a 4-object test; the gzip stream is only complete when THOR ends, so the file is small while the scan runs. The CSV is `<md5>,<path>,<score>` per line. The app's own check that the saved Settings value reaches a scan started without any statement about it (`scripts/e2e-outputs.mjs`) passed against real THOR as far as THOR's command line (`--audit-trail …/audit.jsonl.gz`, `--csv …/thor.csv`); that run was too slow to finish on a loaded machine, so the size figures above come from the small direct run.

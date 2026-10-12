@@ -1,0 +1,145 @@
+import type { FindingRow, IssueRow, Severity } from '../shared/types'
+
+export interface RunVersions {
+  thor?: string
+  build?: string
+  signatures?: string
+  sigma?: string
+}
+
+export type ClassifiedEvent =
+  | { kind: 'finding'; row: Omit<FindingRow, 'seq'>; searchText: string }
+  | { kind: 'issue'; row: Omit<IssueRow, 'seq'> }
+  | { kind: 'infoAssessment' }
+  | { kind: 'info'; message: string; module: string; fields?: Record<string, unknown>; versions?: RunVersions }
+  | { kind: 'other' }
+
+const SEVERITIES = new Set(['Alert', 'Warning', 'Notice'])
+/** Modules that describe the scanner itself rather than scanning work. */
+const NON_SCAN_MODULES = new Set(['Init', 'Startup', 'Report', 'SignalHandler', 'ProgressTracker', 'CPULimit', 'Yara'])
+
+export const isScanModule = (m: string) => !!m && !NON_SCAN_MODULES.has(m)
+
+export function splitPath(p: string): { name: string; dir?: string } {
+  const trimmed = p.length > 1 ? p.replace(/[\\/]+$/, '') : p
+  const i = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+  if (i < 0) return { name: trimmed }
+  const name = trimmed.slice(i + 1)
+  const dir = trimmed.slice(0, i) || trimmed.slice(0, i + 1)
+  return { name: name || trimmed, dir }
+}
+
+const str = (v: unknown): string | undefined => (typeof v === 'string' && v ? v : undefined)
+
+const ARCHIVE_EXT = /\.(zip|gz|tgz|tar|bz2|xz|zst|lz4|7z|rar|iso|dmg|cab|jar|war|ear|apk|ipa|pkg|msi|vhd|vhdx|vmdk)$/i
+
+/** For an object inside an archive, the directory path starting at the archive file (e.g. "a.gz/inner"). */
+export function archiveLocation(path: string, hasArchive: boolean): string | undefined {
+  if (!hasArchive) return undefined
+  const sep = path.includes('\\') && !path.includes('/') ? '\\' : '/'
+  const parts = path.split(/[\\/]/)
+  const i = parts.findIndex((seg, k) => k < parts.length - 1 && ARCHIVE_EXT.test(seg))
+  return i >= 0 ? parts.slice(i, -1).join(sep) : undefined
+}
+
+/** Who the finding is about: file name and location, or a log line and the file it came from. */
+export function describeSubject(subject: any, context: any): Pick<FindingRow, 'kind' | 'name' | 'dir' | 'location' | 'path' | 'archive'> {
+  const kind = str(subject?.type) ?? 'object'
+  const archive = Array.isArray(subject?.unpack_source) ? subject.unpack_source.filter((s: unknown) => typeof s === 'string') : undefined
+  const path = str(subject?.path)
+  if (path) {
+    const { name, dir } = splitPath(path)
+    return { kind, name, dir, path, location: archiveLocation(path, !!archive?.length) ?? dir, archive: archive?.length ? archive : undefined }
+  }
+  const container = Array.isArray(context) ? str(context.find((c: any) => str(c?.object?.path))?.object?.path) : undefined
+  if (kind === 'log line') {
+    const idx = subject?.line_index
+    return { kind, name: typeof idx === 'number' ? `Log line ${idx}` : 'Log line', dir: container, location: container }
+  }
+  const label = str(subject?.name) ?? str(subject?.key) ?? str(subject?.command) ?? str(subject?.id)
+  return { kind, name: label ?? kind, dir: container, location: container }
+}
+
+/** The reason with the highest score is the most useful single hint; THOR's order is otherwise kept. */
+function topReason(reasons: any[]): { rule?: string; summary?: string } {
+  let best: any
+  let bestScore = -Infinity
+  for (const r of reasons) {
+    const s = typeof r?.signature?.score === 'number' ? r.signature.score : -1
+    if (s > bestScore) {
+      best = r
+      bestScore = s
+    }
+  }
+  return { rule: str(best?.signature?.rule_name), summary: str(best?.summary) }
+}
+
+/**
+ * Classify the event type before severity (THOR 11 JSON v3):
+ *  - "THOR assessment" at Alert/Warning/Notice: a finding, severity = meta.level
+ *  - "THOR assessment" at Info: scored below Notice; recorded in the log but not a finding and not an issue
+ *  - "THOR message" at Warning/Error/Alert: a scan issue, never a finding
+ *  - other "THOR message" levels are status lines
+ */
+export function classify(obj: any): ClassifiedEvent {
+  if (!obj || typeof obj !== 'object') return { kind: 'other' }
+  const meta = obj.meta ?? {}
+  const level: string = meta.level ?? ''
+  const time: string = meta.time ?? ''
+  const module: string = meta.module ?? ''
+  if (obj.type === 'THOR assessment') {
+    if (level === 'Info') return { kind: 'infoAssessment' }
+    if (!SEVERITIES.has(level)) {
+      return { kind: 'issue', row: { origin: 'parser', level: 'Warning', module, message: `Assessment with unexpected level "${level}"`, time } }
+    }
+    const reasons: any[] = Array.isArray(obj.reasons) ? obj.reasons : []
+    const subject = describeSubject(obj.subject, obj.context)
+    const top = topReason(reasons)
+    const message = String(obj.message ?? '')
+    const searchText = [
+      message,
+      subject.path ?? '',
+      subject.name,
+      subject.dir ?? '',
+      module,
+      ...reasons.map((r) => `${r?.signature?.rule_name ?? ''} ${String(r?.summary ?? '').slice(0, 240)}`)
+    ]
+      .join('\n')
+      .toLowerCase()
+    return {
+      kind: 'finding',
+      searchText,
+      row: {
+        severity: level as Severity,
+        score: typeof obj.score === 'number' ? obj.score : undefined,
+        module,
+        message,
+        time,
+        ...subject,
+        reasonCount: typeof obj.reason_count === 'number' ? obj.reason_count : reasons.length,
+        topRule: top.rule,
+        topSummary: top.summary,
+        hasIssues: Array.isArray(obj.issues) && obj.issues.length > 0
+      }
+    }
+  }
+  if (obj.type === 'THOR message') {
+    if (level === 'Warning' || level === 'Error' || level === 'Alert') {
+      return {
+        kind: 'issue',
+        row: {
+          origin: 'thor',
+          level,
+          module,
+          message: String(obj.message ?? ''),
+          detail: obj.fields && Object.keys(obj.fields).length ? JSON.stringify(obj.fields) : undefined,
+          time
+        }
+      }
+    }
+    const v = obj.fields?.object?.versions
+    const versions: RunVersions | undefined = v && typeof v === 'object' ? { thor: str(v.thor), build: str(v.build), signatures: str(v.signatures), sigma: str(v.sigma_rules) } : undefined
+    return { kind: 'info', message: String(obj.message ?? ''), module, fields: obj.fields, versions }
+  }
+  return { kind: 'other' }
+}

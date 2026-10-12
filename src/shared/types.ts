@@ -1,0 +1,420 @@
+export type TargetOs = 'Windows' | 'Linux' | 'auto'
+
+/** A directory whose contents are scanned (-p). */
+export interface ScanRoot {
+  path: string
+}
+
+/**
+ * Relates an accessible location to an original source-system location
+ * (--path-remap current:original). Never adds a scan root by itself.
+ */
+export interface PathMapping {
+  /** Accessible path on the forensic workstation, e.g. F:\ or /mnt/image1 */
+  current: string
+  /** Original location, e.g. C:\ or / */
+  original: string
+}
+
+export interface RunConfig {
+  id: string
+  evidenceLabel: string
+  sourceHostname: string
+  roots: ScanRoot[]
+  mappings: PathMapping[]
+  targetOs: TargetOs
+  /** Worker threads THOR was started with (--threads). Always explicit, and fixed for the lifetime of the scan. */
+  threads: number
+  /** The thread count was not chosen for this scan; it followed the CPU budget at the time the scan was created. */
+  threadsAuto?: boolean
+  /** e.g. "200MB"; undefined keeps the THOR Lab default. */
+  fileSizeLimit?: string
+  excludePaths: string[]
+  auditTrail: boolean
+  outputDir: string
+  createdAt: string
+}
+
+export type RunState =
+  | 'Queued'
+  | 'Starting'
+  | 'Running'
+  | 'Finalizing'
+  | 'Completed'
+  | 'Completed with issues'
+  | 'Failed'
+  | 'Cancelling'
+  | 'Cancelled'
+  | 'Interrupted'
+
+export type Severity = 'Alert' | 'Warning' | 'Notice'
+
+/** Lightweight finding row for lists. The full record stays in the THOR log and is read on demand. */
+export interface FindingRow {
+  /** Stable arrival index within the run (log order). */
+  seq: number
+  severity: Severity
+  score?: number
+  module: string
+  /** THOR's original message, e.g. "Malicious file found". */
+  message: string
+  time: string
+  /** Subject type reported by THOR, e.g. "file" or "log line". */
+  kind: string
+  /** Object identity: file name, or e.g. "Log line 190". */
+  name: string
+  /** Location of the object: its directory, or the file a log line belongs to. */
+  dir?: string
+  /** Location for display. For objects inside an archive it starts at the archive file, keeping that context visible. */
+  location?: string
+  /** Full original path of the object, when it has one. */
+  path?: string
+  reasonCount: number
+  /** Rule name of the highest-scoring reason. */
+  topRule?: string
+  topSummary?: string
+  /** Archive/container chain reported by THOR (unpack_source), e.g. ["GZIP", "TAR"]. */
+  archive?: string[]
+  /** The finding carries issues reported by THOR (for example truncated content). */
+  hasIssues?: boolean
+}
+
+export type FindingSort = 'level' | 'score' | 'object' | 'reasons' | 'module'
+
+export interface FindingQuery {
+  search?: string
+  severity?: Severity | 'all'
+  module?: string
+  sort?: FindingSort
+  dir?: 'asc' | 'desc'
+  /** Snapshot: only findings with seq < upTo take part. Keeps the list stable while new ones arrive. */
+  upTo?: number
+  offset: number
+  limit: number
+}
+
+export interface FindingPage {
+  rows: FindingRow[]
+  /** Rows matching the filters within the snapshot. */
+  filtered: number
+  /** Findings in the snapshot, ignoring filters. */
+  snapshotTotal: number
+  /** Findings in the run right now (grows while the scan runs). */
+  latest: number
+  modules: string[]
+}
+
+export interface FindingIssue {
+  affected?: string
+  category?: string
+  description?: string
+}
+
+export interface RelatedObject {
+  type?: string
+  path?: string
+  exists?: string
+  relations: string[]
+}
+
+export interface FindingDetail {
+  row: FindingRow
+  /** Where the object lives on this workstation, derived from the run's path mappings (undefined without a matching mapping). */
+  localPath?: string
+  subject: Record<string, unknown>
+  meta: Record<string, unknown>
+  related: RelatedObject[]
+  issues: FindingIssue[]
+  /** Remaining top-level fields (log_version etc.), kept so nothing is hidden. */
+  extra: Record<string, unknown>
+  rawBytes: number
+}
+
+export interface ReasonMatch {
+  field?: string
+  offset?: number
+  data: string
+  encoding?: string
+}
+
+export interface ReasonItem {
+  index: number
+  summary: string
+  kind?: string
+  score?: number
+  ruleName?: string
+  description?: string
+  author?: string
+  date?: string
+  tags: string[]
+  references: string[]
+  matched: ReasonMatch[]
+  matchedTotal: number
+}
+
+export interface ReasonsPage {
+  items: ReasonItem[]
+  filtered: number
+  total: number
+}
+
+export interface IssueRow {
+  seq: number
+  /** 'user': something the person running the scan did that limits what was scanned (an element they skipped). */
+  origin: 'thor' | 'process' | 'parser' | 'launcher' | 'user'
+  level: string
+  module?: string
+  message: string
+  detail?: string
+  time: string
+}
+
+/** Application-level progress model; fields are not THOR field names. */
+export interface ProgressInfo {
+  /** The file that has been in progress longest (full path), when THOR reports workers. It explains a counter that does not move. */
+  activity?: string
+  /** Current module as THOR names it, e.g. "Initializing" or "Filescan". */
+  phase?: string
+  lastUpdate?: string
+  completed?: number
+  total?: number
+  /** 0-100, only when THOR reports a total. */
+  percent?: number
+  scope?: 'scan' | 'module' | 'root' | 'item'
+  /** What completed/total count. THOR counts files, not bytes, so large archives hold the counter for a while. */
+  unit?: 'files'
+  moduleIndex?: number
+  moduleCount?: number
+  /** THOR sent at least one progress record for this run. */
+  reporting?: boolean
+  /** The element that has been in progress longest on any worker, with when THOR started on it. */
+  longest?: { element: string; startedAt: string }
+  stale: boolean
+}
+
+/**
+ * One element a worker thread is working on, or the container it is inside of. THOR reports a worker as a stack of these: an archive,
+ * then the entry inside it, and so on.
+ */
+export interface WorkerLevel {
+  /** Path of the element. For something inside an archive it is the archive's path followed by the entry. */
+  element: string
+  /** What THOR calls it, e.g. "file". */
+  kind?: string
+  size?: number
+  /** The containers it was unpacked from, e.g. ["GZIP"]. */
+  unpackedFrom?: string[]
+  /** When THOR started on it. */
+  startedAt: string
+  /** What THOR is doing with it right now, e.g. "parse GZIP archive". */
+  action?: string
+  /** Skips this element and everything inside it. Only known when it comes from THOR's command channel. */
+  taskId?: string
+  /** A skip was requested; THOR stops as soon as it can. */
+  skipping?: boolean
+}
+
+/** What one worker thread is doing: the outermost container first, the element it is on now last. */
+export interface WorkerSnapshot {
+  levels: WorkerLevel[]
+}
+
+/** What all busy worker threads are doing right now. */
+export interface WorkersSnapshot {
+  updatedAt: string
+  /** THOR's command channel (elements can be skipped) or its progress file (read only). */
+  source: 'command' | 'progress'
+  workers: WorkerSnapshot[]
+  canSkip: boolean
+  /** Why elements cannot be skipped, when they cannot. */
+  reason?: string
+}
+
+export interface SkipResult {
+  ok: boolean
+  error?: string
+}
+
+/** One file THOR is working on right now (from the progress file). */
+export interface WorkerTask {
+  element: string
+  startedAt: string
+  /** What is being done to it, e.g. "parse GZIP archive". */
+  action?: string
+  /** Archive chain from the outermost container to the current object. */
+  stack: string[]
+  /** The same as levels of work, from the outermost container to the element being worked on. */
+  levels: WorkerLevel[]
+}
+
+/** The latest complete progress record, for the Diagnostics view. */
+export interface ProgressDetail {
+  updatedAt: string
+  moduleName: string
+  moduleIndex: number
+  moduleCount: number
+  moduleStartedAt?: string
+  completed: number
+  total: number
+  workers: WorkerTask[]
+  cpuWaitPercent?: number
+}
+
+/** One resource sample of a scan: THOR and the helper processes it started. */
+export interface UsagePoint {
+  /** Sample time, ms since the epoch. */
+  t: number
+  /** Resident memory, MiB. */
+  mem: number
+  /** CPU use since the previous sample, in cores (1 = one core fully busy). Missing for the first sample. */
+  cpu?: number
+  /** CPU limit in force at that time, percent of the machine. */
+  limit?: number
+}
+
+export interface UsageSeries {
+  /** At most a few hundred points: long scans are thinned, keeping the peak memory of every interval. */
+  points: UsagePoint[]
+  /** Highest memory sampled, MiB. */
+  peakMem: number
+  /** Logical CPU cores of this computer. */
+  cores: number
+  /** Number of samples before thinning. */
+  samples: number
+}
+
+/** How the live command channel to THOR (ThorCommand) is doing for a scan. */
+export type ControlState = 'none' | 'connecting' | 'connected'
+
+/** What a scan costs the computer, and what can still be changed while it runs. */
+export interface RunResources {
+  control: ControlState
+  /** CPU limit last applied to this scan, percent of the whole computer. */
+  cpuLimit?: number
+  /** CPU use over the last sampling interval, in cores. */
+  cpuCores?: number
+  /** Resident memory now and at its highest, MiB. */
+  memoryMiB?: number
+  peakMemoryMiB?: number
+  /** Time of the latest sample. */
+  sampledAt?: string
+  /** Memory over the whole scan so far, thinned to a few dozen values for small charts. Not persisted. */
+  trail?: number[]
+  /** Sampling gave up because the operating system calls it relies on failed repeatedly. */
+  samplingFailed?: boolean
+  /** Why the CPU limit of this scan cannot be changed while it runs (no command channel). */
+  controlNote?: string
+}
+
+/** Launch options that are not part of the scan configuration. */
+export interface LaunchInfo {
+  /** Socket or pipe THOR was told to connect back to (--command-pipe). */
+  commandPipe?: string
+  /** CPU limit THOR was started with (--cpu-limit), percent of the whole computer. */
+  cpuLimit?: number
+}
+
+export interface RunSummary {
+  config: RunConfig
+  state: RunState
+  startedAt?: string
+  endedAt?: string
+  exitCode?: number | null
+  signal?: string | null
+  counts: Record<Severity, number>
+  issueCount: number
+  /** Issues at Error level (subset of issueCount). */
+  issueErrors: number
+  /** THOR assessments below Notice that are written to the log but not listed as findings. */
+  infoAssessments: number
+  partial: boolean
+  progress: ProgressInfo
+  reportPath?: string
+  jsonPath: string
+  /** Set when THOR was started with --progress-output (the progress file of this run). */
+  progressFile?: string
+  launch?: LaunchInfo
+  resources?: RunResources
+  thorVersion?: string
+  thorBuild?: string
+  signatureVersion?: string
+  sigmaVersion?: string
+}
+
+export interface RunDiagnostics {
+  command: string
+  stdoutTail: string
+  stdoutBytes: number
+  files: { label: string; path: string; exists: boolean; size?: number }[]
+  logBytesRead: number
+  logResets: number
+}
+
+export interface Settings {
+  thorDir: string
+  resultsDir: string
+  maxConcurrent: number
+  /**
+   * CPU budget in threads (1 to the number of CPU cores; the default is all cores). A new scan starts with this many threads, and
+   * the budget caps the CPU all running scans use together, through THOR's CPU limit. Changing it applies to running scans at once.
+   */
+  threadBudget: number
+  /** New scans write an audit trail (every assessment, including clean files; 400 MB to 8 GB per scanned system). */
+  auditTrail: boolean
+}
+
+export interface LicenseInfo {
+  path: string
+  type?: string
+  owner?: string
+  expires?: string
+  valid: boolean
+  reason?: string
+}
+
+export interface ThorInfo {
+  ok: boolean
+  /** e.g. "11.0.0-dev.260609154301" */
+  version?: string
+  /** e.g. "darwin, arm64" */
+  platform?: string
+  /** Complete output of --version, for the details view. */
+  versionLines?: string[]
+  binary?: string
+  error?: string
+  licenses: LicenseInfo[]
+  licenseUsable?: boolean
+  /** Names of the .lic files in the THOR folder (found without running THOR). */
+  licenseFiles?: string[]
+  workstationHostname: string
+}
+
+export interface Capabilities {
+  /** Customer Portal license retrieval is not yet verified end to end, so it is off by default. */
+  portalRetrieval: boolean
+  /** Set in strict portable mode: the folder (beside the application) that holds settings and results. */
+  portableDataDir?: string
+  /** Logical CPU cores of this computer: the upper limit of the CPU budget. */
+  cpuCores: number
+}
+
+/** What the New scan form submits. */
+export interface ScanDraft {
+  sourceHostname: string
+  roots: string[]
+  mappings: PathMapping[]
+  targetOs: TargetOs
+  /** Threads for this scan; undefined follows the CPU budget. */
+  threads?: number
+  fileSizeLimit?: string
+  excludePaths: string[]
+  /** Undefined follows the setting. */
+  auditTrail?: boolean
+}
+
+export interface ValidationIssue {
+  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads'
+  message: string
+  /** Index of the affected evidence directory or mapping, when the issue concerns one entry. */
+  index?: number
+}
