@@ -121,5 +121,6 @@ export interface ThorInfo {
   binary?: string
   error?: string
   licenses: LicenseInfo[]
+  licenseUsable?: boolean
   workstationHostname: string
 }

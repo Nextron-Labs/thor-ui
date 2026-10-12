@@ -10,7 +10,7 @@ declare global {
       pickFolder(title: string): Promise<string | null>
       pickLicense(): Promise<string | null>
       importLicense(f: string): Promise<string>
-      portalLicense(key: string, existingOnly: boolean, contracts?: string): Promise<{ licenses: LicenseInfo[]; messages: { level: string; message: string }[] }>
+      portalLicense(key: string, existingOnly: boolean, contracts?: string): Promise<{ licenses: LicenseInfo[]; messages: { level: string; message: string }[]; usable: boolean }>
       validate(d: ScanDraft): Promise<{ field: string; message: string }[]>
       start(d: ScanDraft): Promise<{ summary?: RunSummary; issues: { field: string; message: string }[] }>
       runs(): Promise<RunSummary[]>

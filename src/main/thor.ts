@@ -28,12 +28,20 @@ function capture(bin: string, args: string[], cwd: string, timeoutMs: number): P
  * Validate licenses with THOR itself: a lab scan of an empty temp folder emits "License file found"
  * messages (valid / reason) before doing any work. No evidence is touched.
  */
+export interface ProbeResult {
+  /** Only licenses THOR reported on (it logs them when they are rejected). */
+  licenses: LicenseInfo[]
+  messages: { level: string; message: string }[]
+  /** True when the probe scan started without a license error. THOR logs nothing for an accepted license. */
+  usable: boolean
+}
+
 export async function probeLicenses(
   thorDir: string,
   extraArgs: string[] = []
-): Promise<{ licenses: LicenseInfo[]; messages: { level: string; message: string }[] }> {
+): Promise<ProbeResult> {
   const bin = findBinary(thorDir)
-  if (!bin) return { licenses: [], messages: [] }
+  if (!bin) return { licenses: [], messages: [], usable: false }
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-probe-'))
   const empty = path.join(tmp, 'empty')
   fs.mkdirSync(empty)
@@ -63,7 +71,8 @@ export async function probeLicenses(
         }
       }
     }
-    return { licenses, messages }
+    const usable = fs.existsSync(json) && !messages.some((m) => m.level === 'Error' && /licen/i.test(m.message))
+    return { licenses, messages, usable }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
@@ -76,8 +85,8 @@ export async function getThorInfo(thorDir: string, withLicenses: boolean): Promi
   const v = await capture(bin, ['--version'], thorDir, 20_000)
   if (v.code !== 0) return { ok: false, binary: bin, error: `THOR did not start: ${v.out.split('\n')[0]}`, licenses: [], workstationHostname }
   const version = v.out.split('\n').slice(0, 2).join(' ').trim()
-  const licenses = withLicenses ? (await probeLicenses(thorDir)).licenses : []
-  return { ok: true, binary: bin, version, licenses, workstationHostname }
+  const probe = withLicenses ? await probeLicenses(thorDir) : undefined
+  return { ok: true, binary: bin, version, licenses: probe?.licenses ?? [], licenseUsable: probe?.usable, workstationHostname }
 }
 
 /**
@@ -89,7 +98,7 @@ export async function portalRetrieve(
   thorDir: string,
   apiKey: string,
   opts: { existingOnly: boolean; contracts?: string }
-): Promise<{ licenses: LicenseInfo[]; messages: { level: string; message: string }[] }> {
+): Promise<ProbeResult> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-cfg-'))
   const cfg = path.join(dir, 'portal.yml')
   const yaml = [`portal-api-key: ${JSON.stringify(apiKey)}`]

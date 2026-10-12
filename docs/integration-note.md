@@ -45,3 +45,10 @@ Status: read-only discovery from `--fullhelp`. No scans run yet.
 - Whether the Lab entitlement works via `--portal-api-key` or only the issue endpoint.
 - Working THOR binary + valid Lab license combination for real test scans.
 - JSON log format/version of 11.0.0 build (`NextronSystems/jsonlog`).
+
+## Real-scanner verification (macOS arm64, host `ion.local`, 2026-10-12)
+- With hostname `ion.local` the Lab license is accepted. THOR logs nothing for an accepted license; rejection logs "License file found ... valid:false" plus Error "No valid license file found". App treats "no license Error" as usable.
+- `--lab -p <dir> --target-os Windows --path-remap <dir>:C -j WKS001 --threads 2 --scan-id lab-test1` -> exit 0; findings reported as `C:\readme.txt`, `C:\Windows\Temp\mk test.exe`; `meta.hostname` = WKS001 and `meta.scan_id` = lab-test1 on every record; HTML report written.
+- Completion signal: final `THOR message` "Thor Scan finished" (module Report).
+- Always-present startup Warnings on macOS: missing Full Disk Access, signatures older than 60 days. They surface as Scan issues (so such runs are "Completed with issues").
+- Not yet exercised with real scans: Linux root mapping, concurrent runs, cancel (SIGINT), audit trail.

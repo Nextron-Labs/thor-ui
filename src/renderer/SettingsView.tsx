@@ -3,6 +3,7 @@ import type { LicenseInfo, Settings, ThorInfo } from '../shared/types'
 
 export function SettingsView({ settings, info, onSettings, onRefresh }: { settings: Settings; info: ThorInfo | null; onSettings: (s: Settings) => void; onRefresh: (withLic?: boolean) => Promise<unknown> }) {
   const [licenses, setLicenses] = useState<LicenseInfo[] | null>(null)
+  const [usable, setUsable] = useState<boolean | null>(null)
   const [msg, setMsg] = useState<string>()
   const [checking, setChecking] = useState(false)
   const [key, setKey] = useState('')
@@ -26,6 +27,7 @@ export function SettingsView({ settings, info, onSettings, onRefresh }: { settin
     setMsg(undefined)
     const i = await window.lab.thorInfo(true)
     setLicenses(i.licenses)
+    setUsable(!!i.licenseUsable)
     setChecking(false)
   }
   const importLic = async () => {
@@ -44,10 +46,10 @@ export function SettingsView({ settings, info, onSettings, onRefresh }: { settin
     const r = await window.lab.portalLicense(key, !issueNew, contracts.trim() || undefined)
     setKey('')
     setLicenses(r.licenses)
+    setUsable(r.usable)
     setMsg(r.messages.map((m) => `${m.level}: ${m.message}`).join('\n') || undefined)
     setChecking(false)
   }
-  const usable = licenses?.some((l) => l.valid)
 
   return (
     <div>
@@ -72,13 +74,13 @@ export function SettingsView({ settings, info, onSettings, onRefresh }: { settin
           <button disabled={!info?.ok} onClick={importLic}>Import .lic file…</button>
         </div>
         <div className="hint">Checking runs THOR on an empty folder; no evidence is touched.</div>
-        {licenses && licenses.length === 0 && <div className="err">No license files found in the THOR folder.</div>}
+        {usable === true && <div className="ok">✔ THOR accepted a license for this workstation ({info?.workstationHostname}).</div>}
         {licenses?.map((l) => (
           <div key={l.path} className={l.valid ? 'ok' : 'err'}>
             {l.valid ? '✔' : '✖'} {l.path} · {l.type} · expires {l.expires}{l.reason ? ` · ${l.reason}` : ''}
           </div>
         ))}
-        {licenses && !usable && licenses.length > 0 && <div className="err">No usable license for this workstation. Use the portal below or import the correct file.</div>}
+        {usable === false && <div className="err">No usable license for this workstation. Use the portal below or import the correct file.</div>}
 
         <label className="f">Customer Portal API key</label>
         <div className="row">
