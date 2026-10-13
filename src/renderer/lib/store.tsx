@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { Capabilities, LicenseInfo, PortalLookup, RunSummary, Settings, SetupPick, SetupResult, ThorInfo } from '../../shared/types'
+import type { Capabilities, LicenseCapabilities, LicenseInfo, PortalLookup, RunSummary, ScanMode, Settings, SetupPick, SetupResult, ThorInfo } from '../../shared/types'
 import { cleanError } from './hooks'
 
 export type LicenseStatus = 'unknown' | 'checking' | 'ok' | 'invalid' | 'unavailable'
@@ -42,6 +42,37 @@ export const useLab = () => {
   return v
 }
 
+/** What the license in the THOR folder covers, as the pages need it. Until THOR has been asked, everything is offered. */
+export interface LicenseView {
+  /** The mode new scans use; undefined while it is not known. */
+  mode?: ScanMode
+  caps?: LicenseCapabilities
+  /** The folder holds THOR Lite. */
+  lite: boolean
+  /** The host name of the source system can be written into the results. */
+  hostname: boolean
+  /** The original locations of mounted evidence can be given. */
+  pathRemap: boolean
+  /** THOR writes an audit trail with this license. */
+  auditTrail: boolean
+  /** Scans run one after the other (everything but lab mode). */
+  oneAtATime: boolean
+}
+
+export function useLicenseView(): LicenseView {
+  const { scanner } = useLab()
+  const caps = scanner?.capabilities
+  return {
+    mode: scanner?.scanMode,
+    caps,
+    lite: !!scanner?.lite,
+    hostname: caps ? caps.hostname : true,
+    pathRemap: caps ? caps.pathRemap : true,
+    auditTrail: caps ? caps.auditTrail : true,
+    oneAtATime: scanner?.scanMode === 'filescan'
+  }
+}
+
 export function LabProvider({ children }: { children: ReactNode }) {
   const [loaded, setLoaded] = useState(false)
   const [runs, setRuns] = useState<RunSummary[]>([])
@@ -65,9 +96,13 @@ export function LabProvider({ children }: { children: ReactNode }) {
       checking.current = true
       setLicense((l) => ({ ...l, status: 'checking' }))
       try {
-        const info = await window.lab.thorInfo(true)
+        const info = await window.lab.thorInfo(true, force)
         setScanner(info)
-        setLicense({ status: !info.ok ? 'unavailable' : info.licenseUsable ? 'ok' : 'invalid', rejected: info.licenses.filter((l) => !l.valid) })
+        // licenseUsable is undefined when THOR could not be asked (another scan holds its lock): that is not a verdict on the license.
+        setLicense({
+          status: !info.ok ? 'unavailable' : info.licenseUsable === undefined ? 'unknown' : info.licenseUsable ? 'ok' : 'invalid',
+          rejected: info.licenses.filter((l) => !l.valid)
+        })
       } finally {
         checking.current = false
       }

@@ -4,7 +4,9 @@
 
 # THOR Forensic Lab UI
 
-A desktop app for Windows, Linux and macOS that sets up, runs and watches THOR 11 `--lab` scans of mounted evidence: several scans at once, with findings, progress, CPU and memory, and what every thread is doing, all live in one window.
+A desktop app for Windows, Linux and macOS that sets up, runs and watches THOR 11 scans of mounted evidence: findings, progress, CPU and memory, and what every thread is doing, all live in one window. It uses THOR's `--lab` mode (several scans at once) when the license has it, and it works with THOR Lite too ([how](#thor-lite-and-licenses-without-lab-mode)).
+
+> **It works well only with THOR 11.** The app reads THOR 11's log format and starts THOR with the flag names of version 11, so earlier versions (10.x) are not supported: scans may not start, or may show no findings. See [THOR versions](#thor-versions).
 
 https://github.com/user-attachments/assets/c2771cc7-400c-45b5-8f4c-e29f140583c3
 
@@ -35,7 +37,7 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
 | **Progress** | text lines | a progress bar that counts files, never claims 100 % early, and keeps the reached coverage after a cancel |
 | **Evidence paths** | write `--path-remap` by hand | pick the mounted folder and its original location; findings show the original paths |
 | **Reproducibility** | your shell history | each scan keeps its configuration, the exact THOR command (copyable), THOR's console output and a manifest |
-| **Set-up** | find THOR, place the license | a first-start dialog checks the THOR folder and imports and verifies the Forensic Lab license |
+| **Set-up** | find THOR, place the license | a first-start dialog checks the THOR folder, imports and verifies the license, and finds out what it covers (Forensic Lab or THOR Lite) |
 
 ## Getting started
 
@@ -50,10 +52,24 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
    Check it against `SHA256SUMS.txt` from the same release (`sha256sum -c SHA256SUMS.txt`, on macOS `shasum -a 256 -c SHA256SUMS.txt`).
 2. **Put it in its own, writable folder.** Nothing is installed: the app keeps its settings and default results in a `ThorLabData` folder beside it. On macOS move the `.app` out of Downloads first (not into `/Applications`).
 3. **Start it.** The builds are not signed yet. On Windows, SmartScreen warns on the first start: *More info*, then *Run anyway*. On Linux, `chmod +x thor-ui.AppImage` first. On macOS, open the app with a right-click, or run `xattr -dr com.apple.quarantine "THOR Forensic Lab.app"`; grant it Full Disk Access if it has to read protected locations.
-4. **Point it at THOR.** THOR is not included. You need **THOR 11** and a **Forensic Lab license** issued for this workstation's host name. The setup dialog asks for the THOR folder and, if it holds no license, for the license file ([details](#first-start)).
+4. **Point it at THOR.** THOR is not included. You need **THOR 11** (earlier versions are not supported, see [THOR versions](#thor-versions)) and a license issued for this workstation's host name: a **Forensic Lab license** for lab mode, or THOR Lite's free license ([what changes without lab mode](#thor-lite-and-licenses-without-lab-mode)). The setup dialog asks for the THOR folder and, if it holds no license, for the license file ([details](#first-start)).
 5. **Start a scan.** Mount the evidence read-only, open **New scan**, choose the mounted folder, optionally map it to its original location (`C:\`, `/`), and start. Findings, progress and Activity fill in while it runs.
 
 Release notes for each version are in [docs/releases/](docs/releases/).
+
+## THOR versions
+The app is built for **THOR 11** and works well only with it:
+- **The log.** It reads THOR 11's JSON log: structured records (`THOR assessment`, `THOR message`) with the schema of version 11. Earlier versions log in other formats (text by default, and JSON records of another shape), so findings would be missing or wrong.
+- **The flags.** It starts THOR with the flag names of version 11, some of them new or renamed there (`--target-os`, `--path-remap`, `--file-size-limit`, `--deep`). A build that does not know a flag stops with a usage error, which fails the scan.
+- **Two hidden flags.** Progress and what the threads are doing come from `--progress-output`, and the live CPU limit and skipping from `--command-pipe`. They are not part of THOR's documented options and may change between builds. Before each scan the app checks that the THOR it runs knows them; if not, the scan runs without those features.
+- **Which builds were tried.** 11.0.0-dev.260609 (everything works) and 11.0.0-rc.1, the full build and THOR Lite, on macOS with Apple silicon. The rc.1 builds do not set up the command channel, so live CPU control and skipping are off with them ([details](docs/integration-note.md)).
+
+The app does not refuse another version, but it warns: Settings, the first-start dialog and the New scan page say when the THOR in the chosen folder is not version 11 (an older one "is not supported", a newer one "is newer than this app was tried with"). Scans can still be started.
+
+| | |
+| --- | --- |
+| ![Version warning in Settings](docs/screenshots/32-version-warning-settings.png) | ![Version warning in the first-start dialog](docs/screenshots/34-version-warning-setup.png) |
+| Settings, with a stand-in THOR 10.7.32 | The first-start dialog |
 
 ## Screenshots
 Taken from the running app (`docs/screenshots/`, the scripts that produce them are listed under *Testing the real app*).
@@ -80,7 +96,7 @@ On the first start a setup dialog asks for the THOR folder and, if there is none
 Without a THOR folder, or with a THOR folder that holds no `.lic` file, the app opens a **Set up THOR** dialog:
 
 1. *THOR program folder* – choose the folder with the THOR executable. The app runs `thor --version` to check it.
-2. *Forensic Lab license* – if the folder has no license file, or THOR rejects it, import one. A Forensic Lab license is bound to a host name, so the dialog names this workstation. The file is copied into the THOR folder and checked by running THOR on an empty folder.
+2. *License* – if the folder has no license file, or THOR rejects it, import one. A license is bound to a host name, so the dialog names this workstation. The file is copied into the THOR folder and checked by running THOR on an empty folder; that check also finds out what the license covers ([see below](#thor-lite-and-licenses-without-lab-mode)).
 
 **No THOR and no license yet?** Enter a Customer Portal API key (portal: *My Settings › API Key*) in the setup dialog, or under Settings › License. The app then
 1. looks for a Forensic Lab license for this workstation's host name and downloads it; if there is none, you pick a contract with free licenses and one license is issued (only after you click, since it uses contract capacity);
@@ -91,6 +107,25 @@ Without a THOR folder, or with a THOR folder that holds no `.lic` file, the app 
 If a working THOR folder is already set, only the license is fetched. The key is used for these requests only and is never saved. THOR Lite has no tech preview channel on the update server at the moment, so only its development builds exist.
 
 "Set up later" closes it for this session; Settings has the same controls. The dialog stays until it is closed, so a license THOR does not accept is explained rather than silently dropped.
+
+## THOR Lite and licenses without lab mode
+What the license covers decides how the app starts THOR. THOR checks its license against the flags it is started with and refuses a flag the license does not include ("The current license type doesn't allow lab mode scans. Only the Forensic Lab license supports this feature."), so the app asks THOR itself, once per THOR folder and set of license files, with small probe scans of an empty folder. A Forensic Lab license accepts `--lab`, `--overwrite-hostname` and `--path-remap` together, which takes one start. When THOR refuses, each flag is tried on its own, and a plain file scan shows that scanning works at all; refusals cost nothing, so checking THOR Lite takes one start (about 8 seconds). **Settings → License** lists the result with THOR's own reasons.
+
+| | Forensic Lab license | THOR Lite, or any license without lab mode |
+| --- | --- | --- |
+| How THOR is started | `--lab` | `-a Filescan --deep --no-resource-check --cross-platform-paths --no-thordb --alert-reason-limit 0 --match-limit 0 --file-size-limit 200MB`: the file scan module with what lab mode switches on by itself (the "Filescan" fallback of the THOR manual) |
+| Scans at the same time | up to the limit in Settings | one; further scans wait in the queue, because THOR refuses a second instance ("THOR already running") |
+| Host name of the source system in the results | yes (`--overwrite-hostname`) | no. The name given to a scan is only used inside the app; THOR's results carry the name of this computer |
+| Original locations of a mounted image | yes (`--path-remap`) | no. Findings show the paths as they are on this computer; *Source operating system* (`--target-os`) still applies the path style and excludes of Windows or Linux |
+| Audit trail | yes (Settings) | not part of THOR Lite |
+| Findings, progress, activity, CPU and memory, CSV, HTML and text report | yes | yes |
+
+Without a Forensic Lab license the app therefore scans folders the way the manual describes for that case, and a scan shows its mode under *Configuration*. THOR Lite is recognized from the `docs/manifest.yml` of its package (`lite: true`, which also names the executable) or, without one, from an executable called `thor-lite-…`. Checked with THOR Lite 11.0.0-rc.1 and the full 11.0.0-rc.1 on macOS (Apple silicon); the Lite packages for Windows and Linux have not been tried yet. The measurements are in [docs/integration-note.md](docs/integration-note.md).
+
+| | |
+| --- | --- |
+| ![New scan with THOR Lite](docs/screenshots/30-new-scan-lite.png) | ![What the license covers](docs/screenshots/31-settings-license-lite.png) |
+| New scan with THOR Lite: file scan mode, a name instead of a host name, no original locations | Settings: what THOR Lite's license includes, in THOR's own words |
 
 ## Threads and the CPU budget
 THOR can do two things about its CPU use, and neither is "change the number of threads of a running scan":
@@ -138,8 +173,8 @@ npm run smoke       # starts the unpacked build and checks it
 ```
 
 ## Layout
-- `src/main/` – scanner integration: `args.ts` (RunConfig → THOR arguments), `pathmap.ts` (`--path-remap`, scope validation), `runner.ts` (queue, lifecycle, cancel, restore, CPU budget, skipping), `command/` (the live channel to THOR: `cert.ts`, `proto.ts`, `channel.ts`), `usage.ts` (CPU and memory sampling), `workers.ts` (what the threads are doing), `progress.ts` (progress stream), `tailer.ts` (incremental JSONL reader), `events.ts` (finding vs. scan issue), `findings.ts` (sort/filter/snapshot index), `detail.ts` (on-demand reads of one finding by log offset, reasons paging), `thor.ts` (version, license files and probe, hidden-flag checks), `paths.ts` (portable mode, free disk space), `localpath.ts`
-- `src/shared/` – types and pure helpers shared with the UI (`format`, `issues`, `contrast`, `resources` for the budget, `workers` for levels and the hanging rule, `chart` for chart geometry)
+- `src/main/` – scanner integration: `args.ts` (RunConfig → THOR arguments, in lab or file scan mode), `pathmap.ts` (`--path-remap`, scope validation), `runner.ts` (queue, lifecycle, cancel, restore, CPU budget, skipping), `command/` (the live channel to THOR: `cert.ts`, `proto.ts`, `channel.ts`), `usage.ts` (CPU and memory sampling), `workers.ts` (what the threads are doing), `progress.ts` (progress stream), `tailer.ts` (incremental JSONL reader), `events.ts` (finding vs. scan issue), `findings.ts` (sort/filter/snapshot index), `detail.ts` (on-demand reads of one finding by log offset, reasons paging), `thor.ts` (version, license files and probe, hidden-flag checks), `paths.ts` (portable mode, free disk space), `localpath.ts`
+- `src/shared/` – types and pure helpers shared with the UI (`mode` for lab and file scan mode, `format`, `issues`, `contrast`, `resources` for the budget, `workers` for levels and the hanging rule, `chart` for chart geometry)
 - `src/renderer/` – UI. `styles/tokens.css` (design tokens), `ui/` (reusable components, including `SetupDialog`, `CpuBudget` and the charts), `pages/` (Scans, New scan, Settings, scan detail with `run/` tabs), `lib/` (router, store, hooks)
 - `docs/integration-note.md` – verified scanner interfaces and open items
 - `docs/screenshots/` – screenshots of the running app
@@ -164,6 +199,10 @@ THOR_DIR=~/Downloads/thor-osx-11.0.0 node scripts/capture.mjs
 It also records layout measurements at 1366×768, 1280×800, 1440×900 and 1920×1080 and measures the contrast of the rendered text. `scripts/e2e-lib.mjs` holds the shared helpers.
 
 Two shorter scripts cover states that need no real scan: `scripts/capture-states.mjs` (the first-run setup dialog end to end, unavailable license, a clean Completed run, an Interrupted run; it uses small shell-script stand-ins for THOR, the license one emitting the log records the real THOR wrote for a mismatched host) and `scripts/capture-newscan.mjs` (the filled New scan form).
+
+The version warning: `scripts/capture-version.mjs` (a stand-in THOR that reports 10.7.32; no real THOR needed).
+
+Against THOR Lite: `scripts/e2e-lite.mjs` (license check, forms, a long scan with a second one queued behind it, results; pointed at a full THOR folder it does the same in lab mode) and `scripts/capture-lite.mjs` (the Lite screenshots above).
 
 Against real THOR: `scripts/capture-progress.mjs` (progress stream), `scripts/capture-resources.mjs` (two scans sharing a CPU budget, changing it live, the charts, and skipping a real element) and `scripts/e2e-outputs.mjs` (audit trail from Settings, CSV). `scripts/capture-workers.mjs` shows a stuck thread with a **simulated** scanner (`tests/helpers/fake-thor.cjs`), because real THOR does not hang on demand; its screenshots show the interface, not THOR results.
 

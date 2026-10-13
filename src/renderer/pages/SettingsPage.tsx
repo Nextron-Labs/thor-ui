@@ -1,8 +1,8 @@
 import { CircleAlert, CircleCheck, ChevronDown, ChevronRight, FolderOpen, LoaderCircle, RotateCcw, Upload } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { Settings } from '../../shared/types'
+import type { LicenseCapabilities, Settings } from '../../shared/types'
 import { cleanError } from '../lib/hooks'
-import { useLab } from '../lib/store'
+import { useLab, useLicenseView } from '../lib/store'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Checkbox, Field } from '../ui/Field'
@@ -10,6 +10,7 @@ import { Ic } from '../ui/Ic'
 import { LicenseFirst } from '../ui/LicenseFirst'
 import { describeProgram, PortalSetup } from '../ui/PortalSetup'
 import { cpuCeiling } from '../../shared/resources'
+import { versionWarning } from '../../shared/version'
 import { formatBytes } from '../../shared/format'
 import { useAsync } from '../lib/useAsync'
 
@@ -32,9 +33,45 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
   )
 }
 
+/** What THOR said the license covers, with its own words for what is missing. */
+function LicenseCovers({ caps }: { caps: LicenseCapabilities }) {
+  const row = (label: string, ok: boolean, reason?: string, note?: string) => (
+    <>
+      <dt>{label}</dt>
+      <dd>
+        {ok ? (
+          <span className="status status--ok">
+            <Ic as={CircleCheck} />
+            Included{note ? ` – ${note}` : ''}
+          </span>
+        ) : (
+          <>
+            Not included
+            {reason ? <span className="meta"> – {reason}</span> : null}
+          </>
+        )}
+      </dd>
+    </>
+  )
+  return (
+    <div>
+      <p className="meta" style={{ margin: '0 0 var(--s-1)' }}>
+        {caps.lab ? 'Scans run in Forensic Lab mode.' : 'Scans run in file scan mode, one at a time: the file scan module with the settings of lab mode.'}
+      </p>
+      <dl className="kv">
+        {row('Forensic Lab mode', caps.lab, caps.reasons.lab, 'several scans at the same time')}
+        {row('Source host name in the results', caps.hostname, caps.reasons.hostname)}
+        {row('Original locations of mounted evidence', caps.pathRemap, caps.reasons.pathRemap)}
+        {row('Audit trail', caps.auditTrail)}
+      </dl>
+    </div>
+  )
+}
+
 export function SettingsPage() {
   const lab = useLab()
   const { settings, scanner, license, capabilities } = lab
+  const view = useLicenseView()
   const [thorDir, setThorDir] = useState(settings.thorDir)
   const [resultsDir, setResultsDir] = useState(settings.resultsDir)
   const [maxConcurrent, setMaxConcurrent] = useState(String(settings.maxConcurrent))
@@ -65,7 +102,9 @@ export function SettingsPage() {
     threadBudget !== String(settings.threadBudget) ||
     auditTrail !== settings.auditTrail
   const free = useAsync(() => window.lab.freeSpace(resultsDir), [resultsDir])
-  const lowSpace = free.data !== undefined && free.data < AUDIT_MAX_BYTES * Math.max(1, Number(maxConcurrent) || 1)
+  // Without lab mode scans run one at a time, whatever the setting says.
+  const together = view.oneAtATime ? 1 : Math.max(1, Number(maxConcurrent) || 1)
+  const lowSpace = free.data !== undefined && free.data < AUDIT_MAX_BYTES * together
   const invalid = !!draftErrors.maxConcurrent || !!draftErrors.threadBudget || !thorDir || !resultsDir
 
   const pick = async (title: string, set: (v: string) => void) => {
@@ -97,6 +136,7 @@ export function SettingsPage() {
     else if (r.ok) setLicMsg({ tone: 'success', text: 'License imported.' })
   }
   const scannerReady = !!scanner?.ok
+  const vwarn = scannerReady ? versionWarning(scanner?.version, scanner?.lite ? 'THOR Lite' : 'THOR') : undefined
   return (
     <div className="page page--form">
       <h1 className="h1" style={{ marginBottom: 'var(--s-6)' }}>
@@ -118,10 +158,24 @@ export function SettingsPage() {
           <div className="meta">Save your changes to check this folder.</div>
         ) : scannerReady ? (
           <div>
-            <span className="status status--ok">
-              <Ic as={CircleCheck} />
-              THOR {scanner?.version} is ready
-            </span>
+            {vwarn ? (
+              <span className="status status--warn">
+                <Ic as={CircleAlert} />
+                {scanner?.lite ? 'THOR Lite' : 'THOR'} {scanner?.version} was found
+              </span>
+            ) : (
+              <span className="status status--ok">
+                <Ic as={CircleCheck} />
+                {scanner?.lite ? 'THOR Lite' : 'THOR'} {scanner?.version} is ready
+              </span>
+            )}
+            {vwarn && (
+              <div style={{ margin: 'var(--s-2) 0' }}>
+                <Banner tone="warning" title={vwarn.title}>
+                  {vwarn.text}
+                </Banner>
+              </div>
+            )}
             {lab.installed?.program && lab.installed.thorDir === settings.thorDir && <div className="meta">Downloaded {describeProgram(lab.installed.program)}.</div>}
             <div>
               <button className="disclosure" aria-expanded={details} onClick={() => setDetails(!details)}>
@@ -130,6 +184,8 @@ export function SettingsPage() {
               </button>
               {details && (
                 <dl className="kv" style={{ margin: 'var(--s-2) 0 0 var(--s-5)' }}>
+                  <dt>Edition</dt>
+                  <dd>{scanner?.lite ? 'THOR Lite' : 'THOR'}{scanner?.packageName ? ` (package ${scanner.packageName})` : ''}</dd>
                   <dt>Platform</dt>
                   <dd>{scanner?.platform ?? '–'}</dd>
                   <dt>Executable</dt>
@@ -171,6 +227,12 @@ export function SettingsPage() {
       </Section>
 
       <Section title="Audit trail" hint="A very detailed record of everything THOR assessed. Off unless you turn it on.">
+        {!view.auditTrail ? (
+          <Banner tone="info" title="Not part of this license">
+            {scanner?.lite ? 'THOR Lite' : 'The license in the THOR folder'} does not write an audit trail, so there is nothing to switch on. Scans still produce the JSON log, the HTML report and the CSV of file hashes.
+          </Banner>
+        ) : (
+        <>
         <Checkbox
           checked={auditTrail}
           onChange={setAuditTrail}
@@ -183,10 +245,12 @@ export function SettingsPage() {
             <>
               {' '}
               The results folder has <strong>{formatBytes(free.data)}</strong> free
-              {auditTrail && lowSpace ? `, less than ${formatBytes(AUDIT_MAX_BYTES * Math.max(1, Number(maxConcurrent) || 1))}, which is what ${Number(maxConcurrent) > 1 ? 'the largest scans running together' : 'the largest scan'} can need.` : '.'}
+              {auditTrail && lowSpace ? `, less than ${formatBytes(AUDIT_MAX_BYTES * together)}, which is what ${together > 1 ? 'the largest scans running together' : 'the largest scan'} can need.` : '.'}
             </>
           )}
         </Banner>
+        </>
+        )}
       </Section>
 
       <Section title="Performance" hint="The CPU budget also applies to scans that are already running. It can be changed from the Scans page while scans run.">
@@ -198,13 +262,19 @@ export function SettingsPage() {
           >
             {(p) => <input {...p} className="input input--num" inputMode="numeric" value={threadBudget} onChange={(e) => setThreadBudget(e.target.value)} />}
           </Field>
-          <Field label="Maximum concurrent scans" help="More scans than this wait in the queue." error={draftErrors.maxConcurrent}>
-            {(p) => <input {...p} className="input input--num" inputMode="numeric" value={maxConcurrent} onChange={(e) => setMaxConcurrent(e.target.value)} />}
-          </Field>
+          {view.oneAtATime ? (
+            <Field label="Maximum concurrent scans" help="Without a Forensic Lab license THOR runs one scan at a time. Further scans wait in the queue.">
+              {(p) => <input {...p} className="input input--num" inputMode="numeric" value="1" disabled readOnly />}
+            </Field>
+          ) : (
+            <Field label="Maximum concurrent scans" help="More scans than this wait in the queue." error={draftErrors.maxConcurrent}>
+              {(p) => <input {...p} className="input input--num" inputMode="numeric" value={maxConcurrent} onChange={(e) => setMaxConcurrent(e.target.value)} />}
+            </Field>
+          )}
         </div>
       </Section>
 
-      <Section title="License" hint="THOR needs a Forensic Lab license issued for this workstation.">
+      <Section title="License" hint="THOR needs a license issued for this workstation. THOR Lite’s free license is enough to scan folders; a Forensic Lab license adds lab mode.">
         <dl className="kv">
           <dt>This workstation</dt>
           <dd className="mono">{scanner?.workstationHostname ?? '–'}</dd>
@@ -222,6 +292,7 @@ export function SettingsPage() {
               License accepted for this workstation
             </span>
           )}
+          {license.status === 'unknown' && scannerReady && view.mode === undefined && <span className="muted">THOR could not be asked right now (another scan is running). Check again when it has finished.</span>}
           {license.status === 'invalid' && (
             <span className="status status--err">
               <Ic as={CircleAlert} />
@@ -249,6 +320,7 @@ export function SettingsPage() {
             )}
           </div>
         )}
+        {license.status === 'ok' && view.caps && <LicenseCovers caps={view.caps} />}
         <div className="input-row" style={{ justifyContent: 'flex-start' }}>
           <Button variant={license.status === 'invalid' ? 'primary' : 'secondary'} icon={Upload} disabled={!scannerReady} onClick={doImport}>
             Import license…

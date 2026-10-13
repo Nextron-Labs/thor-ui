@@ -1,5 +1,6 @@
 import { FolderOpen } from 'lucide-react'
 import { formatShortDateTime } from '../../../shared/format'
+import { modeName, rewritesHostname, scanModeOf } from '../../../shared/mode'
 import type { RunSummary } from '../../../shared/types'
 import { useAsync } from '../../lib/useAsync'
 import { Button } from '../../ui/Button'
@@ -17,8 +18,11 @@ export function ConfigTab({ run }: { run: RunSummary }) {
             Evidence
           </h2>
           <dl className="kv">
-            <dt>Source host name</dt>
-            <dd>{c.sourceHostname}</dd>
+            <dt>{rewritesHostname(c) ? 'Source host name' : 'Scan name'}</dt>
+            <dd>
+              {c.sourceHostname}
+              {!rewritesHostname(c) && <div className="meta">Only used by this application. THOR’s results carry the name of the computer it ran on.</div>}
+            </dd>
             <dt>Evidence directories</dt>
             <dd style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               {c.roots.map((r) => (
@@ -46,6 +50,11 @@ export function ConfigTab({ run }: { run: RunSummary }) {
             Scan settings
           </h2>
           <dl className="kv">
+            <dt>Scan mode</dt>
+            <dd>
+              {modeName(scanModeOf(c))}
+              {scanModeOf(c) === 'filescan' && <div className="meta">The file scan module with the settings of lab mode; this license does not include lab mode itself.</div>}
+            </dd>
             <dt>Threads</dt>
             <dd>
               <span className="num">{c.threads}</span>{' '}
@@ -54,7 +63,7 @@ export function ConfigTab({ run }: { run: RunSummary }) {
             <dt>CPU limit at start</dt>
             <dd className="num">{run.launch?.cpuLimit !== undefined ? `${run.launch.cpuLimit}% of this computer` : '–'}</dd>
             <dt>File size limit</dt>
-            <dd>{c.fileSizeLimit ? `${c.fileSizeLimit} (files above this are skipped, which reduces coverage)` : 'THOR Lab default'}</dd>
+            <dd>{c.fileSizeLimit ? `${c.fileSizeLimit} (files above this are skipped, which reduces coverage)` : '200MB (the default of the deep scan)'}</dd>
             <dt>Excluded paths</dt>
             <dd>
               {c.excludePaths.length === 0 ? (

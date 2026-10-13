@@ -24,7 +24,7 @@ import type {
 export interface LabApi {
   getSettings(): Promise<Settings>
   setSettings(s: Settings): Promise<Settings>
-  thorInfo(withLicenses: boolean): Promise<ThorInfo>
+  thorInfo(withLicenses: boolean, force?: boolean): Promise<ThorInfo>
   pickFolder(title: string): Promise<string | null>
   pickLicense(): Promise<string | null>
   importLicense(file: string): Promise<string>
