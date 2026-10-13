@@ -86,7 +86,9 @@ Without a THOR folder, or with a THOR folder that holds no `.lic` file, the app 
 1. looks for a Forensic Lab license for this workstation's host name and downloads it; if there is none, you pick a contract with free licenses and one license is issued (only after you click, since it uses contract capacity);
 2. downloads THOR 11 for this platform, with signatures, from the update server (which asks for the MD5 hash of that license) into a `THOR` folder in the app's data folder and uses it.
 
-If a working THOR folder is already set, only step 1 runs. The key is used for these requests only and is never saved. THOR 11 comes from the stable channel once it is released there; until then from the development channel.
+**A license file but no THOR?** Choose the license file in step 2 and click *Download THOR for this license* (Settings › License has the same). A license can only be told apart by asking, so the update server is asked for THOR (tech preview) first, then THOR Lite (tech preview), then, while THOR 11 is not in tech preview yet, the same two on the development channel. The first download the license is accepted for is used, and the app shows which edition, version and channel it got. To use a THOR folder you already have instead (it may hold your own configuration and rules), choose that folder; the license is copied into it.
+
+If a working THOR folder is already set, only the license is fetched. The key is used for these requests only and is never saved. THOR Lite has no tech preview channel on the update server at the moment, so only its development builds exist.
 
 "Set up later" closes it for this session; Settings has the same controls. The dialog stays until it is closed, so a license THOR does not accept is explained rather than silently dropped.
 

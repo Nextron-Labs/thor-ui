@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('lab', {
   importLicense: (f: string) => call('license:import', f),
   setupLookup: (key: string) => call('setup:lookup', key),
   setupInstall: (key: string, pick: unknown) => call('setup:install', key, pick),
+  setupLicenseFile: (file: string) => call('setup:licenseFile', file),
   setupCancel: () => call('setup:cancel'),
   validate: (d: unknown) => call('scan:validate', d),
   start: (d: unknown) => call('scan:start', d),

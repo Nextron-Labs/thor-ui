@@ -4,13 +4,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { clampThreads } from '../shared/resources'
-import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings, SetupPick } from '../shared/types'
+import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { inferTargetOs, validateScope } from './pathmap'
 import { RunManager } from './runner'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
 import { lookup, PORTAL_URL, SetupError } from './portal'
-import { install } from './setup'
+import { install, installForLicenseFile } from './setup'
 import { findBinary, getThorInfo, importLicenseFile, killHelpers } from './thor'
 import { UPDATE_URL } from './update'
 import { cpuCores } from './usage'
@@ -224,30 +224,42 @@ app.whenReady().then(async () => {
     return lookup(client, os.hostname())
   })
   let setupRun: AbortController | undefined
-  ipcMain.handle('setup:install', async (_e, key: string, pick: SetupPick) => {
+  /** One download at a time. Without a working THOR in the folder, THOR is downloaded to the default folder; otherwise only the license is added. */
+  const runSetup = async (work: (w: { thorDir: string; program: boolean; signal: AbortSignal; onProgress: (p: SetupProgress) => void }) => Promise<SetupResult>) => {
     if (setupRun) throw new SetupError('A download is already running.')
     const abort = (setupRun = new AbortController())
-    // Without a working THOR in the folder, the program is downloaded to the default folder; otherwise only the license is added.
     const program = !(settings.thorDir && findBinary(settings.thorDir))
     try {
-      const r = await install({
-        portal: { base: endpoints().portal, key: String(key).trim(), signal: abort.signal },
-        updateBase: endpoints().update,
-        thorDir: program ? defaultThorDir() : settings.thorDir,
-        program,
-        pick,
-        hostname: os.hostname(),
-        platform: process.platform,
-        arch: process.arch,
-        onProgress: (p) => win?.webContents.send('setup:progress', p),
-        signal: abort.signal
-      })
+      const r = await work({ thorDir: program ? defaultThorDir() : settings.thorDir, program, signal: abort.signal, onProgress: (p) => win?.webContents.send('setup:progress', p) })
       if (program) saveSettings({ ...settings, thorDir: r.thorDir })
       return r
     } finally {
       setupRun = undefined
     }
-  })
+  }
+  ipcMain.handle('setup:install', (_e, key: string, pick: SetupPick) =>
+    runSetup((w) =>
+      install({
+        portal: { base: endpoints().portal, key: String(key).trim(), signal: w.signal },
+        updateBase: endpoints().update,
+        thorDir: w.thorDir,
+        program: w.program,
+        pick,
+        hostname: os.hostname(),
+        platform: process.platform,
+        arch: process.arch,
+        onProgress: w.onProgress,
+        signal: w.signal
+      })
+    )
+  )
+  // A license file the user already has, and no THOR folder: THOR is downloaded for that license.
+  ipcMain.handle('setup:licenseFile', (_e, file: string) =>
+    runSetup((w) => {
+      if (!w.program) throw new SetupError('A THOR folder is already set up. Import the license into it instead.')
+      return installForLicenseFile({ file: String(file), updateBase: endpoints().update, thorDir: w.thorDir, platform: process.platform, arch: process.arch, onProgress: w.onProgress, signal: w.signal })
+    })
+  )
   ipcMain.handle('setup:cancel', () => setupRun?.abort())
   ipcMain.handle('scan:validate', (_e, d: ScanDraft) => prepare(d).issues)
   ipcMain.handle('scan:start', (_e, d: ScanDraft) => {

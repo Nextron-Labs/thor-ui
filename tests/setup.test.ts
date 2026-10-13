@@ -7,9 +7,9 @@ import os from 'node:os'
 import path from 'node:path'
 import yazl from 'yazl'
 import { issuableContracts, lookup, pickExistingLicense, SetupError } from '../src/main/portal'
-import { install } from '../src/main/setup'
+import { install, installForLicenseFile } from '../src/main/setup'
 import { extractZip } from '../src/main/unzip'
-import { thorProduct } from '../src/main/update'
+import { thorProducts } from '../src/main/update'
 import type { SetupProgress } from '../src/shared/types'
 
 const KEY = 'secret-key'
@@ -36,7 +36,10 @@ let base: string
 let requests: { method: string; url: string; auth?: string; body: string }[] = []
 let portalState: { licenses: object[]; contracts: object[]; issueResult: object } = { licenses: [], contracts: [], issueResult: {} }
 let programZip: Buffer
-let updateStatuses: Record<string, number> = {}
+/** Which downloads the update server hands out for the license ('product|channel'); everything when undefined. */
+let offered: string[] | undefined
+let updateFails = 0
+let asked: string[] = []
 
 beforeAll(async () => {
   programZip = await zipOf([
@@ -63,11 +66,13 @@ beforeAll(async () => {
         if (p.startsWith('/license/download/')) return (res.writeHead(200, { 'content-disposition': 'attachment; filename="../evil/thor-lab-x.lic"' }), res.end(LIC))
       }
       if (url.pathname === '/api/v2/products/download') {
-        const ch = url.searchParams.get('channel') ?? 'stable'
-        const code = updateStatuses[ch] ?? 200
+        const product = url.searchParams.get('product') ?? ''
+        const key = `${product}|${url.searchParams.get('channel')}`
+        asked.push(key)
         if (url.searchParams.get('lic') !== MD5) return json(401, { error: 'Unauthorized', message: 'Invalid license', detailed: 'unknown' })
-        if (code !== 200) return json(code, { error: 'nope' })
-        res.writeHead(200, { 'x-version': '11.0.0-rc.1', 'content-length': String(programZip.length) })
+        if (updateFails) return json(502, { message: 'License backend unavailable' })
+        if (offered && !offered.includes(key)) return json(401, { error: 'Unauthorized', message: 'License not valid for this product' })
+        res.writeHead(200, { 'x-version': '11.0.0-rc.1', 'x-pretty-name': `Pretty ${product}`, 'content-length': String(programZip.length) })
         return res.end(programZip)
       }
       res.writeHead(404).end()
@@ -161,11 +166,13 @@ describe('install', () => {
 
   it('gets the license, asks the update server with its MD5 and unpacks THOR next to it', async () => {
     requests = []
-    updateStatuses = {}
+    offered = undefined
+    asked = []
+    updateFails = 0
     const dir = path.join(tmp(), 'THOR')
     const seen: SetupProgress['phase'][] = []
     const r = await install(opts(dir, { onProgress: (p) => seen.push(p.phase) }))
-    expect(r.program).toEqual({ version: '11.0.0-rc.1', channel: 'stable' })
+    expect(r.program).toEqual({ product: 'thor-macos', name: 'Pretty thor-macos', version: '11.0.0-rc.1', channel: 'techpreview' })
     // A server-supplied file name cannot place the license outside the folder.
     expect(path.dirname(r.licenseFile)).toBe(dir)
     expect(fs.readFileSync(r.licenseFile)).toEqual(LIC)
@@ -178,18 +185,47 @@ describe('install', () => {
     expect(q.get('with')).toBe('signatures-thor')
     expect(dl.auth).toBeUndefined()
   })
-  it('uses the development channel while THOR 11 is not on stable', async () => {
-    updateStatuses = { stable: 404 }
+  it('takes THOR Lite when the license is not valid for THOR', async () => {
+    offered = ['thor-lite-macos|techpreview']
+    asked = []
     const r = await install(opts(path.join(tmp(), 'THOR')))
-    expect(r.program?.channel).toBe('development')
+    expect(r.program).toMatchObject({ product: 'thor-lite-macos', channel: 'techpreview' })
+    expect(asked).toEqual(['thor-macos|techpreview', 'thor-lite-macos|techpreview'])
   })
-  it('says so when no channel has THOR 11', async () => {
-    updateStatuses = { stable: 404, development: 404 }
-    await expect(install(opts(path.join(tmp(), 'THOR')))).rejects.toThrow(/no THOR 11/)
+  it('falls back to the development channel while THOR 11 is not in tech preview', async () => {
+    offered = ['thor-macos|development']
+    asked = []
+    const r = await install(opts(path.join(tmp(), 'THOR')))
+    expect(r.program).toMatchObject({ product: 'thor-macos', channel: 'development' })
+    expect(asked).toEqual(['thor-macos|techpreview', 'thor-lite-macos|techpreview', 'thor-macos|development'])
+  })
+  it('says what the update server answered when nothing is offered', async () => {
+    offered = []
+    await expect(install(opts(path.join(tmp(), 'THOR')))).rejects.toThrow(/no THOR 11 for this license[\s\S]*thor-lite-macos \(development\)/)
+  })
+  it('stops at once when the update server fails, instead of trying the next download', async () => {
+    offered = undefined
+    updateFails = 1
+    asked = []
+    await expect(install(opts(path.join(tmp(), 'THOR')))).rejects.toThrow(/answered 502/)
+    expect(asked.length).toBe(1)
+    updateFails = 0
+  })
+  it('downloads THOR for a license file the user already has', async () => {
+    offered = undefined
+    const dir = tmp()
+    const file = path.join(dir, 'mine.lic')
+    fs.writeFileSync(file, LIC)
+    const thorDir = path.join(dir, 'THOR')
+    const r = await installForLicenseFile({ file, updateBase: base, thorDir, platform: 'darwin', arch: 'arm64' })
+    expect(r.program?.product).toBe('thor-macos')
+    expect(fs.readFileSync(path.join(thorDir, 'mine.lic'))).toEqual(LIC)
+    fs.writeFileSync(file.replace('.lic', '.txt'), 'x')
+    await expect(installForLicenseFile({ file: file.replace('.lic', '.txt'), updateBase: base, thorDir, platform: 'darwin', arch: 'arm64' })).rejects.toThrow(/\.lic/)
   })
   it('only adds the license when the program is already there', async () => {
     requests = []
-    updateStatuses = {}
+    offered = undefined
     const dir = tmp()
     const r = await install(opts(dir, { program: false }))
     expect(r.program).toBeUndefined()
@@ -211,11 +247,11 @@ describe('install', () => {
   })
 })
 
-describe('thorProduct', () => {
-  it('maps this computer to the update server product', () => {
-    expect(thorProduct('win32', 'x64')).toBe('thor-windows')
-    expect(thorProduct('win32', 'arm64')).toBe('thor-windows-arm')
-    expect(thorProduct('linux', 'arm64')).toBe('thor-linux-arm')
-    expect(thorProduct('darwin', 'arm64')).toBe('thor-macos')
+describe('thorProducts', () => {
+  it('maps this computer to the update server products: THOR first, then THOR Lite', () => {
+    expect(thorProducts('win32', 'x64').map((p) => p.product)).toEqual(['thor-windows', 'thor-lite-windows'])
+    expect(thorProducts('win32', 'arm64')[0].product).toBe('thor-windows-arm')
+    expect(thorProducts('linux', 'arm64')[1]).toEqual({ product: 'thor-lite-linux-arm', signatures: 'signatures-thor-lite' })
+    expect(thorProducts('darwin', 'arm64')[0]).toEqual({ product: 'thor-macos', signatures: 'signatures-thor' })
   })
 })

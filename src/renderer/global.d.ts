@@ -32,6 +32,8 @@ export interface LabApi {
   setupLookup(key: string): Promise<PortalLookup>
   /** Gets the license and, when there is no working THOR folder, the THOR program (to the default folder). */
   setupInstall(key: string, pick: SetupPick): Promise<SetupResult>
+  /** Downloads THOR for a license file the user already has (no THOR folder yet). */
+  setupLicenseFile(file: string): Promise<SetupResult>
   setupCancel(): Promise<void>
   onSetupProgress(cb: (p: SetupProgress) => void): () => void
   validate(d: ScanDraft): Promise<ValidationIssue[]>

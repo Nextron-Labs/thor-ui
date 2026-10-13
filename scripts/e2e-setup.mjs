@@ -1,6 +1,8 @@
 // "Get THOR and a license from the Customer Portal", end to end in the built app. The portal and the update server are local
 // stand-ins (the app is pointed at them with THORLAB_PORTAL_URL / THORLAB_UPDATE_URL, honoured by unpackaged builds only) and the
 // downloaded THOR is a shell script, so nothing leaves this machine and no contract is used.
+// Two flows: an API key (license from the portal, then THOR), and a license file the user already has (THOR for that license).
+// The stand-in update server only accepts THOR Lite from tech preview, so THOR is tried and refused first.
 // Usage: node scripts/e2e-setup.mjs [screenshot-dir]
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -36,6 +38,7 @@ const zip = await new Promise((resolve) => {
 })
 
 const hits = []
+const askedList = []
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x')
   hits.push(`${req.method} ${url.pathname}`)
@@ -50,9 +53,12 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/api/v2/products/download') {
     if (url.searchParams.get('lic') !== MD5) return res.writeHead(401).end('{"message":"Invalid license"}')
-    if (url.searchParams.get('channel') === 'stable') return res.writeHead(404).end('{}')
+    // This license is only valid for THOR Lite, and only on the tech preview channel.
+    const asked = `${url.searchParams.get('product')}|${url.searchParams.get('channel')}`
+    askedList.push(asked)
+    if (asked !== 'thor-lite-macos|techpreview') return res.writeHead(401).end('{"message":"License not valid for this product"}')
     // Slow enough for the progress bar to be seen.
-    res.writeHead(200, { 'x-version': '11.0.0-rc.1', 'content-length': String(zip.length) })
+    res.writeHead(200, { 'x-version': '11.0.0-rc.1', 'x-pretty-name': 'THOR Lite for MacOS', 'content-length': String(zip.length) })
     res.write(zip.subarray(0, 100))
     return setTimeout(() => res.end(zip.subarray(100)), 1200)
   }
@@ -61,43 +67,68 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const base = `http://127.0.0.1:${server.address().port}`
 
-const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: '' } })
-const { app, page } = await launch(sb, { env: { THORLAB_PORTAL_URL: `${base}/portal`, THORLAB_UPDATE_URL: base } })
-let failed = false
-try {
-  await setSize(app, 1100, 900)
-  const snap = (n) => shots && page.screenshot({ path: path.join(shots, `setup-${n}.png`) })
-  await page.waitForSelector('.dialog--setup')
-  await snap('1-start')
-  await page.fill('.portalsetup input[type=password]', 'wrong-key')
-  await page.click('text=Look up')
-  await page.waitForSelector('.portalsetup .status--err')
-  console.log('wrong key  :', await page.textContent('.portalsetup .status--err'))
-  await page.fill('.portalsetup input[type=password]', KEY)
-  await page.click('text=Look up')
-  await page.waitForSelector('.portalsetup__contracts')
-  console.log('contract   :', (await page.textContent('.portalsetup__contracts')).replace(/\s+/g, ' '))
-  await snap('2-contract')
-  await page.click('text=Issue and get license and THOR')
-  await page.waitForSelector('.portalsetup .progress')
-  await snap('3-downloading')
-  await waitFor(async () => (await page.locator('.setupstep--done').count()) === 2, { timeout: 30000, label: 'both steps done' })
-  await sleep(300)
-  await snap('4-ready')
+const checkFolder = (sb) => {
   const dir = path.join(sb.user, 'THOR')
   console.log('folder     :', fs.readdirSync(dir).sort().join(', '))
-  console.log('settings   :', JSON.parse(fs.readFileSync(path.join(sb.user, 'settings.json'), 'utf8')).thorDir)
+  console.log('settings   :', JSON.parse(fs.readFileSync(path.join(sb.user, 'settings.json'), 'utf8')).thorDir === dir)
   console.log('exec bit   :', (fs.statSync(path.join(dir, 'thor-macosx')).mode & 0o111) !== 0)
-  console.log('requests   :', hits.join(' | '))
   console.log('key stored :', fs.readFileSync(path.join(sb.user, 'settings.json'), 'utf8').includes(KEY))
-  if (page.errors.length) throw new Error(`renderer errors: ${page.errors.join('; ')}`)
-} catch (e) {
-  failed = true
-  console.error('FAILED', e)
-  if (shots) await page.screenshot({ path: path.join(shots, 'setup-failed.png') }).catch(() => {})
-} finally {
-  await app.close()
-  server.close()
-  fs.rmSync(sb.base, { recursive: true, force: true })
+  console.log('asked      :', askedList.splice(0).join(' , '))
 }
-process.exit(failed ? 1 : 0)
+
+async function flow(name, drive) {
+  const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: '' } })
+  const { app, page } = await launch(sb, { env: { THORLAB_PORTAL_URL: `${base}/portal`, THORLAB_UPDATE_URL: base } })
+  console.log(`--- ${name}`)
+  try {
+    await setSize(app, 1100, 900)
+    const snap = (n) => shots && page.screenshot({ path: path.join(shots, `setup-${name}-${n}.png`) })
+    await page.waitForSelector('.dialog--setup')
+    await drive({ app, page, sb, snap })
+    await waitFor(async () => (await page.locator('.setupstep--done').count()) === 2, { timeout: 30000, label: 'both steps done' })
+    await sleep(300)
+    await snap('ready')
+    console.log('shown      :', (await page.locator('.setupstep__body .meta').first().textContent()))
+    checkFolder(sb)
+    if (page.errors.length) throw new Error(`renderer errors: ${page.errors.join('; ')}`)
+    return true
+  } catch (e) {
+    console.error('FAILED', e)
+    if (shots) await page.screenshot({ path: path.join(shots, `setup-${name}-failed.png`) }).catch(() => {})
+    return false
+  } finally {
+    await app.close()
+    fs.rmSync(sb.base, { recursive: true, force: true })
+  }
+}
+
+const ok = [
+  await flow('portal', async ({ page, snap }) => {
+    await page.fill('.portalsetup input[type=password]', 'wrong-key')
+    await page.click('text=Look up')
+    await page.waitForSelector('.portalsetup .status--err')
+    console.log('wrong key  :', await page.textContent('.portalsetup .status--err'))
+    await page.fill('.portalsetup input[type=password]', KEY)
+    await page.click('text=Look up')
+    await page.waitForSelector('.portalsetup__contracts')
+    console.log('contract   :', (await page.textContent('.portalsetup__contracts')).replace(/\s+/g, ' '))
+    await snap('contract')
+    await page.click('text=Issue and get license and THOR')
+    await page.waitForSelector('.portalsetup .progress')
+    await snap('downloading')
+  }),
+  await flow('licensefile', async ({ app, page, sb, snap }) => {
+    const lic = path.join(sb.base, 'my-own.lic')
+    fs.writeFileSync(lic, LIC)
+    // The native file dialog cannot be driven from outside; answer it.
+    await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }) }, lic)
+    await page.click('text=Choose license file…')
+    await page.waitForSelector('text=Download THOR for this license')
+    await snap('chosen')
+    await page.click('text=Download THOR for this license')
+    await page.waitForSelector('.portalsetup .progress')
+    await snap('downloading')
+  })
+].every(Boolean)
+server.close()
+process.exit(ok ? 0 : 1)

@@ -1,6 +1,6 @@
 import { CircleAlert, KeyRound, Search } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
-import type { PortalLookup, SetupPick, SetupProgress } from '../../shared/types'
+import type { PortalLookup, SetupPick, SetupProgress, SetupResult } from '../../shared/types'
 import { formatBytes } from '../../shared/format'
 import { cleanError } from '../lib/hooks'
 import { useLab } from '../lib/store'
@@ -8,10 +8,23 @@ import { Button } from './Button'
 import { Ic } from './Ic'
 import { ActivityBar } from './Progress'
 
-const phaseText = (p: SetupProgress | undefined) => {
+export const phaseText = (p: SetupProgress | undefined) => {
   if (!p || p.phase === 'license') return 'Getting the license from the Customer Portal…'
   if (p.phase === 'download') return `Downloading THOR… ${p.done !== undefined ? formatBytes(p.done) : ''}${p.total ? ` of ${formatBytes(p.total)}` : ''}`
   return 'Unpacking THOR…'
+}
+
+/** Which download the update server accepted the license for, e.g. "THOR Lite for MacOS 11.0.0-rc.1 (development channel)". */
+export const describeProgram = (p: NonNullable<SetupResult['program']>) => `${p.name ?? p.product}${p.version ? ` ${p.version}` : ''} (${p.channel} channel)`
+
+/** The download or unpacking in progress, with its progress bar. */
+export function SetupProgressView({ progress }: { progress: SetupProgress | undefined }) {
+  return (
+    <>
+      <p aria-live="polite">{phaseText(progress)}</p>
+      <ActivityBar label="Setting up" percent={progress?.phase === 'download' && progress.total ? (100 * (progress.done ?? 0)) / progress.total : undefined} />
+    </>
+  )
 }
 
 /**
@@ -70,8 +83,7 @@ export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; o
     <div className="portalsetup">
       {phase === 'installing' ? (
         <>
-          <p aria-live="polite">{phaseText(progress)}</p>
-          <ActivityBar label="Setting up" percent={progress?.phase === 'download' && progress.total ? (100 * (progress.done ?? 0)) / progress.total : undefined} />
+          <SetupProgressView progress={progress} />
           <Button size="sm" onClick={() => window.lab.setupCancel()}>
             Cancel
           </Button>

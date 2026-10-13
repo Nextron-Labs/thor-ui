@@ -4,7 +4,8 @@ import { cleanError } from '../lib/hooks'
 import { useLab } from '../lib/store'
 import { Button } from './Button'
 import { Ic } from './Ic'
-import { PortalSetup } from './PortalSetup'
+import { LicenseFirst } from './LicenseFirst'
+import { describeProgram, PortalSetup } from './PortalSetup'
 
 function Step({ n, state, title, children }: { n: number; state: 'done' | 'todo' | 'busy' | 'problem'; title: string; children: ReactNode }) {
   return (
@@ -120,6 +121,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
                   THOR {scanner?.version} is ready{scanner?.platform ? ` (${scanner.platform})` : ''}.
                 </p>
                 <p className="mono setupstep__path">{settings.thorDir}</p>
+                {lab.installed?.program && lab.installed.thorDir === settings.thorDir && <p className="meta">Downloaded {describeProgram(lab.installed.program)}.</p>}
               </>
             ) : (
               <p>{settings.thorDir && scanner?.error ? scanner.error : 'Choose the folder that holds the THOR executable, its signatures and, usually, your license.'}</p>
@@ -130,7 +132,10 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
           </Step>
           <Step n={2} title="Forensic Lab license" state={licenseState}>
             {!folderOk ? (
-              <p className="muted">Choose the THOR folder first. If it already holds a license for this workstation, nothing more is needed.</p>
+              <>
+                <p className="muted">Choose the THOR folder first; if it already holds a license for this workstation, nothing more is needed. Without a THOR folder, choose a license file and download THOR for it.</p>
+                <LicenseFirst onBusy={setPortalBusy} />
+              </>
             ) : checking ? (
               <p>
                 {files.length > 0 ? `Found ${files.join(', ')}. ` : ''}Checking the license with THOR…

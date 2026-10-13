@@ -7,7 +7,8 @@ import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Checkbox, Field } from '../ui/Field'
 import { Ic } from '../ui/Ic'
-import { PortalSetup } from '../ui/PortalSetup'
+import { LicenseFirst } from '../ui/LicenseFirst'
+import { describeProgram, PortalSetup } from '../ui/PortalSetup'
 import { cpuCeiling } from '../../shared/resources'
 import { formatBytes } from '../../shared/format'
 import { useAsync } from '../lib/useAsync'
@@ -121,6 +122,7 @@ export function SettingsPage() {
               <Ic as={CircleCheck} />
               THOR {scanner?.version} is ready
             </span>
+            {lab.installed?.program && lab.installed.thorDir === settings.thorDir && <div className="meta">Downloaded {describeProgram(lab.installed.program)}.</div>}
             <div>
               <button className="disclosure" aria-expanded={details} onClick={() => setDetails(!details)}>
                 <Ic as={details ? ChevronDown : ChevronRight} />
@@ -257,6 +259,14 @@ export function SettingsPage() {
         </div>
         {licMsg && <Banner tone={licMsg.tone}>{licMsg.text}</Banner>}
 
+        {!scannerReady && (
+          <div className="section" style={{ padding: 'var(--s-4) 0 0' }}>
+            <h3 className="h2" style={{ fontSize: 14 }}>
+              License file without a THOR folder
+            </h3>
+            <LicenseFirst />
+          </div>
+        )}
         <div className="section" style={{ padding: 'var(--s-4) 0 0' }}>
           <h3 className="h2" style={{ fontSize: 14 }}>
             Customer Portal

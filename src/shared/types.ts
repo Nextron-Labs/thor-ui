@@ -422,7 +422,8 @@ export interface SetupResult {
   thorDir: string
   licenseFile: string
   /** Set when the THOR program was downloaded too. */
-  program?: { version?: string; channel: string }
+  /** Which download the update server accepted the license for. */
+  program?: { product: string; name?: string; version?: string; channel: string }
 }
 
 export interface Capabilities {
