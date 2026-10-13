@@ -25,15 +25,17 @@ export interface LabApi {
   getSettings(): Promise<Settings>
   setSettings(s: Settings): Promise<Settings>
   thorInfo(withLicenses: boolean): Promise<ThorInfo>
+  /** Shows the THOR folder in the file manager. */
+  openThorFolder(): Promise<void>
   pickFolder(title: string): Promise<string | null>
   pickLicense(): Promise<string | null>
   importLicense(file: string): Promise<string>
   /** Customer Portal: the license for this workstation, or the contracts one could be issued on. */
   setupLookup(key: string): Promise<PortalLookup>
-  /** Gets the license and, when there is no working THOR folder, the THOR program (to the default folder). */
-  setupInstall(key: string, pick: SetupPick): Promise<SetupResult>
+  /** Gets the license and, when there is no working THOR folder, the THOR program (to the default folder). `development` picks the development release of the tech preview. */
+  setupInstall(key: string, pick: SetupPick, development: boolean): Promise<SetupResult>
   /** Downloads THOR for a license file the user already has (no THOR folder yet). */
-  setupLicenseFile(file: string): Promise<SetupResult>
+  setupLicenseFile(file: string, development: boolean): Promise<SetupResult>
   setupCancel(): Promise<void>
   onSetupProgress(cb: (p: SetupProgress) => void): () => void
   validate(d: ScanDraft): Promise<ValidationIssue[]>

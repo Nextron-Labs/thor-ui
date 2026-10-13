@@ -78,7 +78,7 @@ export function LicenseFirst({ onBusy }: { onBusy?: (busy: boolean) => void }) {
               Choose another…
             </Button>
           </div>
-          <p className="meta">The update server hands out the edition your license is valid for. To use a THOR folder you already have instead, choose that folder; the license is copied into it.</p>
+          <p className="meta">The update server hands out the edition your license is valid for: THOR, otherwise THOR Lite. To use a THOR folder you already have instead, choose that folder; the license is copied into it.</p>
         </>
       ) : (
         <>

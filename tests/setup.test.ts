@@ -8,6 +8,7 @@ import path from 'node:path'
 import yazl from 'yazl'
 import { issuableContracts, lookup, pickExistingLicense, SetupError } from '../src/main/portal'
 import { install, installForLicenseFile } from '../src/main/setup'
+import { getThorInfo, readDownloadRecord } from '../src/main/thor'
 import { extractZip } from '../src/main/unzip'
 import { thorProducts } from '../src/main/update'
 import type { SetupProgress } from '../src/shared/types'
@@ -172,12 +173,15 @@ describe('install', () => {
     const dir = path.join(tmp(), 'THOR')
     const seen: SetupProgress['phase'][] = []
     const r = await install(opts(dir, { onProgress: (p) => seen.push(p.phase) }))
-    expect(r.program).toEqual({ product: 'thor-macos', name: 'Pretty thor-macos', version: '11.0.0-rc.1', channel: 'techpreview' })
+    expect(r.program).toMatchObject({ product: 'thor-macos', name: 'Pretty thor-macos', version: '11.0.0-rc.1', channel: 'techpreview' })
     // A server-supplied file name cannot place the license outside the folder.
     expect(path.dirname(r.licenseFile)).toBe(dir)
     expect(fs.readFileSync(r.licenseFile)).toEqual(LIC)
     expect(fs.existsSync(path.join(dir, 'thor-macosx'))).toBe(true)
     expect(new Set(seen)).toEqual(new Set(['license', 'download', 'extract']))
+    // The folder remembers what it holds, so the interface can say so after a restart.
+    expect(readDownloadRecord(dir)).toEqual(r.program)
+    expect(r.program?.at).toMatch(/^\d{4}-\d\d-\d\dT/)
     const dl = requests.find((q) => q.url.startsWith('/api/v2/products/download'))!
     const q = new URL(dl.url, 'http://x').searchParams
     expect(q.get('lic')).toBe(MD5)
@@ -192,16 +196,29 @@ describe('install', () => {
     expect(r.program).toMatchObject({ product: 'thor-lite-macos', channel: 'techpreview' })
     expect(asked).toEqual(['thor-macos|techpreview', 'thor-lite-macos|techpreview'])
   })
-  it('falls back to the development channel while THOR 11 is not in tech preview', async () => {
-    offered = ['thor-macos|development']
+  it('asks for the development release (channel development) only when it is chosen', async () => {
+    offered = undefined
     asked = []
-    const r = await install(opts(path.join(tmp(), 'THOR')))
+    requests = []
+    const r = await install(opts(path.join(tmp(), 'THOR'), { development: true }))
     expect(r.program).toMatchObject({ product: 'thor-macos', channel: 'development' })
-    expect(asked).toEqual(['thor-macos|techpreview', 'thor-lite-macos|techpreview', 'thor-macos|development'])
+    expect(asked).toEqual(['thor-macos|development'])
+    // The version constraint is what keeps THOR 10 (tech preview today) out.
+    const q = new URL(requests.find((x) => x.url.startsWith('/api/v2/products/download'))!.url, 'http://x').searchParams
+    expect(q.get('channel')).toBe('development')
+    expect(q.get('version')).toBe('^11.0.0-0')
+  })
+  it('does not fall back to the development release on its own', async () => {
+    // As with the real update server today: THOR 11 only exists in the development release.
+    offered = ['thor-macos|development', 'thor-lite-macos|development']
+    asked = []
+    await expect(install(opts(path.join(tmp(), 'THOR')))).rejects.toThrow(/no THOR 11 for this license in the tech preview[\s\S]*tick “Development release”/)
+    expect(asked).toEqual(['thor-macos|techpreview', 'thor-lite-macos|techpreview'])
   })
   it('says what the update server answered when nothing is offered', async () => {
     offered = []
-    await expect(install(opts(path.join(tmp(), 'THOR')))).rejects.toThrow(/no THOR 11 for this license[\s\S]*thor-lite-macos \(development\)/)
+    await expect(install(opts(path.join(tmp(), 'THOR'), { development: true }))).rejects.toThrow(/in the development release[\s\S]*thor-lite-macos \(development\)/)
+    await expect(install(opts(path.join(tmp(), 'THOR'), { development: true }))).rejects.not.toThrow(/tick/)
   })
   it('stops at once when the update server fails, instead of trying the next download', async () => {
     offered = undefined
@@ -217,8 +234,8 @@ describe('install', () => {
     const file = path.join(dir, 'mine.lic')
     fs.writeFileSync(file, LIC)
     const thorDir = path.join(dir, 'THOR')
-    const r = await installForLicenseFile({ file, updateBase: base, thorDir, platform: 'darwin', arch: 'arm64' })
-    expect(r.program?.product).toBe('thor-macos')
+    const r = await installForLicenseFile({ file, updateBase: base, thorDir, platform: 'darwin', arch: 'arm64', development: true })
+    expect(r.program).toMatchObject({ product: 'thor-macos', channel: 'development' })
     expect(fs.readFileSync(path.join(thorDir, 'mine.lic'))).toEqual(LIC)
     fs.writeFileSync(file.replace('.lic', '.txt'), 'x')
     await expect(installForLicenseFile({ file: file.replace('.lic', '.txt'), updateBase: base, thorDir, platform: 'darwin', arch: 'arm64' })).rejects.toThrow(/\.lic/)
@@ -244,6 +261,31 @@ describe('install', () => {
     portalState.issueResult = { licenses: [], errors: [{ error: 'hostname limit reached' }] }
     await expect(install(opts(tmp(), { program: false, pick: { contractId: 'c1' } }))).rejects.toThrow(SetupError)
     await expect(install(opts(tmp(), { program: false, pick: { contractId: 'c1' } }))).rejects.toThrow(/hostname limit reached/)
+  })
+})
+
+describe('download record', () => {
+  it('is reported with the folder, also when THOR in it does not start', async () => {
+    const dir = tmp()
+    fs.writeFileSync(path.join(dir, '.thorlab-download.json'), JSON.stringify({ product: 'thor-macos', name: 'THOR for MacOS', version: '11.0.0-rc.1', channel: 'development', at: '2026-10-13T13:46:00Z' }))
+    const noBinary = await getThorInfo(dir, false)
+    expect(noBinary.ok).toBe(false)
+    expect(noBinary.download).toMatchObject({ product: 'thor-macos', version: '11.0.0-rc.1', channel: 'development' })
+    // A THOR that crashes at start.
+    if (process.platform !== 'win32') {
+      for (const n of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(dir, n), '#!/bin/sh\necho "SIGSEGV: segmentation violation"\nexit 2\n', { mode: 0o755 })
+      const crashed = await getThorInfo(dir, false)
+      expect(crashed.error).toMatch(/did not start: SIGSEGV/)
+      expect(crashed.download?.version).toBe('11.0.0-rc.1')
+    }
+  })
+  it('is ignored when it is not readable', () => {
+    const dir = tmp()
+    expect(readDownloadRecord(dir)).toBeUndefined()
+    fs.writeFileSync(path.join(dir, '.thorlab-download.json'), '{broken')
+    expect(readDownloadRecord(dir)).toBeUndefined()
+    fs.writeFileSync(path.join(dir, '.thorlab-download.json'), '{"x":1}')
+    expect(readDownloadRecord(dir)).toBeUndefined()
   })
 })
 

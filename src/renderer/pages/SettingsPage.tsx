@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, ChevronDown, ChevronRight, FolderOpen, LoaderCircle, RotateCcw, Upload } from 'lucide-react'
+import { CircleAlert, CircleCheck, ChevronDown, ChevronRight, ExternalLink, FolderOpen, LoaderCircle, RotateCcw, Upload } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { Settings } from '../../shared/types'
 import { cleanError } from '../lib/hooks'
@@ -8,7 +8,7 @@ import { Button } from '../ui/Button'
 import { Checkbox, Field } from '../ui/Field'
 import { Ic } from '../ui/Ic'
 import { LicenseFirst } from '../ui/LicenseFirst'
-import { describeProgram, PortalSetup } from '../ui/PortalSetup'
+import { DownloadedLine, DownloadOptions, PortalSetup } from '../ui/PortalSetup'
 import { cpuCeiling } from '../../shared/resources'
 import { formatBytes } from '../../shared/format'
 import { useAsync } from '../lib/useAsync'
@@ -111,6 +111,11 @@ export function SettingsPage() {
               <Button icon={FolderOpen} onClick={() => pick('Choose the THOR folder', setThorDir)}>
                 Choose…
               </Button>
+              {settings.thorDir && thorDir === settings.thorDir && (
+                <Button variant="ghost" icon={ExternalLink} onClick={() => window.lab.openThorFolder()}>
+                  Open
+                </Button>
+              )}
             </div>
           )}
         </Field>
@@ -122,7 +127,6 @@ export function SettingsPage() {
               <Ic as={CircleCheck} />
               THOR {scanner?.version} is ready
             </span>
-            {lab.installed?.program && lab.installed.thorDir === settings.thorDir && <div className="meta">Downloaded {describeProgram(lab.installed.program)}.</div>}
             <div>
               <button className="disclosure" aria-expanded={details} onClick={() => setDetails(!details)}>
                 <Ic as={details ? ChevronDown : ChevronRight} />
@@ -148,6 +152,7 @@ export function SettingsPage() {
             {scanner?.error ?? 'THOR is not ready.'}
           </span>
         ) : null}
+        {thorDir === settings.thorDir && scanner?.download && <DownloadedLine download={scanner.download} />}
       </Section>
 
       <Section title="Results">
@@ -259,6 +264,7 @@ export function SettingsPage() {
         </div>
         {licMsg && <Banner tone={licMsg.tone}>{licMsg.text}</Banner>}
 
+        <DownloadOptions needsProgram={!scannerReady} />
         {!scannerReady && (
           <div className="section" style={{ padding: 'var(--s-4) 0 0' }}>
             <h3 className="h2" style={{ fontSize: 14 }}>

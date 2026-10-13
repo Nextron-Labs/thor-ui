@@ -1,10 +1,12 @@
 import { CircleAlert, KeyRound, Search } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
-import type { PortalLookup, SetupPick, SetupProgress, SetupResult } from '../../shared/types'
-import { formatBytes } from '../../shared/format'
+import type { DownloadRecord, PortalLookup, SetupPick, SetupProgress } from '../../shared/types'
+import { formatBytes, formatShortDateTime } from '../../shared/format'
 import { cleanError } from '../lib/hooks'
 import { useLab } from '../lib/store'
+import { BreakablePath } from './BreakablePath'
 import { Button } from './Button'
+import { Checkbox } from './Field'
 import { Ic } from './Ic'
 import { ActivityBar } from './Progress'
 
@@ -14,8 +16,63 @@ export const phaseText = (p: SetupProgress | undefined) => {
   return 'Unpacking THOR…'
 }
 
-/** Which download the update server accepted the license for, e.g. "THOR Lite for MacOS 11.0.0-rc.1 (development channel)". */
-export const describeProgram = (p: NonNullable<SetupResult['program']>) => `${p.name ?? p.product}${p.version ? ` ${p.version}` : ''} (${p.channel} channel)`
+const CHANNEL_LABEL: Record<string, string> = { techpreview: 'tech preview', development: 'development release', stable: 'stable' }
+
+/** Which download the update server accepted the license for, e.g. "THOR for MacOS 11.0.0-rc.1 (development release)". */
+export const describeProgram = (p: Pick<DownloadRecord, 'product' | 'name' | 'version' | 'channel'>) => `${p.name ?? p.product}${p.version ? ` ${p.version}` : ''} (${CHANNEL_LABEL[p.channel] ?? `${p.channel} channel`})`
+
+/** What the folder holds from the app's own download. Kept in the folder, so it is there after a restart too. */
+export function DownloadedLine({ download }: { download: DownloadRecord }) {
+  return (
+    <p className="meta">
+      Downloaded {describeProgram(download)}
+      {download.at ? `, ${formatShortDateTime(download.at)}` : ''}.
+    </p>
+  )
+}
+
+/**
+ * Shown once above the ways to get THOR and a license: the channel THOR comes from (one choice for the portal and for a license
+ * file) and where everything is saved.
+ */
+export function DownloadOptions({ needsProgram }: { needsProgram: boolean }) {
+  return (
+    <div className="downloadopts">
+      {needsProgram && <DevelopmentOption />}
+      <SaveLocation needsProgram={needsProgram} />
+    </div>
+  )
+}
+
+/** The user's choice of channel for the THOR download: the tech preview, or its development release (thor-util's `--dev`). */
+export function DevelopmentOption() {
+  const lab = useLab()
+  return (
+    <Checkbox
+      checked={lab.developmentRelease}
+      onChange={lab.setDevelopmentRelease}
+      label="Development release"
+      help={
+        <>
+          The development version of the tech preview (<span className="mono nowrap">thor-util --dev</span>). THOR 11 is only there while it is not in the tech preview itself; development builds can be unstable.
+        </>
+      }
+    />
+  )
+}
+
+/** Before anything is fetched: where it goes, and which channel THOR 11 is taken from. */
+export function SaveLocation({ needsProgram }: { needsProgram: boolean }) {
+  const { capabilities, settings, developmentRelease } = useLab()
+  const where = needsProgram ? capabilities.defaultThorDir : settings.thorDir
+  if (!where) return null
+  return (
+    <p className="meta">
+      {needsProgram ? `THOR 11 comes from the update server (${developmentRelease ? 'development release' : 'tech preview'}) and is saved in ` : 'The license is saved in '}
+      <BreakablePath className="mono" value={where} />.
+    </p>
+  )
+}
 
 /** The download or unpacking in progress, with its progress bar. */
 export function SetupProgressView({ progress }: { progress: SetupProgress | undefined }) {

@@ -208,6 +208,7 @@ app.whenReady().then(async () => {
     return settings
   })
   ipcMain.handle('thor:info', (_e, withLicenses: boolean) => getThorInfo(settings.thorDir, withLicenses))
+  ipcMain.handle('thor:openFolder', () => (settings.thorDir ? shell.openPath(settings.thorDir) : undefined))
   ipcMain.handle('dialog:folder', async (_e, title: string) => {
     const r = await dialog.showOpenDialog(win!, { title, properties: ['openDirectory', 'createDirectory'] })
     return r.canceled ? null : r.filePaths[0]
@@ -237,7 +238,7 @@ app.whenReady().then(async () => {
       setupRun = undefined
     }
   }
-  ipcMain.handle('setup:install', (_e, key: string, pick: SetupPick) =>
+  ipcMain.handle('setup:install', (_e, key: string, pick: SetupPick, development: boolean) =>
     runSetup((w) =>
       install({
         portal: { base: endpoints().portal, key: String(key).trim(), signal: w.signal },
@@ -248,16 +249,17 @@ app.whenReady().then(async () => {
         hostname: os.hostname(),
         platform: process.platform,
         arch: process.arch,
+        development: !!development,
         onProgress: w.onProgress,
         signal: w.signal
       })
     )
   )
   // A license file the user already has, and no THOR folder: THOR is downloaded for that license.
-  ipcMain.handle('setup:licenseFile', (_e, file: string) =>
+  ipcMain.handle('setup:licenseFile', (_e, file: string, development: boolean) =>
     runSetup((w) => {
       if (!w.program) throw new SetupError('A THOR folder is already set up. Import the license into it instead.')
-      return installForLicenseFile({ file: String(file), updateBase: endpoints().update, thorDir: w.thorDir, platform: process.platform, arch: process.arch, onProgress: w.onProgress, signal: w.signal })
+      return installForLicenseFile({ file: String(file), updateBase: endpoints().update, thorDir: w.thorDir, platform: process.platform, arch: process.arch, development: !!development, onProgress: w.onProgress, signal: w.signal })
     })
   )
   ipcMain.handle('setup:cancel', () => setupRun?.abort())

@@ -27,10 +27,11 @@ export interface LabStore {
   portalLookup(key: string): Promise<PortalLookup>
   /** Gets the license (and THOR itself when there is no working THOR folder), then checks both. Rejects with a message for the user. */
   portalInstall(key: string, pick: SetupPick): Promise<SetupResult>
+  /** Download the development release of the tech preview (the development channel) instead of the tech preview. Off by default. */
+  developmentRelease: boolean
+  setDevelopmentRelease(v: boolean): void
   /** Downloads THOR for a license file the user chose. Rejects with a message for the user. */
   downloadForLicense(file: string): Promise<SetupResult>
-  /** What the last download got: which edition, version and channel. */
-  installed: SetupResult | null
 }
 
 const EMPTY_SETTINGS: Settings = { thorDir: '', resultsDir: '', maxConcurrent: 2, threadBudget: 4, auditTrail: false }
@@ -49,7 +50,7 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const [scanner, setScanner] = useState<ThorInfo | null>(null)
   const [license, setLicense] = useState<LicenseState>({ status: 'unknown', rejected: [] })
   const [capabilities, setCapabilities] = useState<Capabilities>({ defaultThorDir: '', cpuCores: 1, appVersion: '', electron: '', platform: '' })
-  const [installed, setInstalled] = useState<SetupResult | null>(null)
+  const [developmentRelease, setDevelopmentRelease] = useState(false)
   const checking = useRef(false)
 
   const refreshScanner = useCallback(async () => {
@@ -122,7 +123,6 @@ export function LabProvider({ children }: { children: ReactNode }) {
 
   const afterSetup = useCallback(
     async (r: SetupResult) => {
-      setInstalled(r)
       // The main process saved the THOR folder when it downloaded the program.
       setSettings(await window.lab.getSettings())
       setLicense({ status: 'unknown', rejected: [] })
@@ -133,12 +133,12 @@ export function LabProvider({ children }: { children: ReactNode }) {
     [refreshScanner, ensureLicense]
   )
 
-  const portalInstall = useCallback(async (key: string, pick: SetupPick) => afterSetup(await window.lab.setupInstall(key, pick)), [afterSetup])
+  const portalInstall = useCallback(async (key: string, pick: SetupPick) => afterSetup(await window.lab.setupInstall(key, pick, developmentRelease)), [afterSetup, developmentRelease])
 
-  const downloadForLicense = useCallback(async (file: string) => afterSetup(await window.lab.setupLicenseFile(file)), [afterSetup])
+  const downloadForLicense = useCallback(async (file: string) => afterSetup(await window.lab.setupLicenseFile(file, developmentRelease)), [afterSetup, developmentRelease])
 
   const value = useMemo<LabStore>(
-    () => ({ loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, installed }),
+    () => ({ loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, setDevelopmentRelease }),
     [loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall]
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>

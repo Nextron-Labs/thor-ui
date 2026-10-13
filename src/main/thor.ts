@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { LicenseInfo, ThorInfo } from '../shared/types'
+import type { DownloadRecord, LicenseInfo, ThorInfo } from '../shared/types'
 
 export function findBinary(thorDir: string): string | undefined {
   const names = process.platform === 'win32' ? ['thor64.exe', 'thor.exe'] : ['thor-linux-64', 'thor-macosx', 'thor-linux-arm64', 'thor']
@@ -95,15 +95,33 @@ export function listLicenseFiles(thorDir: string): string[] {
   }
 }
 
+const DOWNLOAD_RECORD = '.thorlab-download.json'
+
+/** Remembers in the THOR folder which download it holds. */
+export function writeDownloadRecord(thorDir: string, r: DownloadRecord) {
+  fs.writeFileSync(path.join(thorDir, DOWNLOAD_RECORD), JSON.stringify(r, null, 2))
+}
+
+/** The download that filled this folder, when the app did it. */
+export function readDownloadRecord(thorDir: string): DownloadRecord | undefined {
+  try {
+    const r = JSON.parse(fs.readFileSync(path.join(thorDir, DOWNLOAD_RECORD), 'utf8'))
+    return typeof r?.product === 'string' && typeof r?.channel === 'string' ? { product: r.product, name: r.name, version: r.version, channel: r.channel, at: String(r.at ?? '') } : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export async function getThorInfo(thorDir: string, withLicenses: boolean): Promise<ThorInfo> {
   const workstationHostname = os.hostname()
   const licenseFiles = thorDir ? listLicenseFiles(thorDir) : []
+  const download = thorDir ? readDownloadRecord(thorDir) : undefined
   const bin = thorDir ? findBinary(thorDir) : undefined
-  if (!bin) return { ok: false, error: thorDir ? 'No THOR executable found in the selected folder' : 'No THOR folder has been chosen yet', licenses: [], licenseFiles, workstationHostname }
+  if (!bin) return { ok: false, error: thorDir ? 'No THOR executable found in the selected folder' : 'No THOR folder has been chosen yet', licenses: [], licenseFiles, download, workstationHostname }
   const v = await capture(bin, ['--version'], thorDir, 20_000)
-  if (v.code !== 0) return { ok: false, binary: bin, error: `THOR did not start: ${v.out.split('\n')[0]}`, licenses: [], licenseFiles, workstationHostname }
+  if (v.code !== 0) return { ok: false, binary: bin, error: `THOR did not start: ${v.out.split('\n')[0]}`, licenses: [], licenseFiles, download, workstationHostname }
   const probe = withLicenses ? await probeLicenses(thorDir) : undefined
-  return { ok: true, binary: bin, ...parseVersionOutput(v.out), licenses: probe?.licenses ?? [], licenseUsable: probe?.usable, licenseFiles, workstationHostname }
+  return { ok: true, binary: bin, ...parseVersionOutput(v.out), licenses: probe?.licenses ?? [], licenseUsable: probe?.usable, licenseFiles, download, workstationHostname }
 }
 
 /** `thor --version` prints "THOR <version>", "Build <hash> (<date>) (<os>, <arch>)", then library versions. */

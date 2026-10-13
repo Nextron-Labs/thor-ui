@@ -1,11 +1,11 @@
-import { CircleAlert, CircleCheck, FolderOpen, LoaderCircle, Upload } from 'lucide-react'
+import { CircleAlert, CircleCheck, ExternalLink, FolderOpen, LoaderCircle, Upload } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { cleanError } from '../lib/hooks'
 import { useLab } from '../lib/store'
 import { Button } from './Button'
 import { Ic } from './Ic'
 import { LicenseFirst } from './LicenseFirst'
-import { describeProgram, PortalSetup } from './PortalSetup'
+import { DownloadedLine, DownloadOptions, PortalSetup } from './PortalSetup'
 
 function Step({ n, state, title, children }: { n: number; state: 'done' | 'todo' | 'busy' | 'problem'; title: string; children: ReactNode }) {
   return (
@@ -105,6 +105,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
         <p className="muted" id="setup-body">
           THOR Forensic Lab runs the THOR scanner. It needs the folder that contains the THOR program and a Forensic Lab license for this workstation. With a Customer Portal API key, both can be fetched for you; otherwise choose a folder you already have.
         </p>
+        {!ready && <DownloadOptions needsProgram={!folderOk} />}
         {!ready && (
           <section className="setupquick" aria-labelledby="setup-quick">
             <h3 className="setupstep__title" id="setup-quick">
@@ -116,19 +117,24 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
         <ol className="setupsteps">
           <Step n={1} title="THOR program folder" state={folderOk ? 'done' : scanner && !scanner.ok && settings.thorDir ? 'problem' : busy ? 'busy' : 'todo'}>
             {folderOk ? (
-              <>
-                <p>
-                  THOR {scanner?.version} is ready{scanner?.platform ? ` (${scanner.platform})` : ''}.
-                </p>
-                <p className="mono setupstep__path">{settings.thorDir}</p>
-                {lab.installed?.program && lab.installed.thorDir === settings.thorDir && <p className="meta">Downloaded {describeProgram(lab.installed.program)}.</p>}
-              </>
+              <p>
+                THOR {scanner?.version} is ready{scanner?.platform ? ` (${scanner.platform})` : ''}.
+              </p>
             ) : (
               <p>{settings.thorDir && scanner?.error ? scanner.error : 'Choose the folder that holds the THOR executable, its signatures and, usually, your license.'}</p>
             )}
-            <Button ref={folderOk ? undefined : primary} variant={folderOk ? 'secondary' : 'primary'} size="sm" icon={FolderOpen} disabled={busy} onClick={choose}>
-              {folderOk ? 'Change folder…' : 'Choose folder…'}
-            </Button>
+            {settings.thorDir && <p className="mono setupstep__path">{settings.thorDir}</p>}
+            {scanner?.download && <DownloadedLine download={scanner.download} />}
+            <div className="setupstep__actions">
+              <Button ref={folderOk ? undefined : primary} variant={folderOk ? 'secondary' : 'primary'} size="sm" icon={FolderOpen} disabled={busy} onClick={choose}>
+                {folderOk ? 'Change folder…' : 'Choose folder…'}
+              </Button>
+              {settings.thorDir && (
+                <Button variant="ghost" size="sm" icon={ExternalLink} onClick={() => window.lab.openThorFolder()}>
+                  Open folder
+                </Button>
+              )}
+            </div>
           </Step>
           <Step n={2} title="Forensic Lab license" state={licenseState}>
             {!folderOk ? (

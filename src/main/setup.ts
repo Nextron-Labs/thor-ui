@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import type { SetupPick, SetupProgress, SetupResult } from '../shared/types'
 import { downloadLicense, issueLicense, SetupError, type PortalClient } from './portal'
-import { findBinary } from './thor'
+import { findBinary, writeDownloadRecord } from './thor'
 import { downloadProgram, thorProducts } from './update'
 import { extractZip } from './unzip'
 
@@ -14,6 +14,8 @@ interface Where {
   thorDir: string
   platform: NodeJS.Platform
   arch: string
+  /** Download from the development release of the tech preview (channel development). */
+  development?: boolean
   onProgress?: (p: SetupProgress) => void
   signal?: AbortSignal
 }
@@ -34,13 +36,16 @@ async function placeLicenseAndProgram(o: Where, lic: { name: string; data: Buffe
       lic: crypto.createHash('md5').update(lic.data).digest('hex'),
       products,
       dest: zip,
+      development: o.development,
       signal: o.signal,
       onProgress: (done, total) => o.onProgress?.({ phase: 'download', done, total })
     })
     o.onProgress?.({ phase: 'extract', done: 0 })
     await extractZip(zip, o.thorDir, (done, total) => o.onProgress?.({ phase: 'extract', done, total }))
     if (!findBinary(o.thorDir)) throw new SetupError(`The download holds no THOR program for ${o.platform} (${program.product}).`)
-    return { thorDir: o.thorDir, licenseFile, program }
+    const record = { ...program, at: new Date().toISOString() }
+    writeDownloadRecord(o.thorDir, record)
+    return { thorDir: o.thorDir, licenseFile, program: record }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

@@ -26,14 +26,15 @@ export function thorProducts(platform: NodeJS.Platform, arch: string): ProductCh
   ]
 }
 
+/** The Forensic Lab needs THOR 11. Which pre-releases count is up to the channel (the development channel has them). */
+export const THOR_VERSION = '^11.0.0-0'
+
 /**
- * The Forensic Lab needs THOR 11. Tech preview comes first (THOR, then THOR Lite). While THOR 11 is only in development, that
- * channel is the last resort; THOR Lite has no tech preview channel, so its first attempt is expected to be refused.
+ * thor-util's `--techpreview` (the default) asks for channel=techpreview; its hidden `--dev` asks for channel=development,
+ * the development version of the tech preview. While THOR 11 is not in the tech preview itself, only the development release has it.
+ * The channel is the user's choice: nothing falls back from one to the other.
  */
-export const CHANNELS = [
-  { channel: 'techpreview', version: '^11.0.0-0' },
-  { channel: 'development', version: '^11.0.0-0' }
-]
+export const channelFor = (development: boolean) => ({ channel: development ? 'development' : 'techpreview', version: THOR_VERSION })
 
 export interface DownloadedProgram {
   product: string
@@ -49,7 +50,8 @@ export interface DownloadOptions {
   lic: string
   products: ProductChoice[]
   dest: string
-  channels?: { channel: string; version: string }[]
+  /** The development release of the tech preview (channel development) instead of the tech preview channel. */
+  development?: boolean
   onProgress?: (done: number, total?: number) => void
   signal?: AbortSignal
 }
@@ -58,12 +60,13 @@ export interface DownloadOptions {
 const REFUSED = new Set([401, 403, 404])
 
 /**
- * Downloads the first product that the license is accepted for (all THOR editions on the tech preview channel, then on
- * development) as a ZIP with the current signatures included, to `dest`.
+ * Downloads the first product that the license is accepted for (THOR, then THOR Lite) from the chosen channel as a ZIP with the
+ * current signatures included, to `dest`.
  */
 export async function downloadProgram(o: DownloadOptions): Promise<DownloadedProgram> {
   const refused: string[] = []
-  for (const { channel, version } of o.channels ?? CHANNELS) {
+  {
+    const { channel, version } = channelFor(!!o.development)
     for (const p of o.products) {
       const url = new URL('/api/v2/products/download', o.base)
       url.search = new URLSearchParams({ product: p.product, channel, version, with: p.signatures, lic: o.lic }).toString()
@@ -95,5 +98,8 @@ export async function downloadProgram(o: DownloadOptions): Promise<DownloadedPro
       return { product: p.product, name: r.headers.get('x-pretty-name') ?? undefined, version: r.headers.get('x-version') ?? undefined, channel }
     }
   }
-  throw new SetupError(`The update server has no THOR 11 for this license. It answered:\n${refused.map((s) => `• ${s}`).join('\n')}`)
+  throw new SetupError(
+    `The update server has no THOR 11 for this license in the ${o.development ? 'development release' : 'tech preview'}. It answered:\n${refused.map((s) => `• ${s}`).join('\n')}` +
+      (o.development ? '' : '\nIf THOR 11 is not in the tech preview yet, tick “Development release” and try again.')
+  )
 }
