@@ -64,7 +64,12 @@ The app is built for **THOR 11** and works well only with it:
 - **Two hidden flags.** Progress and what the threads are doing come from `--progress-output`, and the live CPU limit and skipping from `--command-pipe`. They are not part of THOR's documented options and may change between builds. Before each scan the app checks that the THOR it runs knows them; if not, the scan runs without those features.
 - **Which builds were tried.** 11.0.0-dev.260609 (everything works) and 11.0.0-rc.1, the full build and THOR Lite, on macOS with Apple silicon. The rc.1 builds do not set up the command channel, so live CPU control and skipping are off with them ([details](docs/integration-note.md)).
 
-The app does not refuse an older THOR: Settings shows the version of the THOR it found, and it is up to you to point it at version 11.
+The app does not refuse another version, but it warns: Settings, the first-start dialog and the New scan page say when the THOR in the chosen folder is not version 11 (an older one "is not supported", a newer one "is newer than this app was tried with"). Scans can still be started.
+
+| | |
+| --- | --- |
+| ![Version warning in Settings](docs/screenshots/32-version-warning-settings.png) | ![Version warning in the first-start dialog](docs/screenshots/34-version-warning-setup.png) |
+| Settings, with a stand-in THOR 10.7.32 | The first-start dialog |
 
 ## Screenshots
 Taken from the running app (`docs/screenshots/`, the scripts that produce them are listed under *Testing the real app*).
@@ -186,6 +191,8 @@ THOR_DIR=~/Downloads/thor-osx-11.0.0 node scripts/capture.mjs
 It also records layout measurements at 1366×768, 1280×800, 1440×900 and 1920×1080 and measures the contrast of the rendered text. `scripts/e2e-lib.mjs` holds the shared helpers.
 
 Two shorter scripts cover states that need no real scan: `scripts/capture-states.mjs` (the first-run setup dialog end to end, unavailable license, a clean Completed run, an Interrupted run; it uses small shell-script stand-ins for THOR, the license one emitting the log records the real THOR wrote for a mismatched host) and `scripts/capture-newscan.mjs` (the filled New scan form).
+
+The version warning: `scripts/capture-version.mjs` (a stand-in THOR that reports 10.7.32; no real THOR needed).
 
 Against THOR Lite: `scripts/e2e-lite.mjs` (license check, forms, a long scan with a second one queued behind it, results; pointed at a full THOR folder it does the same in lab mode) and `scripts/capture-lite.mjs` (the Lite screenshots above).
 

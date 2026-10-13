@@ -1,5 +1,6 @@
 import { CircleAlert, CircleCheck, FolderOpen, LoaderCircle, Upload } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { versionWarning } from '../../shared/version'
 import { cleanError } from '../lib/hooks'
 import { useLab, useLicenseView } from '../lib/store'
 import { Button } from './Button'
@@ -38,6 +39,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
   const licenseOk = license.status === 'ok'
   const checking = folderOk && (license.status === 'checking' || license.status === 'unknown')
   const host = scanner?.workstationHostname ?? ''
+  const vwarn = folderOk ? versionWarning(scanner?.version, scanner?.lite ? 'THOR Lite' : 'THOR') : undefined
 
   // As soon as the folder works, find out whether THOR accepts a license for this workstation.
   useEffect(() => {
@@ -105,12 +107,17 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
           THOR Forensic Lab runs the THOR scanner that you provide. It needs the folder that contains the THOR program and a license for this workstation. A Forensic Lab license adds lab mode; with THOR Lite’s free license, folders are scanned in file scan mode.
         </p>
         <ol className="setupsteps">
-          <Step n={1} title="THOR program folder" state={folderOk ? 'done' : scanner && !scanner.ok && settings.thorDir ? 'problem' : busy ? 'busy' : 'todo'}>
+          <Step n={1} title="THOR program folder" state={folderOk ? (vwarn ? 'problem' : 'done') : scanner && !scanner.ok && settings.thorDir ? 'problem' : busy ? 'busy' : 'todo'}>
             {folderOk ? (
               <>
                 <p>
-                  THOR {scanner?.version} is ready{scanner?.platform ? ` (${scanner.platform})` : ''}.
+                  {scanner?.lite ? 'THOR Lite' : 'THOR'} {scanner?.version} {vwarn ? 'was found' : 'is ready'}{scanner?.platform ? ` (${scanner.platform})` : ''}.
                 </p>
+                {vwarn && (
+                  <p>
+                    <strong>{vwarn.title}.</strong> {vwarn.text}
+                  </p>
+                )}
                 <p className="mono setupstep__path">{settings.thorDir}</p>
               </>
             ) : (

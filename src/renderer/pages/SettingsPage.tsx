@@ -8,6 +8,7 @@ import { Button } from '../ui/Button'
 import { Checkbox, Field } from '../ui/Field'
 import { Ic } from '../ui/Ic'
 import { cpuCeiling } from '../../shared/resources'
+import { versionWarning } from '../../shared/version'
 import { formatBytes } from '../../shared/format'
 import { useAsync } from '../lib/useAsync'
 
@@ -145,6 +146,7 @@ export function SettingsPage() {
   }
 
   const scannerReady = !!scanner?.ok
+  const vwarn = scannerReady ? versionWarning(scanner?.version, scanner?.lite ? 'THOR Lite' : 'THOR') : undefined
   return (
     <div className="page page--form">
       <h1 className="h1" style={{ marginBottom: 'var(--s-6)' }}>
@@ -166,10 +168,24 @@ export function SettingsPage() {
           <div className="meta">Save your changes to check this folder.</div>
         ) : scannerReady ? (
           <div>
-            <span className="status status--ok">
-              <Ic as={CircleCheck} />
-              {scanner?.lite ? 'THOR Lite' : 'THOR'} {scanner?.version} is ready
-            </span>
+            {vwarn ? (
+              <span className="status status--warn">
+                <Ic as={CircleAlert} />
+                {scanner?.lite ? 'THOR Lite' : 'THOR'} {scanner?.version} was found
+              </span>
+            ) : (
+              <span className="status status--ok">
+                <Ic as={CircleCheck} />
+                {scanner?.lite ? 'THOR Lite' : 'THOR'} {scanner?.version} is ready
+              </span>
+            )}
+            {vwarn && (
+              <div style={{ margin: 'var(--s-2) 0' }}>
+                <Banner tone="warning" title={vwarn.title}>
+                  {vwarn.text}
+                </Banner>
+              </div>
+            )}
             <div>
               <button className="disclosure" aria-expanded={details} onClick={() => setDetails(!details)}>
                 <Ic as={details ? ChevronDown : ChevronRight} />

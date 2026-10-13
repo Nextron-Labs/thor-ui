@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, FolderOpen, Plus, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
+import { versionWarning } from '../../shared/version'
 import { hrefFor, navigate } from '../lib/router'
 import { useLab, useLicenseView } from '../lib/store'
 import { Banner } from '../ui/Banner'
@@ -41,6 +42,7 @@ export function NewScanPage() {
   const lab = useLab()
   const { settings, scanner, license, capabilities, runs } = lab
   const view = useLicenseView()
+  const vwarn = scanner?.ok ? versionWarning(scanner.version, scanner.lite ? 'THOR Lite' : 'THOR') : undefined
   const cores = capabilities.cpuCores
   // Without lab mode scans run one at a time: this one waits for those that are running or already waiting.
   const ahead = view.oneAtATime ? runs.filter((r) => ['Queued', 'Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state)).length : 0
@@ -133,6 +135,13 @@ export function NewScanPage() {
         <div style={{ marginBottom: 'var(--s-4)' }}>
           <Banner tone="error" title="No usable license for this workstation" actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>}>
             THOR can’t start a scan on {scanner?.workstationHostname} without a valid license. Import one in Settings.
+          </Banner>
+        </div>
+      )}
+      {vwarn && (
+        <div style={{ marginBottom: 'var(--s-4)' }}>
+          <Banner tone="warning" title={vwarn.title} actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>}>
+            {vwarn.text}
           </Banner>
         </div>
       )}
