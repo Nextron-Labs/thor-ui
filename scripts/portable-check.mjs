@@ -30,7 +30,7 @@ const copyApp = (dest) => {
 const profileDirs = isMac
   ? ['Application Support', 'Caches', 'Logs', 'Saved Application State', 'Preferences'].map((d) => path.join(os.homedir(), 'Library', d))
   : [path.join(os.homedir(), '.config'), path.join(os.homedir(), '.cache')]
-const traces = () => profileDirs.flatMap((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((n) => /thor.?forensic|nextron-systems\.thor/i.test(n)).map((n) => path.join(d, n)) : []))
+const traces = () => profileDirs.flatMap((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((n) => /thor.?forensic|thor.?ui|nextron-systems\.thor/i.test(n)).map((n) => path.join(d, n)) : []))
 const tracesBefore = new Set(traces())
 
 const standIn = (dir) => {
@@ -69,7 +69,13 @@ for (let i = 0; i < 40; i++) {
 const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'settings.json'), 'utf8'))
 check('settings.json stores paths under the app folder relative to it', saved.thorDir === '{app}/thor-standin' && saved.resultsDir === '{app}/ThorLabData/results', `${saved.thorDir} | ${saved.resultsDir}`)
 check('the run folder is inside the data folder', fs.existsSync(path.join(dataDir, 'results')) && fs.readdirSync(path.join(dataDir, 'results')).length === 1)
+// The New scan form keeps its entries in the browser profile; that must be in the data folder too.
+await lab(page, () => (window.location.hash = '#/new'))
+await page.getByLabel('Source host name or evidence label').fill('KEPT-LABEL')
+await page.getByLabel('Evidence directory', { exact: true }).fill(path.join(tools1, 'evidence'))
+await sleep(500)
 await app.close()
+check('the browser storage, where the New scan form is kept, is inside the data folder', fs.existsSync(path.join(dataDir, 'session', 'Local Storage')), path.join(dataDir, 'session', 'Local Storage'))
 
 // ---- 2. the whole folder moves (new drive letter / mount point): everything still resolves
 const moved = path.join(base, 'Lab Drive 2')
@@ -86,6 +92,12 @@ check('the earlier run is restored', runs2.length === 1 && runs2[0].state.starts
 check('its paths point into the new location', runs2[0]?.config.outputDir.startsWith(moved) && runs2[0]?.jsonPath.startsWith(moved), runs2[0]?.config.outputDir)
 const diag = await lab(page, (id) => window.lab.diagnostics(id), runId)
 check('its log files are found and readable', diag?.files.find((f) => f.label.startsWith('THOR log'))?.exists === true)
+await lab(page, () => (window.location.hash = '#/new'))
+await page.getByLabel('Source host name or evidence label').waitFor()
+check(
+  'the New scan form is filled in again, in the new location too',
+  (await page.getByLabel('Source host name or evidence label').inputValue()) === 'KEPT-LABEL' && (await page.getByLabel('Evidence directory', { exact: true }).inputValue()) === path.join(tools1, 'evidence')
+)
 await app.close()
 
 // ---- 3. a read-only location: a clear message, no fallback to the user profile
