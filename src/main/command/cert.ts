@@ -8,8 +8,10 @@ export interface CommandCert {
   certDer: Buffer
   /** PKCS#8 DER private key. */
   keyDer: Buffer
-  /** What the ThorCommand library passes to THOR: base64 of the two DER blobs. */
+  /** What the first protocol passes to THOR (the application listens): base64 of the key and of the certificate. */
   env: { ENVPASS_KEY: string; ENVPASS_CERT: string }
+  /** What the second protocol passes to THOR (THOR listens): only the client certificate, base64 of the DER; the key stays here. */
+  clientEnv: { ENVPASS_CLIENT_CERT: string }
 }
 
 const tlv = (tag: number, ...parts: Buffer[]) => {
@@ -61,5 +63,10 @@ export function createCommandCert(now = new Date()): CommandCert {
   const signature = crypto.sign('sha256', tbs, privateKey)
   const certDer = seq(tbs, sigAlg, tlv(0x03, Buffer.from([0]), signature))
   const keyDer = privateKey.export({ type: 'pkcs8', format: 'der' })
-  return { certDer, keyDer, env: { ENVPASS_KEY: keyDer.toString('base64'), ENVPASS_CERT: certDer.toString('base64') } }
+  return {
+    certDer,
+    keyDer,
+    env: { ENVPASS_KEY: keyDer.toString('base64'), ENVPASS_CERT: certDer.toString('base64') },
+    clientEnv: { ENVPASS_CLIENT_CERT: certDer.toString('base64') }
+  }
 }

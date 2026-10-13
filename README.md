@@ -61,8 +61,8 @@ Release notes for each version are in [docs/releases/](docs/releases/).
 The app is built for **THOR 11** and works well only with it:
 - **The log.** It reads THOR 11's JSON log: structured records (`THOR assessment`, `THOR message`) with the schema of version 11. Earlier versions log in other formats (text by default, and JSON records of another shape), so findings would be missing or wrong.
 - **The flags.** It starts THOR with the flag names of version 11, some of them new or renamed there (`--target-os`, `--path-remap`, `--file-size-limit`, `--deep`). A build that does not know a flag stops with a usage error, which fails the scan.
-- **Two hidden flags.** Progress and what the threads are doing come from `--progress-output`, and the live CPU limit and skipping from `--command-pipe`. They are not part of THOR's documented options and may change between builds. Before each scan the app checks that the THOR it runs knows them; if not, the scan runs without those features.
-- **Which builds were tried.** 11.0.0-dev.260609 (everything works) and 11.0.0-rc.1, the full build and THOR Lite, on macOS with Apple silicon. The rc.1 builds do not set up the command channel, so live CPU control and skipping are off with them ([details](docs/integration-note.md)).
+- **Two hidden flags.** Progress and what the threads are doing come from `--progress-output`, and the live CPU limit and skipping from `--command-pipe`. They are not part of THOR's documented options and may change between builds. Before each scan the app checks that the THOR it runs knows them; if not, or if THOR cannot set the channel up, the scan runs without those features.
+- **Which builds were tried.** 11.0.0-dev.260609 and 11.0.0-dev.261013080655 (the full build and THOR Lite), on macOS with Apple silicon, and everything works with them, the live command channel included. That channel has two versions, which THOR does not announce: the app tells them apart by looking in the THOR executable and speaks the one it finds ([details](docs/integration-note.md)).
 
 The app does not refuse another version, but it warns: Settings, the first-start dialog and the New scan page say when the THOR in the chosen folder is not version 11 (an older one "is not supported", a newer one "is newer than this app was tried with"). Scans can still be started.
 
@@ -122,7 +122,7 @@ What the license covers decides how the app starts THOR. THOR checks its license
 | Audit trail | yes (Settings) | not part of THOR Lite |
 | Findings, progress, activity, CPU and memory, CSV, HTML and text report | yes | yes |
 
-Without a Forensic Lab license the app therefore scans folders the way the manual describes for that case, and a scan shows its mode under *Configuration*. THOR Lite is recognized from the `docs/manifest.yml` of its package (`lite: true`, which also names the executable) or, without one, from an executable called `thor-lite-…`. Checked with THOR Lite 11.0.0-rc.1 and the full 11.0.0-rc.1 on macOS (Apple silicon); the Lite packages for Windows and Linux have not been tried yet. The measurements are in [docs/integration-note.md](docs/integration-note.md).
+Without a Forensic Lab license the app therefore scans folders the way the manual describes for that case, and a scan shows its mode under *Configuration*. THOR Lite is recognized from the `docs/manifest.yml` of its package (`lite: true`, which also names the executable) or, without one, from an executable called `thor-lite-…`. Checked with THOR Lite and the full build, 11.0.0-rc.1 and 11.0.0-dev.261013080655, on macOS (Apple silicon); the Lite packages for Windows and Linux have not been tried yet. The measurements are in [docs/integration-note.md](docs/integration-note.md).
 
 | | |
 | --- | --- |

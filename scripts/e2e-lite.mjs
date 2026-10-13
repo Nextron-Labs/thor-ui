@@ -82,6 +82,21 @@ try {
     await sleep(2500)
   }
   out.samplesOfA = samples
+  // The live connection to THOR (command channel): what the workers are doing with task ids, a CPU budget change that reaches the
+  // running scan, and skipping one element.
+  const wsnap = await page.evaluate((i) => window.lab.workers(i), a.config.id)
+  out.live = { workersSource: wsnap?.source, canSkip: wsnap?.canSkip, busyWorkers: wsnap?.workers.length, control: (await runById(page, a.config.id)).resources?.control }
+  const cfgNow = await page.evaluate(() => window.lab.getSettings())
+  const limitBefore = (await runById(page, a.config.id)).resources?.cpuLimit
+  await page.evaluate((c) => window.lab.setSettings({ ...c, threadBudget: 3 }), cfgNow)
+  await waitFor(async () => (await runById(page, a.config.id)).resources?.cpuLimit !== limitBefore, { label: 'the CPU limit of the running scan to change', timeout: 15000, interval: 500 }).catch(() => undefined)
+  out.live.cpuLimit = { before: limitBefore, afterBudgetOf3: (await runById(page, a.config.id)).resources?.cpuLimit }
+  await page.evaluate((c) => window.lab.setSettings(c), cfgNow)
+  const target = wsnap?.workers.map((w) => w.levels[0]).find((l) => l?.taskId)
+  if (target) {
+    out.live.skip = await page.evaluate(([i, t]) => window.lab.skip(i, t), [a.config.id, target.taskId])
+    out.live.skippedElement = target.element
+  }
   out.bQueuedWhileARan = samples.every((s) => s.bState === 'Queued')
   await go(page, `#/scans/${a.config.id}/findings`)
   assertClean(page, 'scan A')

@@ -41,3 +41,13 @@ export function startFakeThorCommand(opts: {
 }): FakeThorCommand
 
 export function encodeStatus(status: FakeStatus): Buffer
+
+/** The second version of the channel: THOR listens and requires the client certificate it was given in ENVPASS_CLIENT_CERT. */
+export function startFakeThorServer(opts: {
+  socketPath: string
+  env: Record<string, string | undefined>
+  status?: FakeStatus | (() => FakeStatus)
+  knownTask?: (id: string) => boolean
+  delayMs?: number
+  onCall?: (call: FakeCall) => void
+}): FakeThorCommand

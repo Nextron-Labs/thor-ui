@@ -6,8 +6,8 @@ Status: started as read-only discovery from `--fullhelp`; the sections below rec
 | Build | Path | Result |
 | --- | --- | --- |
 | THOR 11.0.0-dev.260609154301 (darwin/arm64) | ~/Downloads/thor-osx-11.0.0 | Runs. Bundled Forensic Lab license `...20250729-20260723.lic` is **expired**. |
-| thor11-macos-tp | ~/Downloads/thor11-macos-tp | Until 2026-10-12 `thor-macosx --version` **segfaulted** (SIGSEGV, cgo) on this host. Replaced on 2026-10-13 by 11.0.0-rc.1, which runs. Contains a valid `thor-lab-...-20260807-20270209.lic`. |
-| THOR Lite 11.0.0-rc.1 (darwin/arm64) | ~/Downloads/thor-lite-macos | Runs; `thor-lite-macosx`, a Lite license, `docs/manifest.yml` with `lite: true`. See the THOR Lite section. |
+| thor11-macos-tp | ~/Downloads/thor11-macos-tp | Until 2026-10-12 `thor-macosx --version` **segfaulted** (SIGSEGV, cgo) on this host. Replaced on 2026-10-13: 11.0.0-rc.1 first, then 11.0.0-dev.261013080655. Both run. Contains a valid `thor-lab-...-20260807-20270209.lic`. |
+| THOR Lite (darwin/arm64) | ~/Downloads/thor-lite-macos | 11.0.0-rc.1, then 11.0.0-dev.261013080655: `thor-lite-macosx`, a Lite license, `docs/manifest.yml` with `lite: true`. See the THOR Lite section. |
 
 ## Verified flags (from --fullhelp, 11.0.0-dev.260609)
 - `--lab` (Lab license): file system only, deep mode, no resource checks, no ThorDB, all CPU cores, no scan lock.
@@ -91,8 +91,23 @@ Not in `--fullhelp`, but accepted by the macOS and Windows binaries and present 
 **Decision.** The app passes a per-run **file** (`<results>/<run>/progress.jsonl`) and tails it with the same incremental reader as the log. A file behaves the same on every OS, cannot hang THOR, works on FAT/exFAT lab drives (no mkfifo), and the file path is the per-run association. FIFO/named-pipe transport is not used: Windows pipe direction (who creates the pipe) is unverified from here. The file stays with the run (about 1-2 KB per second of scanning).
 
 
-## Command channel: `--command-pipe` (the "ThorCommand" interface; hidden flag; verified on macOS arm64, 11.0.0-dev.260609)
+## Command channel: `--command-pipe` (the "ThorCommand" interface; hidden flag; two versions)
 The protocol comes from the `thorcommand` Go library (client and server) and its `proto/command.proto`. The application implements the **client** side in Node, without any gRPC or protobuf package (`src/main/command/`).
+
+**It has two versions, and a THOR build speaks one of them.** The library was reworked on 2026-06-08 ("use client side TLS" instead of the reverse connection), after 11.0.0-dev.260609 had been built:
+
+| | first version (11.0.0-dev.260609) | second version (11.0.0-rc.1, 11.0.0-dev.261013 and later) |
+| --- | --- | --- |
+| Who listens | the application; THOR dials in about 10 s after it starts | **THOR** creates the socket itself once it has initialized (7.5 s for Lite, 15 s for the full build in lab mode); the application dials in, repeatedly until it is there |
+| Before TLS | both sides exchange `HANDSHAKE\n` | nothing |
+| Certificates | the application makes a key and a certificate and hands THOR both (`ENVPASS_KEY`, `ENVPASS_CERT`); the connection is pinned to that certificate | the application makes a client certificate and hands THOR **only the certificate** (`ENVPASS_CLIENT_CERT`, base64 DER); THOR makes its own server certificate, requires a client certificate and trusts only the one it was given; the application cannot check THOR's |
+| What a client of the other version sees | | `Error / CommandListener / Failed to initialize command pipe` (the error is empty: Go's `errors.New` does not serialize) at the start of the scan, because THOR finds no `ENVPASS_CLIENT_CERT`; it has already created the socket file by then, and leaves it behind |
+
+THOR does not say which one it speaks. A build holds the name of the environment variable its version reads, so the application searches the executable for `ENVPASS_CLIENT_CERT` (second version) or `ENVPASS_KEY` (first) once per file (`src/main/command/protocol.ts`; checked on all four builds on this Mac) and starts the channel accordingly; a build with neither marker gets the second version. A THOR that logs the error anyway is handled as "no live control" (a note on the controls, not a scan issue).
+
+Checked on macOS arm64 with the application's client against 11.0.0-dev.260609 (first version) and 11.0.0-dev.261013080655 (second version, full and Lite): connected after 10.0 s, 15.1 s and 7.5 s; `Status` (worker stacks with task ids), `SetCPULimit` (THOR logs "CPU limit change requested via command pipe"), `CancelTask`, `Ping` and `Stop` ("Stop requested via command pipe", exit code 1) all worked; and through the application itself on Lite and the full build: control connected, workers from THOR's status, a budget change reaching the running scan (40 % to 20 %), and a real skip. The Windows named-pipe form of the second version is unverified (the library listens with a Windows named pipe there).
+
+**Details of the first version** (the numbered list below is that version):
 
 **Connecting (reverse connection: the application listens, THOR dials in).**
 1. The app creates a socket in a private folder with a short path (macOS and Linux; the limit is about 100 bytes) or the named pipe `\\.\pipe\thorlab-<id>` (Windows), listens on it and starts THOR with `--command-pipe <path>`.
@@ -133,9 +148,9 @@ The flag is checked like `--progress-output`: `thor --command-pipe <path> --vers
 
 **What Lite does.** JSON log (`.jsonl`) with the same record shapes as the full build (a 582 MB folder: 118 records, 6 s scan, 13 s in all), the progress stream works (the 10.7.32 Lite disabled `ProgressTracker` and `WorkerProgressTracker`; 11.0.0-rc.1 does not), CPU and memory sampling works, findings carry every reason with `--alert-reason-limit 0` (611 reasons on one finding). `Disabled components` (reason "Component is not available in THOR Lite") lists the modules and features that are off, among them `AuditTrail`; the application reads that to know that there is no audit trail.
 
-**Quirks of the 11.0.0-rc.1 Lite package** (its `config/thor.yml` still has the v10 keys; the full package's has none): `max_file_size: 31457280` makes the effective `--file-size-limit` 30 MB even with `--deep` (lab mode would have 200 MB), so the application asks for `200MB`; `minmem: 50` is read as `--memory-limit 50B` and every scan logs the Warning "--memory-limit is set to 50B, which is unreasonably small"; the build date 0001-01-01 makes `THOR binary is older than 365 days` appear. These three are THOR's own warnings and are listed as scan issues like any other.
+**Quirks of the Lite package** (11.0.0-rc.1 and still 11.0.0-dev.261013080655; its `config/thor.yml` has the v10 keys, the full package's has none): `max_file_size: 31457280` makes the effective `--file-size-limit` 30 MB even with `--deep` (lab mode would have 200 MB), so the application asks for `200MB`; `minmem: 50` is read as `--memory-limit 50B` and every scan logs the Warning "--memory-limit is set to 50B, which is unreasonably small"; the build date 0001-01-01 makes `THOR binary is older than 365 days` appear. The first two are THOR's own warnings and are listed as scan issues like any other; the third went away with a build that carries its build date.
 
-**Command channel in 11.0.0-rc.1.** The full and the Lite build log `Error / CommandListener / Failed to initialize command pipe` (`fields.error` is empty) right after the start of every scan given `--command-pipe`, and never connect. 11.0.0-dev.260609 connects after 10.4 s with the same client, certificate and environment (compared with a small harness around `CommandChannel`: dev build connected and answered `Status`, rc.1 never connected). The library's key handoff (`ENVPASS_KEY`, `ENVPASS_CERT`) and its RSA-2048 certificate are unchanged. The application treats the record as a note on the controls, not as a scan issue: the CPU limit is then fixed at the start and elements cannot be skipped. This needs a look on the THOR side.
+**Command channel.** The "Failed to initialize command pipe" error that the first rc.1 builds logged was the application's: they speak the second version of the channel (see the section above) and the application then spoke only the first. Nothing is wrong on the THOR side. The application now speaks both.
 
 **Package manifest.** `docs/manifest.yml` of both packages: `version`, `os`, `executables.thor[0].path` (the executable of THOR itself), `thor_util`, `required_license_specials`, `lite` and `package_name`. The application uses `lite` and the executable path; without a manifest it falls back to the known executable names.
 

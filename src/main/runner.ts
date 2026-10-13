@@ -25,6 +25,7 @@ import type {
 } from '../shared/types'
 import { buildArgs, redactedCommand, runPaths } from './args'
 import { CommandChannel } from './command/channel'
+import { detectProtocol } from './command/protocol'
 import { buildDetail, buildReasons, RecordCache } from './detail'
 import { classify, isScanModule } from './events'
 import { FindingStore } from './findings'
@@ -263,8 +264,9 @@ export class RunManager extends EventEmitter {
       s.infoAssessments++
     } else if (ev.kind === 'issue') {
       if (ev.row.module === 'CommandListener' && /command pipe/i.test(ev.row.message)) {
-        // THOR could not set up the live connection (11.0.0-rc.1 logs "Failed to initialize command pipe" for every scan). That limits
-        // what can be changed while the scan runs, not the scan, so it is a note on the controls and not a scan issue.
+        // THOR could not set up the live connection: a build that speaks a version of the channel this application does not know, or
+        // that was started with something it cannot use, logs "Failed to initialize command pipe". That limits what can be changed
+        // while the scan runs, not the scan, so it is a note on the controls and not a scan issue.
         this.channelUnavailable(h, ev.row.message)
       } else if (!(ev.row.module === 'SignalHandler' && h.cancelRequested)) {
         // On SIGINT THOR logs messages from SignalHandler. When the user asked for the cancel they are expected.
@@ -353,7 +355,8 @@ export class RunManager extends EventEmitter {
     let controlNote = useCommand ? undefined : 'This THOR build has no command channel, so the CPU limit is fixed when the scan starts.'
     if (useCommand) {
       try {
-        channel = await CommandChannel.open()
+        // Which version of the channel this THOR build speaks decides who listens and what it is given (see command/protocol.ts).
+        channel = await CommandChannel.open({ protocol: await detectProtocol(bin).catch(() => undefined) })
       } catch (e: any) {
         controlNote = `The command channel could not be set up (${e?.message ?? e}), so the CPU limit is fixed when the scan starts.`
       }
