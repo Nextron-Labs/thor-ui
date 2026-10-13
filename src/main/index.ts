@@ -9,7 +9,7 @@ import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, re
 import { inferTargetOs, validateScope } from './pathmap'
 import { RunManager } from './runner'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
-import { getThorInfo, importLicenseFile, killHelpers, portalRetrieve } from './thor'
+import { getThorInfo, importLicenseFile, killHelpers, licenseProbe, portalRetrieve } from './thor'
 import { cpuCores } from './usage'
 
 const launch = { platform: process.platform, execPath: process.execPath, env: process.env }
@@ -91,7 +91,7 @@ const real = (p: string) => {
   }
 }
 
-function prepare(draft: ScanDraft) {
+async function prepare(draft: ScanDraft) {
   const roots = draft.roots.map((p) => ({ path: p }))
   const id = crypto.randomBytes(4).toString('hex')
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
@@ -119,8 +119,21 @@ function prepare(draft: ScanDraft) {
   if (manual !== undefined && !(Number.isInteger(manual) && manual >= 1 && manual <= 256)) {
     issues.push({ field: 'threads', message: 'Use a whole number from 1 to 256, or leave it empty to use the CPU budget' })
   }
+  // What the license covers decides how THOR is started. The answer is cached, so only the first scan after a new license waits for it.
+  const license = settings.thorDir ? await licenseProbe(settings.thorDir) : undefined
+  const caps = license?.capabilities
+  const mode = license?.scanMode
+  if (!license || license.busy) {
+    issues.push({ field: 'license', message: license?.busy ? 'Another THOR scan is running, so the license cannot be checked right now. Try again when it has finished.' : 'Choose the THOR folder in Settings first.' })
+  } else if (!license.usable || !mode || !caps) {
+    issues.push({ field: 'license', message: 'THOR has no usable license on this computer. Import one in Settings.' })
+  } else if (draft.mappings.length > 0 && !caps.pathRemap) {
+    issues.push({ field: 'mappings', message: `Original locations need a Forensic Lab license. ${caps.reasons.pathRemap ?? ''}`.trim() })
+  }
   const config: RunConfig = {
     id,
+    mode,
+    rewriteHostname: caps?.hostname,
     evidenceLabel: draft.sourceHostname,
     sourceHostname: draft.sourceHostname.trim(),
     roots,
@@ -130,7 +143,8 @@ function prepare(draft: ScanDraft) {
     threadsAuto: manual === undefined,
     fileSizeLimit: draft.fileSizeLimit || undefined,
     excludePaths: draft.excludePaths.filter(Boolean),
-    auditTrail: draft.auditTrail ?? settings.auditTrail,
+    // The audit trail is part of some editions only (THOR Lite has none).
+    auditTrail: (draft.auditTrail ?? settings.auditTrail) && caps?.auditTrail !== false,
     outputDir,
     createdAt: new Date().toISOString()
   }
@@ -199,7 +213,7 @@ app.whenReady().then(async () => {
     runs.applyBudget()
     return settings
   })
-  ipcMain.handle('thor:info', (_e, withLicenses: boolean) => getThorInfo(settings.thorDir, withLicenses))
+  ipcMain.handle('thor:info', (_e, withLicenses: boolean, force?: boolean) => getThorInfo(settings.thorDir, withLicenses, !!force))
   ipcMain.handle('dialog:folder', async (_e, title: string) => {
     const r = await dialog.showOpenDialog(win!, { title, properties: ['openDirectory', 'createDirectory'] })
     return r.canceled ? null : r.filePaths[0]
@@ -213,9 +227,9 @@ app.whenReady().then(async () => {
   ipcMain.handle('license:portal', (_e, key: string, existingOnly: boolean, contracts?: string) =>
     portalRetrieve(settings.thorDir, key, { existingOnly, contracts })
   )
-  ipcMain.handle('scan:validate', (_e, d: ScanDraft) => prepare(d).issues)
-  ipcMain.handle('scan:start', (_e, d: ScanDraft) => {
-    const { config, issues } = prepare(d)
+  ipcMain.handle('scan:validate', async (_e, d: ScanDraft) => (await prepare(d)).issues)
+  ipcMain.handle('scan:start', async (_e, d: ScanDraft) => {
+    const { config, issues } = await prepare(d)
     if (issues.length) return { issues }
     return { summary: runs.enqueue(config), issues: [] }
   })

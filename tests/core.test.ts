@@ -72,6 +72,56 @@ describe('args', () => {
   })
 })
 
+describe('args in lab mode', () => {
+  it('starts THOR in lab mode with the host name and the original locations, as before file scan mode existed', () => {
+    for (const mode of [undefined, 'lab' as const]) {
+      const a = buildArgs(cfg({ mode }))
+      expect(a[0]).toBe('--lab')
+      expect(a[a.indexOf('--overwrite-hostname') + 1]).toBe('WKS001')
+      expect(a[a.indexOf('--scan-id') + 1]).toBe('lab-abc')
+      expect(a).toContain('--path-remap')
+      expect(a).not.toContain('--file-size-limit') // lab mode brings its own (200 MB)
+      expect(a).not.toContain('--deep')
+    }
+  })
+  it('leaves the host name out when the license does not cover it', () => {
+    expect(buildArgs(cfg({ mode: 'lab', rewriteHostname: false }))).not.toContain('--overwrite-hostname')
+  })
+})
+
+describe('args in file scan mode (licenses without lab mode, THOR Lite)', () => {
+  const file = (o: Partial<RunConfig> = {}) => cfg({ mode: 'filescan', mappings: [], ...o })
+  it('spells out what lab mode does: the file scan module with the lab presets, and none of the lab-only flags', () => {
+    const a = buildArgs(file())
+    expect(a.slice(0, 2)).toEqual(['-a', 'Filescan'])
+    for (const flag of ['--deep', '--no-resource-check', '--cross-platform-paths', '--no-thordb']) expect(a).toContain(flag)
+    expect(a[a.indexOf('--alert-reason-limit') + 1]).toBe('0')
+    expect(a[a.indexOf('--match-limit') + 1]).toBe('0')
+    expect(a).not.toContain('--lab')
+    expect(a).not.toContain('--overwrite-hostname') // Lite: "doesn't allow setting the hostname"
+    expect(a).not.toContain('--path-remap') // Lite: "doesn't allow virtual mapping"
+    expect(a[a.indexOf('--scan-id') + 1]).toBe('scan-abc')
+  })
+  it('keeps the evidence directories, the threads, the outputs and the other options', () => {
+    const a = buildArgs(file({ roots: [{ path: '/mnt/a' }, { path: '/mnt/b' }], excludePaths: ['x'], targetOs: 'Windows', threads: 6 }), { cpuLimit: 50 })
+    expect(a.filter((x, i) => a[i - 1] === '--path')).toEqual(['/mnt/a', '/mnt/b'])
+    expect(a[a.indexOf('--target-os') + 1]).toBe('Windows')
+    expect(a[a.indexOf('--threads') + 1]).toBe('6')
+    expect(a[a.indexOf('--cpu-limit') + 1]).toBe('50')
+    expect(a[a.indexOf('--exclude-path') + 1]).toBe('x')
+    expect(a[a.indexOf('--json') + 1]).toBe(path.join('/tmp/out', 'thor.jsonl'))
+    expect(a).toContain('--silent')
+  })
+  it('asks for the deep scan file size limit, which lab mode has by itself and THOR Lite does not (30 MB)', () => {
+    expect(buildArgs(file())[buildArgs(file()).indexOf('--file-size-limit') + 1]).toBe('200MB')
+    const a = buildArgs(file({ fileSizeLimit: '64MB' }))
+    expect(a[a.indexOf('--file-size-limit') + 1]).toBe('64MB')
+  })
+  it('passes the host name when the license covers it', () => {
+    expect(buildArgs(file({ rewriteHostname: true }))[buildArgs(file({ rewriteHostname: true })).indexOf('--overwrite-hostname') + 1]).toBe('WKS001')
+  })
+})
+
 describe('classification (real THOR 11 sample)', () => {
   const lines = fs.readFileSync(path.join(__dirname, 'fixtures/thor11-sample.jsonl'), 'utf8').trim().split('\n')
   const ev = lines.map((l) => classify(JSON.parse(l)))

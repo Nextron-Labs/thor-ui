@@ -1,0 +1,49 @@
+'use strict'
+// SIMULATED scanner (not THOR) that only models how THOR checks its license against the flags it is started with, as observed on
+// THOR Lite 11.0.0-rc.1 and a Forensic Lab license: a flag the license does not cover makes THOR log "License file found ... valid:
+// false" with a reason, then "No valid license file found", and exit 1 within a moment. FAKE_LICENSE selects the license:
+//   lab   (default) covers everything
+//   lite  refuses --lab, --overwrite-hostname and --path-remap; the audit trail is not part of the edition
+//   hostname  refuses only --lab and --path-remap (a made-up license that allows the host name rewrite)
+//   none  refuses every start (an expired license)
+//   busy  another THOR instance holds the scan lock
+// Every start is appended to FAKE_CALLS_FILE (one JSON array of arguments per line), so tests can count how often THOR was asked.
+const fs = require('node:fs')
+
+const args = process.argv.slice(2)
+const has = (f) => args.includes(f)
+const val = (f) => (args.includes(f) ? args[args.indexOf(f) + 1] : undefined)
+
+if (has('--version')) {
+  console.log('THOR 11.0.0-fake')
+  process.exit(0)
+}
+if (process.env.FAKE_CALLS_FILE) fs.appendFileSync(process.env.FAKE_CALLS_FILE, JSON.stringify(args) + '\n')
+
+const json = val('--json')
+const log = (obj) => fs.appendFileSync(json, JSON.stringify(obj) + '\n')
+const message = (level, module, text, fields) => log({ type: 'THOR message', meta: { level, module, time: new Date().toISOString() }, message: text, ...(fields ? { fields } : {}) })
+const rejectLicense = (reason) => {
+  message('Info', 'Init', 'License file found', { file: { path: 'fake.lic', owner: 'test', type: process.env.FAKE_LICENSE ?? 'lab', starts: '2026/01/01', expires: '2027/01/01', valid: false, reason } })
+  message('Error', 'Init', 'No valid license file found', { hostname: 'test-host' })
+  process.exit(1)
+}
+
+const license = process.env.FAKE_LICENSE ?? 'lab'
+if (license === 'busy') {
+  message('Error', 'Init', 'THOR already running', {})
+  process.exit(1)
+}
+if (license === 'none') rejectLicense('The license has expired.')
+const refuses = (flag, what) => {
+  if (has(flag) && (license === 'lite' || (license === 'hostname' && flag !== '--overwrite-hostname'))) {
+    rejectLicense(`The current license type doesn't allow ${what}. Only the Forensic Lab license supports this feature. Visit the online manual for more information.`)
+  }
+}
+refuses('--lab', 'lab mode scans')
+refuses('--overwrite-hostname', 'setting the hostname')
+refuses('--path-remap', 'virtual mapping')
+
+if (license === 'lite') message('Info', 'Init', 'Disabled components', { reason: 'Component is not available in THOR Lite', modules: ['DeepDive'], features: ['AuditTrail', 'Amcache'] })
+message('Info', 'Report', 'Thor Scan finished')
+process.exit(0)

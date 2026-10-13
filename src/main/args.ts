@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { rewritesHostname, scanModeOf } from '../shared/mode'
 import type { RunConfig } from '../shared/types'
 import { inferTargetOs, serializeMapping } from './pathmap'
 
@@ -38,20 +39,39 @@ export interface LaunchOptions {
   cpuLimit?: number
 }
 
+/**
+ * What lab mode (--lab) switches on by itself, spelled out for the file scan module, as the THOR manual's "Filescan" fallback does for
+ * licenses without lab mode. Every license allows these flags, THOR Lite included; they were checked against THOR Lite 11.0.0-rc.1.
+ */
+export const FILESCAN_PRESETS = [
+  '-a', 'Filescan', // only the file system
+  '--deep', // every file whatever its extension or header, with the larger file size limit
+  '--no-resource-check', // no throttling: this is a forensic workstation
+  '--cross-platform-paths', // IOCs match whatever path style the evidence has
+  '--no-thordb', // an evidence scan leaves no scan database behind
+  '--alert-reason-limit', '0', // every reason of a match, not only the first ones
+  '--match-limit', '0' // no limit on how often a rule or IOC can match
+]
+
+/** The file size limit of lab mode, which file scan mode has to ask for: THOR Lite's own default is 30 MB. */
+export const DEEP_FILE_SIZE_LIMIT = '200MB'
+
 /** Single place that turns a validated RunConfig into THOR arguments (argument array, never a shell string). */
 export function buildArgs(cfg: RunConfig, opts: LaunchOptions = {}): string[] {
   if (cfg.roots.length === 0) throw new Error('No scan roots')
   const p = runPaths(cfg)
-  const args = ['--lab']
+  const mode = scanModeOf(cfg)
+  const args = mode === 'lab' ? ['--lab'] : [...FILESCAN_PRESETS]
   for (const r of cfg.roots) args.push('--path', r.path)
   const os = cfg.targetOs === 'auto' ? inferTargetOs(cfg.mappings) : cfg.targetOs
   if (os !== 'auto') args.push('--target-os', os)
   for (const m of cfg.mappings) args.push('--path-remap', serializeMapping(m))
-  args.push('--overwrite-hostname', cfg.sourceHostname)
-  args.push('--scan-id', `lab-${cfg.id}`)
+  if (rewritesHostname(cfg)) args.push('--overwrite-hostname', cfg.sourceHostname)
+  args.push('--scan-id', `${mode === 'lab' ? 'lab' : 'scan'}-${cfg.id}`)
   args.push('--threads', String(Math.max(1, Math.floor(cfg.threads))))
   if (opts.cpuLimit) args.push('--cpu-limit', String(Math.round(opts.cpuLimit)))
-  if (cfg.fileSizeLimit) args.push('--file-size-limit', cfg.fileSizeLimit)
+  const sizeLimit = cfg.fileSizeLimit ?? (mode === 'filescan' ? DEEP_FILE_SIZE_LIMIT : undefined)
+  if (sizeLimit) args.push('--file-size-limit', sizeLimit)
   for (const e of cfg.excludePaths) args.push('--exclude-path', e)
   args.push('--output-directory', cfg.outputDir)
   // Every output gets an explicit file name, so this application knows where each one is without guessing: THOR's own default

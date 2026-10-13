@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
 import { formatDuration } from '../shared/format'
+import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
 import { clampThreads, cpuCeiling } from '../shared/resources'
 import { toLevels } from '../shared/workers'
 import type {
@@ -222,7 +223,11 @@ export class RunManager extends EventEmitter {
         this.queue.shift()
         continue
       }
-      if (this.activeCount() >= Math.max(1, s.maxConcurrent)) break
+      // Without lab mode THOR runs one scan at a time (it refuses to start a second instance), so such a scan waits until nothing else
+      // runs, and nothing starts while it runs. Lab scans share the computer up to the concurrency limit.
+      const active = this.activeCount()
+      const alone = runsAlone(h.summary.config) || [...this.runs.values()].some((x) => ACTIVE.includes(x.summary.state) && runsAlone(x.summary.config))
+      if (alone ? active > 0 : active >= Math.max(1, s.maxConcurrent)) break
       this.queue.shift()
       this.start(h).catch((e) => this.fail(h, `Could not start the scan: ${e?.message ?? e}`))
     }
@@ -431,6 +436,17 @@ export class RunManager extends EventEmitter {
         this.setState(h, 'Cancelled')
       } else if (code !== 0) {
         h.summary.partial = h.store.size > 0
+        if (h.issues.some((i) => ALREADY_RUNNING.test(i.message))) {
+          // THOR's own message says only that. Without lab mode it runs one scan at a time, so the other instance is probably a scan
+          // started outside this application.
+          this.addIssue(h, {
+            origin: 'launcher',
+            level: 'Error',
+            message: 'Another THOR scan is running on this computer, so this one could not start.',
+            detail: 'Without a Forensic Lab license THOR runs one scan at a time. This application starts its scans one after the other; the other scan was started elsewhere. Wait until it has finished, then start this scan again.',
+            time: new Date().toISOString()
+          })
+        }
         if (h.issues.length === 0) {
           this.addIssue(h, { origin: 'process', level: 'Error', message: `THOR exited with code ${code ?? signal}. See Diagnostics for the process output.`, time: new Date().toISOString() })
         }

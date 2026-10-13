@@ -1,0 +1,225 @@
+import { afterEach, describe, expect, it } from 'vitest'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { findBinary, getThorInfo, isLite, knownLicense, licenseProbe, parseManifest, probeLicenses } from '../src/main/thor'
+
+// docs/manifest.yml of the THOR 11.0.0-rc.1 packages for macOS (the Lite one says `lite: true`).
+const LITE_MANIFEST = `version: 11.0.0-rc.1
+os: darwin
+executables:
+    thor:
+        - path: thor-lite-macosx
+          arch:
+            - amd64
+            - arm64
+    thor_util:
+        - path: thor-lite-util
+          arch:
+            - amd64
+            - arm64
+    thunderstorm: []
+min_os_version: 11.0.0
+required_license_specials: []
+lite: true
+package_name: thor-lite-macos
+`
+const FULL_MANIFEST = LITE_MANIFEST.replace('thor-lite-macosx', 'thor-macosx').replace('thor-lite-util', 'thor-util').replace('lite: true', 'lite: false').replace('thor-lite-macos', 'thor-macos')
+
+describe('package manifest', () => {
+  it('reads the edition and the executable of a THOR Lite package', () => {
+    expect(parseManifest(LITE_MANIFEST)).toEqual({ version: '11.0.0-rc.1', os: 'darwin', lite: true, packageName: 'thor-lite-macos', thor: 'thor-lite-macosx' })
+  })
+  it('reads a full package', () => {
+    const m = parseManifest(FULL_MANIFEST)
+    expect(m).toMatchObject({ lite: false, packageName: 'thor-macos', thor: 'thor-macosx' })
+  })
+  it('copes with a manifest that says nothing', () => {
+    expect(parseManifest('')).toEqual({ version: undefined, os: undefined, lite: undefined, packageName: undefined, thor: undefined })
+  })
+  it('copes with quotes and Windows line ends', () => {
+    const m = parseManifest('os: "windows"\r\nexecutables:\r\n    thor:\r\n        - path: "thor64.exe"\r\nlite: false\r\n')
+    expect(m).toMatchObject({ os: 'windows', thor: 'thor64.exe', lite: false })
+  })
+})
+
+const dirs: string[] = []
+const FAKE = path.join(__dirname, 'helpers', 'fake-license-thor.cjs')
+
+/** A THOR folder whose executable is the license simulation, with a license file and optionally a manifest. */
+function folder(opts: { exe?: string; manifest?: string; license?: boolean } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-lic-'))
+  dirs.push(dir)
+  fs.writeFileSync(path.join(dir, opts.exe ?? 'thor-macosx'), `#!/bin/sh\nexec node ${JSON.stringify(FAKE)} "$@"\n`, { mode: 0o755 })
+  if (opts.manifest) {
+    fs.mkdirSync(path.join(dir, 'docs'))
+    fs.writeFileSync(path.join(dir, 'docs', 'manifest.yml'), opts.manifest)
+  }
+  if (opts.license !== false) fs.writeFileSync(path.join(dir, 'a.lic'), 'license')
+  return dir
+}
+const callsFile = () => path.join(os.tmpdir(), `fake-license-calls-${process.pid}.log`)
+const calls = (): string[][] => {
+  try {
+    return fs.readFileSync(callsFile(), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  } catch {
+    return []
+  }
+}
+const license = (kind: string) => {
+  process.env.FAKE_LICENSE = kind
+  process.env.FAKE_CALLS_FILE = callsFile()
+}
+
+afterEach(() => {
+  delete process.env.FAKE_LICENSE
+  delete process.env.FAKE_CALLS_FILE
+  fs.rmSync(callsFile(), { force: true })
+  for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
+})
+
+describe.skipIf(process.platform === 'win32')('finding THOR', () => {
+  it('finds the executable named in the manifest, and the Lite names without one', () => {
+    const lite = folder({ exe: 'thor-lite-macosx', manifest: LITE_MANIFEST })
+    expect(findBinary(lite)).toBe(path.join(lite, 'thor-lite-macosx'))
+    const bare = folder({ exe: 'thor-lite-macosx' })
+    expect(findBinary(bare)).toBe(path.join(bare, 'thor-lite-macosx'))
+    const linux = folder({ exe: 'thor-lite-linux-64' })
+    expect(findBinary(linux)).toBe(path.join(linux, 'thor-lite-linux-64'))
+  })
+  it('never takes a backup copy or the utility for THOR', () => {
+    const dir = folder({ exe: 'thor-macosx' })
+    fs.writeFileSync(path.join(dir, 'thor-macosx-backup'), '')
+    fs.writeFileSync(path.join(dir, 'thor-util'), '')
+    expect(findBinary(dir)).toBe(path.join(dir, 'thor-macosx'))
+    const onlyUtil = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-lic-'))
+    dirs.push(onlyUtil)
+    fs.writeFileSync(path.join(onlyUtil, 'thor-lite-util'), '')
+    expect(findBinary(onlyUtil)).toBeUndefined()
+  })
+  it('knows THOR Lite from the manifest, or from the name of the executable', () => {
+    expect(isLite(folder({ exe: 'thor-lite-macosx', manifest: LITE_MANIFEST }))).toBe(true)
+    expect(isLite(folder({ manifest: FULL_MANIFEST }))).toBe(false)
+    // the manifest wins over the name
+    expect(isLite(folder({ exe: 'thor-lite-macosx', manifest: FULL_MANIFEST }), 'thor-lite-macosx')).toBe(false)
+    expect(isLite(folder({ exe: 'thor-lite-macosx' }), 'thor-lite-macosx')).toBe(true)
+    expect(isLite(folder(), 'thor-macosx')).toBe(false)
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('asking THOR what the license covers', () => {
+  it('a Forensic Lab license covers everything and takes a single start', async () => {
+    license('lab')
+    const r = await probeLicenses(folder())
+    expect(r).toMatchObject({ usable: true, scanMode: 'lab', capabilities: { lab: true, hostname: true, pathRemap: true, fileScan: true, auditTrail: true, reasons: {} } })
+    expect(calls()).toHaveLength(1)
+    const a = calls()[0]
+    expect(a).toEqual(expect.arrayContaining(['--lab', '--overwrite-hostname', '--path-remap']))
+  })
+
+  it('THOR Lite: no lab mode, no host name, no original locations, no audit trail, but file scans work', async () => {
+    license('lite')
+    const r = await probeLicenses(folder())
+    expect(r.usable).toBe(true)
+    expect(r.scanMode).toBe('filescan')
+    expect(r.capabilities).toMatchObject({ lab: false, hostname: false, pathRemap: false, fileScan: true, auditTrail: false })
+    // THOR's own reason, first sentence only
+    expect(r.capabilities?.reasons.lab).toBe("The current license type doesn't allow lab mode scans.")
+    expect(r.capabilities?.reasons.hostname).toBe("The current license type doesn't allow setting the hostname.")
+    expect(r.capabilities?.reasons.pathRemap).toBe("The current license type doesn't allow virtual mapping.")
+    // Refusing a flag is not a rejected license: the license is fine, so nothing is listed as rejected.
+    expect(r.licenses).toEqual([])
+    // the plain file scan that proves it works uses the presets of lab mode
+    const last = calls().at(-1)!
+    expect(last).toEqual(expect.arrayContaining(['-a', 'Filescan', '--deep', '--no-resource-check', '--cross-platform-paths', '--no-thordb']))
+    expect(last).not.toContain('--lab')
+  })
+
+  it('a license that covers the host name rewrite but not lab mode is found out flag by flag', async () => {
+    license('hostname')
+    const r = await probeLicenses(folder())
+    expect(r.scanMode).toBe('filescan')
+    expect(r.capabilities).toMatchObject({ lab: false, hostname: true, pathRemap: false, fileScan: true })
+    expect(r.capabilities?.reasons.hostname).toBeUndefined()
+  })
+
+  it('an expired license is rejected with THOR’s reason and nothing can be started', async () => {
+    license('none')
+    const r = await probeLicenses(folder())
+    expect(r.usable).toBe(false)
+    expect(r.scanMode).toBeUndefined()
+    expect(r.capabilities).toMatchObject({ lab: false, fileScan: false })
+    expect(r.licenses.map((l) => l.reason)).toEqual(['The license has expired.'])
+  })
+
+  it('says it could not tell while another THOR instance holds the scan lock', async () => {
+    license('busy')
+    const r = await probeLicenses(folder())
+    expect(r).toMatchObject({ busy: true, usable: false })
+    expect(r.capabilities).toBeUndefined()
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('the license answer is kept', () => {
+  it('asks THOR once per executable and set of license files', async () => {
+    license('lite')
+    const dir = folder()
+    const first = await licenseProbe(dir)
+    const started = calls().length
+    expect(started).toBeGreaterThan(1)
+    expect(knownLicense(dir)).toEqual(first)
+    expect(await licenseProbe(dir)).toEqual(first)
+    expect(calls()).toHaveLength(started)
+    // concurrent callers share one probe
+    const dir2 = folder()
+    const [a, b] = await Promise.all([licenseProbe(dir2), licenseProbe(dir2)])
+    expect(a).toEqual(b)
+    expect(calls()).toHaveLength(started * 2)
+  })
+
+  it('asks again when told to, and when a license file arrives', async () => {
+    license('lab')
+    const dir = folder({ license: false })
+    await licenseProbe(dir)
+    expect(calls()).toHaveLength(1)
+    await licenseProbe(dir, true)
+    expect(calls()).toHaveLength(2)
+    fs.writeFileSync(path.join(dir, 'new.lic'), 'license')
+    expect(knownLicense(dir)).toBeUndefined() // the old answer is about other files
+    await licenseProbe(dir)
+    expect(calls()).toHaveLength(3)
+  })
+
+  it('does not replace a real answer with "busy"', async () => {
+    license('lite')
+    const dir = folder()
+    const real = await licenseProbe(dir)
+    process.env.FAKE_LICENSE = 'busy'
+    const again = await licenseProbe(dir, true)
+    expect(again).toEqual(real)
+    expect(again.busy).toBeUndefined()
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('information about the THOR folder', () => {
+  it('reports the edition, the mode and what the license covers', async () => {
+    license('lite')
+    const dir = folder({ exe: 'thor-lite-macosx', manifest: LITE_MANIFEST })
+    const before = await getThorInfo(dir, false)
+    expect(before).toMatchObject({ ok: true, lite: true, packageName: 'thor-lite-macos', version: '11.0.0-fake' })
+    expect(before.capabilities).toBeUndefined() // not asked yet: no THOR run for a plain look
+    expect(before.licenseUsable).toBeUndefined()
+    const info = await getThorInfo(dir, true)
+    expect(info).toMatchObject({ licenseUsable: true, scanMode: 'filescan', licenseFiles: ['a.lic'] })
+    expect(info.capabilities?.lab).toBe(false)
+    // later plain looks carry the answer along
+    expect(await getThorInfo(dir, false)).toMatchObject({ scanMode: 'filescan', licenseUsable: true })
+  })
+
+  it('does not call a license unusable when THOR could not be asked', async () => {
+    license('busy')
+    const info = await getThorInfo(folder(), true)
+    expect(info.ok).toBe(true)
+    expect(info.licenseUsable).toBeUndefined()
+  })
+})

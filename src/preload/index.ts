@@ -5,7 +5,7 @@ const call = (ch: string, ...a: unknown[]) => ipcRenderer.invoke(ch, ...a)
 contextBridge.exposeInMainWorld('lab', {
   getSettings: () => call('settings:get'),
   setSettings: (s: unknown) => call('settings:set', s),
-  thorInfo: (withLicenses: boolean) => call('thor:info', withLicenses),
+  thorInfo: (withLicenses: boolean, force?: boolean) => call('thor:info', withLicenses, force),
   pickFolder: (title: string) => call('dialog:folder', title),
   pickLicense: () => call('dialog:lic'),
   importLicense: (f: string) => call('license:import', f),
