@@ -1,0 +1,91 @@
+import type { PathMapping, TargetOs } from './types'
+
+/**
+ * What the New scan page keeps for the next visit. The fields stay as they are typed (text, not numbers), so a half-typed value comes
+ * back as it was. It is the form, not a scan: the page turns it into a ScanDraft when the person starts one.
+ */
+export interface ScanForm {
+  host: string
+  roots: string[]
+  mappings: PathMapping[]
+  targetOs: TargetOs
+  threads: string
+  sizeLimit: string
+  excludes: string
+  /** Set only when the person chose differently from the default in Settings; null follows Settings, also when that default changes later. */
+  audit: boolean | null
+}
+
+/** The part of Storage this needs, so tests do not need a browser. */
+export interface KeyValueStore {
+  getItem(key: string): string | null
+  setItem(key: string, value: string): void
+  removeItem(key: string): void
+}
+
+export const SCAN_FORM_KEY = 'thorlab.newScan'
+/** Bump when the stored shape changes in a way parseScanForm cannot read; the old value is then ignored. */
+const VERSION = 1
+const TARGET_OS: readonly TargetOs[] = ['auto', 'Windows', 'Linux']
+
+export const emptyScanForm = (): ScanForm => ({ host: '', roots: [''], mappings: [], targetOs: 'auto', threads: '', sizeLimit: '', excludes: '', audit: null })
+
+const blank = (s: string) => s.trim() === ''
+
+/** Nothing has been entered: there is nothing to keep and nothing for "Clear form" to clear. */
+export const isEmptyForm = (f: ScanForm) =>
+  blank(f.host) && f.roots.every(blank) && f.mappings.every((m) => blank(m.current) && blank(m.original)) && f.targetOs === 'auto' && blank(f.threads) && blank(f.sizeLimit) && blank(f.excludes) && f.audit === null
+
+/** Something in the Advanced section differs from the default, so that section must not stay closed over it (exclusions reduce what a scan covers). */
+export const hasAdvancedValues = (f: ScanForm) => f.targetOs !== 'auto' || !blank(f.threads) || !blank(f.sizeLimit) || !blank(f.excludes) || f.audit !== null
+
+const text = (x: unknown) => (typeof x === 'string' ? x : '')
+const isMapping = (x: unknown): x is PathMapping => !!x && typeof x === 'object' && typeof (x as PathMapping).current === 'string' && typeof (x as PathMapping).original === 'string'
+
+/**
+ * Reads what serializeScanForm wrote. A value from another version, damaged or edited by hand never breaks the page: it is dropped
+ * field by field, and without anything usable the result is undefined.
+ */
+export function parseScanForm(raw: string | null | undefined): ScanForm | undefined {
+  if (!raw) return undefined
+  let v: any
+  try {
+    v = JSON.parse(raw)
+  } catch {
+    return undefined
+  }
+  if (!v || typeof v !== 'object' || v.version !== VERSION) return undefined
+  const roots: string[] = Array.isArray(v.roots) ? v.roots.filter((r: unknown): r is string => typeof r === 'string') : []
+  const form: ScanForm = {
+    host: text(v.host),
+    roots: roots.length > 0 ? roots : [''],
+    mappings: Array.isArray(v.mappings) ? v.mappings.filter(isMapping).map((m: PathMapping) => ({ current: m.current, original: m.original })) : [],
+    targetOs: TARGET_OS.includes(v.targetOs) ? v.targetOs : 'auto',
+    threads: text(v.threads),
+    sizeLimit: text(v.sizeLimit),
+    excludes: text(v.excludes),
+    audit: typeof v.audit === 'boolean' ? v.audit : null
+  }
+  return isEmptyForm(form) ? undefined : form
+}
+
+export const serializeScanForm = (f: ScanForm) => JSON.stringify({ version: VERSION, ...f })
+
+/** What was kept last time, or undefined (nothing, nothing usable, or storage that cannot be read). */
+export function loadScanForm(store: Pick<KeyValueStore, 'getItem'>): ScanForm | undefined {
+  try {
+    return parseScanForm(store.getItem(SCAN_FORM_KEY))
+  } catch {
+    return undefined
+  }
+}
+
+/** Keeps the form for the next visit; an empty form removes what was kept. A failing write is not worth interrupting anyone for. */
+export function saveScanForm(store: KeyValueStore, form: ScanForm): void {
+  try {
+    if (isEmptyForm(form)) store.removeItem(SCAN_FORM_KEY)
+    else store.setItem(SCAN_FORM_KEY, serializeScanForm(form))
+  } catch {
+    /* optional */
+  }
+}
