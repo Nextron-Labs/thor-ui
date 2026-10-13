@@ -5,7 +5,7 @@ copyright: Copyright © Nextron Systems
 
 directories:
   output: dist
-  buildResources: build # app icons go here (icon.ico, icon.icns, icon.png); the default Electron icon is used until then
+  buildResources: build # app icons: icon.icns, icon.ico and icons/*.png, made by scripts/make-icons.mjs (docs/releasing.md)
 
 files:
   - out/**
