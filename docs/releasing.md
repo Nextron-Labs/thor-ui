@@ -98,8 +98,18 @@ node scripts/portable-check.mjs "/tmp/unfused/mac-arm64/THOR Forensic Lab.app/Co
 ```
 
 Cross-building from macOS works for the Linux `zip` and the Windows `zip`; the AppImage and the Windows portable `.exe` need their
-own OS (or an x86 Mac). App icons are not set yet: put `icon.ico`, `icon.icns` and `icon.png` in `build/` (approved Nextron artwork)
-and electron-builder picks them up.
+own OS (or an x86 Mac).
+
+## App icons
+
+electron-builder takes the icons from `build/` as they are: `icon.icns` (macOS), `icon.ico` (Windows: the exe and the portable exe) and
+`icons/<size>x<size>.png` (Linux: they go into the AppImage). The app also shows `icons/512x512.png` as its window icon on Linux and
+Windows. All of them are generated from `build/icon-source.png` by `node scripts/make-icons.mjs` (ImageMagick 7 and, for the `.icns`,
+macOS's `iconutil`). Run it only when the artwork changes and commit the results. macOS gets a rounded shape with margin and shadow
+(its icon grid); Windows and Linux fill their canvas.
+
+A Linux executable cannot carry an icon the way a Windows `.exe` does. The AppImage holds its icon (`.DirIcon`) for the launchers and
+file managers that read it, and the unpacked Linux `.zip` has none.
 
 ## Validation before publishing a draft (real hardware, real THOR)
 

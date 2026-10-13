@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -14,8 +14,9 @@ import { install, installForLicenseFile } from './setup'
 import { findBinary, getThorInfo, importLicenseFile, killHelpers, licenseProbe } from './thor'
 import { UPDATE_URL } from './update'
 import { cpuCores } from './usage'
+import windowIconFile from '../../build/icons/512x512.png?asset'
 
-const launch = { platform: process.platform, execPath: process.execPath, env: process.env }
+const launch ={ platform: process.platform, execPath: process.execPath, env: process.env }
 const smoke = smokeFile(process.argv)
 
 /**
@@ -164,6 +165,18 @@ let win: BrowserWindow | null = null
 let runs: RunManager
 let quitting = false
 
+/**
+ * The window and taskbar icon on Linux and Windows (macOS shows the icon of the app bundle). It is read into memory because the
+ * file sits inside the app archive when packaged; without it the window keeps the default icon.
+ */
+function windowIcon() {
+  try {
+    return nativeImage.createFromBuffer(fs.readFileSync(windowIconFile))
+  } catch {
+    return undefined
+  }
+}
+
 async function createWindow() {
   win = new BrowserWindow({
     width: 1280,
@@ -173,6 +186,7 @@ async function createWindow() {
     show: !process.env.THORLAB_E2E_HIDDEN && !smoke,
     backgroundColor: '#080F14',
     title: 'THOR Forensic Lab',
+    icon: windowIcon(),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
