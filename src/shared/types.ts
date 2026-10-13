@@ -430,6 +430,8 @@ export interface ThorInfo {
   scanMode?: ScanMode
   /** Names of the .lic files in the THOR folder (found without running THOR). */
   licenseFiles?: string[]
+  /** Set when this folder was filled by the app's own download. */
+  download?: DownloadRecord
   workstationHostname: string
 }
 
@@ -462,12 +464,25 @@ export interface SetupProgress {
   total?: number
 }
 
+/** What the update server handed out when THOR was downloaded into a folder. It is kept in that folder, so it outlives the session. */
+export interface DownloadRecord {
+  /** The update server's product name, e.g. thor-macos or thor-lite-macos. */
+  product: string
+  /** Its display name, e.g. "THOR for MacOS". */
+  name?: string
+  version?: string
+  /** The channel it came from: techpreview or development. */
+  channel: string
+  /** When it was downloaded (ISO time). */
+  at: string
+}
+
 export interface SetupResult {
   thorDir: string
   licenseFile: string
   /** Set when the THOR program was downloaded too. */
   /** Which download the update server accepted the license for. */
-  program?: { product: string; name?: string; version?: string; channel: string }
+  program?: DownloadRecord
 }
 
 export interface Capabilities {

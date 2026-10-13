@@ -2,7 +2,8 @@
 // stand-ins (the app is pointed at them with THORLAB_PORTAL_URL / THORLAB_UPDATE_URL, honoured by unpackaged builds only) and the
 // downloaded THOR is a shell script, so nothing leaves this machine and no contract is used.
 // Two flows: an API key (license from the portal, then THOR), and a license file the user already has (THOR for that license).
-// The stand-in update server only accepts THOR Lite from tech preview, so THOR is tried and refused first.
+// The stand-in update server only has THOR Lite, and only in the development release (as with the real one, THOR 11 is not in
+// the tech preview yet): the flows tick "Development release", and one flow leaves it off and must fail without asking development.
 // Usage: node scripts/e2e-setup.mjs [screenshot-dir]
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -28,14 +29,19 @@ if ! ls "$D"/*.lic >/dev/null 2>&1; then
 fi
 [ -n "$J" ] && printf '%s\\n' '{"type":"THOR message","meta":{"time":"2026-10-12T15:00:00+02:00","level":"Info","module":"Init","scan_id":"x","hostname":"h"},"message":"Scan Information","fields":{},"log_version":"v3.0.0"}' >> "$J"
 exit 0`
-const zip = await new Promise((resolve) => {
-  const z = new yazl.ZipFile()
-  for (const n of ['thor-macosx', 'thor-linux-64']) z.addBuffer(Buffer.from(thor), `thor/${n}`, { mode: 0o100755 })
-  z.addBuffer(Buffer.from('sig'), 'thor/signatures/a.sig')
-  const parts = []
-  z.outputStream.on('data', (c) => parts.push(c)).on('end', () => resolve(Buffer.concat(parts)))
-  z.end()
-})
+const crashing = `#!/bin/sh
+echo "SIGSEGV: segmentation violation"
+exit 2`
+const buildZip = (script) =>
+  new Promise((resolve) => {
+    const z = new yazl.ZipFile()
+    for (const n of ['thor-macosx', 'thor-linux-64']) z.addBuffer(Buffer.from(script), `thor/${n}`, { mode: 0o100755 })
+    z.addBuffer(Buffer.from('sig'), 'thor/signatures/a.sig')
+    const parts = []
+    z.outputStream.on('data', (c) => parts.push(c)).on('end', () => resolve(Buffer.concat(parts)))
+    z.end()
+  })
+let zip = await buildZip(thor)
 
 const hits = []
 const askedList = []
@@ -53,10 +59,10 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/api/v2/products/download') {
     if (url.searchParams.get('lic') !== MD5) return res.writeHead(401).end('{"message":"Invalid license"}')
-    // This license is only valid for THOR Lite, and only on the tech preview channel.
+    // This license is only valid for THOR Lite, and THOR 11 is only in the development release.
     const asked = `${url.searchParams.get('product')}|${url.searchParams.get('channel')}`
     askedList.push(asked)
-    if (asked !== 'thor-lite-macos|techpreview') return res.writeHead(401).end('{"message":"License not valid for this product"}')
+    if (asked !== 'thor-lite-macos|development') return res.writeHead(401).end('{"message":"License not valid for this product"}')
     // Slow enough for the progress bar to be seen.
     res.writeHead(200, { 'x-version': '11.0.0-rc.1', 'x-pretty-name': 'THOR Lite for MacOS', 'content-length': String(zip.length) })
     res.write(zip.subarray(0, 100))
@@ -76,7 +82,7 @@ const checkFolder = (sb) => {
   console.log('asked      :', askedList.splice(0).join(' , '))
 }
 
-async function flow(name, drive) {
+async function flow(name, drive, { ready = true, verify } = {}) {
   const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: '' } })
   const { app, page } = await launch(sb, { env: { THORLAB_PORTAL_URL: `${base}/portal`, THORLAB_UPDATE_URL: base } })
   console.log(`--- ${name}`)
@@ -85,10 +91,19 @@ async function flow(name, drive) {
     const snap = (n) => shots && page.screenshot({ path: path.join(shots, `setup-${name}-${n}.png`) })
     await page.waitForSelector('.dialog--setup')
     await drive({ app, page, sb, snap })
-    await waitFor(async () => (await page.locator('.setupstep--done').count()) === 2, { timeout: 30000, label: 'both steps done' })
+    if (verify) {
+      await verify({ page, snap })
+      return true
+    }
+    if (ready) await waitFor(async () => (await page.locator('.setupstep--done').count()) === 2, { timeout: 30000, label: 'both steps done' })
+    else await page.waitForSelector('.setupstep--problem', { timeout: 30000 })
     await sleep(300)
-    await snap('ready')
-    console.log('shown      :', (await page.locator('.setupstep__body .meta').first().textContent()))
+    await snap(ready ? 'ready' : 'crashed')
+    const step1 = (await page.locator('.setupstep').first().innerText()).replace(/\s+/g, ' ')
+    console.log('step 1     :', step1)
+    if (!step1.includes('Downloaded THOR Lite for MacOS 11.0.0-rc.1 (development release)')) throw new Error('the download is not shown')
+    if (!step1.includes(path.join(sb.user, 'THOR'))) throw new Error('the location is not shown')
+    if (!ready && !step1.includes('did not start: SIGSEGV')) throw new Error('the failure is not shown')
     checkFolder(sb)
     if (page.errors.length) throw new Error(`renderer errors: ${page.errors.join('; ')}`)
     return true
@@ -111,7 +126,10 @@ const ok = [
     await page.fill('.portalsetup input[type=password]', KEY)
     await page.click('text=Look up')
     await page.waitForSelector('.portalsetup__contracts')
+    console.log('location   :', (await page.locator('.downloadopts .meta').first().innerText()).replace(/\s+/g, ' '))
     console.log('contract   :', (await page.textContent('.portalsetup__contracts')).replace(/\s+/g, ' '))
+    await page.getByLabel('Development release').first().check()
+    console.log('location   :', (await page.locator('.downloadopts .meta').first().innerText()).replace(/\s+/g, ' '))
     await snap('contract')
     await page.click('text=Issue and get license and THOR')
     await page.waitForSelector('.portalsetup .progress')
@@ -124,11 +142,51 @@ const ok = [
     await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }) }, lic)
     await page.click('text=Choose license file…')
     await page.waitForSelector('text=Download THOR for this license')
+    await page.getByLabel('Development release').first().check()
     await snap('chosen')
     await page.click('text=Download THOR for this license')
     await page.waitForSelector('.portalsetup .progress')
     await snap('downloading')
-  })
+  }),
+  // A THOR that crashes at start (as a broken build does): the folder step still says what was downloaded and where it is.
+  await (async () => {
+    zip = await buildZip(crashing)
+    return flow(
+      'crash',
+      async ({ app, page, sb }) => {
+        const lic = path.join(sb.base, 'my-own.lic')
+        fs.writeFileSync(lic, LIC)
+        await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }) }, lic)
+        await page.click('text=Choose license file…')
+        await page.getByLabel('Development release').first().check()
+        await page.click('text=Download THOR for this license')
+      },
+      { ready: false }
+    )
+  })(),
+  // The development release is not ticked: only the tech preview is asked, and the message says what to do.
+  await flow(
+    'unticked',
+    async ({ app, page, sb }) => {
+      const lic = path.join(sb.base, 'my-own.lic')
+      fs.writeFileSync(lic, LIC)
+      await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }) }, lic)
+      await page.click('text=Choose license file…')
+      await page.click('text=Download THOR for this license')
+    },
+    {
+      verify: async ({ page, snap }) => {
+        await page.waitForSelector('.portalsetup .status--err', { timeout: 30000 })
+        const msg = (await page.locator('.portalsetup .status--err').last().innerText()).replace(/\s+/g, ' ')
+        console.log('error      :', msg)
+        await snap('error')
+        if (!msg.includes('tick “Development release”')) throw new Error('the hint is missing')
+        const asked = askedList.splice(0)
+        console.log('asked      :', asked.join(' , '))
+        if (asked.some((a) => a.endsWith('|development'))) throw new Error('the development release was asked without being chosen')
+      }
+    }
+  )
 ].every(Boolean)
 server.close()
 process.exit(ok ? 0 : 1)

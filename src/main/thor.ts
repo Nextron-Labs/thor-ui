@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { ALREADY_RUNNING } from '../shared/mode'
-import type { LicenseCapabilities, LicenseInfo, ScanMode, ThorInfo } from '../shared/types'
+import type { DownloadRecord, LicenseCapabilities, LicenseInfo, ScanMode, ThorInfo } from '../shared/types'
 import { FILESCAN_PRESETS } from './args'
 
 /** What docs/manifest.yml of a THOR package says. THOR Lite packages say `lite: true`. */
@@ -207,6 +207,23 @@ export function listLicenseFiles(thorDir: string): string[] {
   }
 }
 
+const DOWNLOAD_RECORD = '.thorlab-download.json'
+
+/** Remembers in the THOR folder which download it holds. */
+export function writeDownloadRecord(thorDir: string, r: DownloadRecord) {
+  fs.writeFileSync(path.join(thorDir, DOWNLOAD_RECORD), JSON.stringify(r, null, 2))
+}
+
+/** The download that filled this folder, when the app did it. */
+export function readDownloadRecord(thorDir: string): DownloadRecord | undefined {
+  try {
+    const r = JSON.parse(fs.readFileSync(path.join(thorDir, DOWNLOAD_RECORD), 'utf8'))
+    return typeof r?.product === 'string' && typeof r?.channel === 'string' ? { product: r.product, name: r.name, version: r.version, channel: r.channel, at: String(r.at ?? '') } : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** What the answer depends on: the executable and the license files (a license that is imported or renewed must be asked about again). */
 function probeKey(thorDir: string, bin: string): string {
   const stamp = (f: string) => {
@@ -260,10 +277,11 @@ export async function licenseProbe(thorDir: string, force = false): Promise<Prob
 export async function getThorInfo(thorDir: string, withLicenses: boolean, force = false): Promise<ThorInfo> {
   const workstationHostname = os.hostname()
   const licenseFiles = thorDir ? listLicenseFiles(thorDir) : []
+  const download = thorDir ? readDownloadRecord(thorDir) : undefined
   const bin = thorDir ? findBinary(thorDir) : undefined
-  if (!bin) return { ok: false, error: thorDir ? 'No THOR executable found in the selected folder' : 'No THOR folder has been chosen yet', licenses: [], licenseFiles, workstationHostname }
+  if (!bin) return { ok: false, error: thorDir ? 'No THOR executable found in the selected folder' : 'No THOR folder has been chosen yet', licenses: [], licenseFiles, download, workstationHostname }
   const v = await capture(bin, ['--version'], thorDir, 20_000)
-  if (v.code !== 0) return { ok: false, binary: bin, error: `THOR did not start: ${v.out.split('\n')[0]}`, licenses: [], licenseFiles, workstationHostname }
+  if (v.code !== 0) return { ok: false, binary: bin, error: `THOR did not start: ${v.out.split('\n')[0]}`, licenses: [], licenseFiles, download, workstationHostname }
   // Without licenses=true THOR is not started for the license: the answer of an earlier check is attached when there is one.
   const probe = withLicenses ? await licenseProbe(thorDir, force) : knownLicense(thorDir)
   const manifest = readManifest(thorDir)
@@ -279,6 +297,7 @@ export async function getThorInfo(thorDir: string, withLicenses: boolean, force 
     capabilities: probe?.capabilities,
     scanMode: probe?.scanMode,
     licenseFiles,
+    download,
     workstationHostname
   }
 }
