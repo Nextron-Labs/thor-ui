@@ -78,6 +78,22 @@ triage scope of eight folders (Users\\Public, Downloads and Temp of the user, Te
 the whole drive. THOR walks files at about 100 per second through macOS's read-only NTFS driver before it starts scanning, so the 283,000
 files of this drive would take over an hour; the eight folders (2,654 files) take about two minutes. Start from that script for your own image.
 
+## Publishing the video
+The README shows the video with GitHub's own player, which appears only for a file uploaded to GitHub: a bare
+`https://github.com/user-attachments/assets/<id>` link alone on a line. The video is not in the repository. To replace it after a new recording:
+
+1. Make the upload copy. The recording fades in from black and the player's thumbnail is the first frame, so the copy starts 0.6 s in.
+   It is also scaled to 720p to stay under the 10 MB limit of a free plan:
+   ```bash
+   ffmpeg -ss 0.6 -i demo/out/<video>.mp4 -map 0:v:0 -map_chapters -1 -an \
+     -vf scale=1280:720:flags=lanczos -c:v libx264 -preset slow -crf 27 -tune animation \
+     -pix_fmt yuv420p -movflags +faststart demo/out/thor-ui-demo-github.mp4
+   ```
+2. Upload it. Drag the file into the README editor or into any comment box on github.com (the link appears in the text box; you need not post
+   anything), or use GitHub CLI 2.99 or newer, which uploads with your token and writes the link into a comment:
+   `gh pr comment <number> --attach demo/out/thor-ui-demo-github.mp4` (needs push access to the repository).
+3. Put the new link on a line of its own in the README, in place of the old one.
+
 ## Tips
 - `--preview --from 5` is the quick way to rework one scene.
 - A scan that stalls on one huge archive makes a dull video: exclude it (`--exclude`) or choose other evidence. The thread table in the
