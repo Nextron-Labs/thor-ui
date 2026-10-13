@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { SetupError } from './portal'
+import { reason, SetupError } from './portal'
 
 export const UPDATE_URL = 'https://update1.nextron-systems.com'
 
@@ -75,7 +75,7 @@ export async function downloadProgram(o: DownloadOptions): Promise<DownloadedPro
         r = await fetch(url, { signal: o.signal })
       } catch (e) {
         if (o.signal?.aborted) throw e
-        throw new SetupError(`The update server could not be reached (${(e as Error).message}).`)
+        throw new SetupError(`The update server could not be reached (${reason(e)}).`)
       }
       if (!r.ok) {
         const body = (await r.json().catch(() => undefined)) as { message?: string; detailed?: string } | undefined

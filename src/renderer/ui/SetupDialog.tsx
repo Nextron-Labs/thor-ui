@@ -6,7 +6,7 @@ import { useLab, useLicenseView } from '../lib/store'
 import { Button } from './Button'
 import { Ic } from './Ic'
 import { LicenseFirst } from './LicenseFirst'
-import { DownloadedLine, DownloadOptions, PortalSetup } from './PortalSetup'
+import { DownloadedLine, DownloadOptions, LicenseOriginNote, PortalSetup } from './PortalSetup'
 
 function Step({ n, state, title, children }: { n: number; state: 'done' | 'todo' | 'busy' | 'problem'; title: string; children: ReactNode }) {
   return (
@@ -160,6 +160,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
             ) : licenseOk ? (
               <>
                 <p>THOR accepted the license for this workstation{host ? ` (${host})` : ''}.</p>
+                <LicenseOriginNote />
                 {view.mode === 'lab' && <p className="meta">It includes Forensic Lab mode.</p>}
                 {view.mode === 'filescan' && <p className="meta">{view.lite ? 'THOR Lite' : 'This license'} does not include Forensic Lab mode: scans run in file scan mode, one at a time.</p>}
               </>

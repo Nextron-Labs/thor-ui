@@ -449,10 +449,12 @@ export interface ContractChoice {
 /** What the Customer Portal knows about this workstation, found with an API key. */
 export interface PortalLookup {
   hostname: string
-  /** A usable Forensic Lab license that already exists for this host name: downloading it uses no contract capacity. */
-  license?: { id: string; expires?: string; contract?: string }
+  /** A usable Forensic Lab license that was already issued for this host name: downloading it uses no contract capacity. */
+  license?: { id: string; /** When it was issued (ISO time). */ issued?: string; /** When it ends (ISO time). */ expires?: string; contract?: string }
   /** Where a new license could be issued (empty when `license` exists, or when no contract qualifies). */
   contracts: ContractChoice[]
+  /** Why no existing license was used, when licenses were found that cannot be (expired, disabled, not a Forensic Lab license, …). */
+  notes?: string[]
 }
 
 /** Which license to fetch: an existing one, or a new one issued on a contract (uses one license of the contract). */
@@ -477,11 +479,21 @@ export interface DownloadRecord {
   at: string
 }
 
+/** Where a license from the Customer Portal came from. */
+export interface PortalLicenseInfo {
+  id: string
+  /** It had been issued before: nothing was used up on the contract. */
+  reused: boolean
+  issued?: string
+  expires?: string
+}
+
 export interface SetupResult {
   thorDir: string
   licenseFile: string
-  /** Set when the THOR program was downloaded too. */
-  /** Which download the update server accepted the license for. */
+  /** Set by the Customer Portal flow. */
+  license?: PortalLicenseInfo
+  /** Set when the THOR program was downloaded too: which download the update server accepted the license for. */
   program?: DownloadRecord
 }
 

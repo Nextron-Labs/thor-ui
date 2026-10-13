@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import yazl from 'yazl'
-import { issuableContracts, lookup, pickExistingLicense, SetupError } from '../src/main/portal'
+import { issuableContracts, lookup, pickUsableLicense, SetupError, whyUnusable } from '../src/main/portal'
 import { install, installForLicenseFile } from '../src/main/setup'
 import { getThorInfo, readDownloadRecord } from '../src/main/thor'
 import { extractZip } from '../src/main/unzip'
@@ -35,7 +35,12 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-test-'))
 let server: http.Server
 let base: string
 let requests: { method: string; url: string; auth?: string; body: string }[] = []
-let portalState: { licenses: object[]; contracts: object[]; issueResult: object } = { licenses: [], contracts: [], issueResult: {} }
+/** The portal keeps a hash of the host name in `hostname`; `_plain` stands for the name it filters on (never sent). */
+let portalState: { licenses: Record<string, unknown>[]; contracts: object[]; issueResult: object } = { licenses: [], contracts: [], issueResult: {} }
+/** How the portal answers a check-only issue call: normally with the hash of the host's short name; 403 as for a key that may not issue. */
+let check: { status?: number; issues?: boolean } = {}
+/** The portal hashes the short host name: "ion", "ION" and "ion.local" are one host. */
+const hashOf = (host: string) => `HASH(${host.split('.')[0].toLowerCase()})`
 let programZip: Buffer
 /** Which downloads the update server hands out for the license ('product|channel'); everything when undefined. */
 let offered: string[] | undefined
@@ -61,9 +66,20 @@ beforeAll(async () => {
       if (url.pathname.startsWith('/portal/')) {
         if (req.headers.authorization !== KEY) return (res.writeHead(401), res.end('no'))
         const p = url.pathname.slice('/portal'.length)
-        if (p === '/license/search') return json(200, { data: portalState.licenses })
+        if (p === '/license/search') {
+          // The filter is a case-insensitive substring match on the plain name, as at the real portal.
+          const want = String(JSON.parse(url.searchParams.get('query') ?? '[]')[0]?.value ?? '').toLowerCase()
+          return json(200, { data: portalState.licenses.filter((l) => String(l._plain ?? l.hostname).toLowerCase().includes(want)).map(({ _plain, ...l }) => l) })
+        }
         if (p === '/contract/search') return json(200, { data: portalState.contracts })
-        if (p.startsWith('/contract/issue/')) return json(200, portalState.issueResult)
+        if (p.startsWith('/contract/issue/')) {
+          const form = new URLSearchParams(body)
+          if (form.get('check_only') === 'true') {
+            if (check.status) return (res.writeHead(check.status), res.end('no permission'))
+            return json(200, { result: 'check only', issued: check.issues ? 1 : 0, licenses: null, hostnameHashes: [hashOf(form.get('hostname') ?? '')] })
+          }
+          return json(200, portalState.issueResult)
+        }
         if (p.startsWith('/license/download/')) return (res.writeHead(200, { 'content-disposition': 'attachment; filename="../evil/thor-lab-x.lic"' }), res.end(LIC))
       }
       if (url.pathname === '/api/v2/products/download') {
@@ -84,22 +100,31 @@ beforeAll(async () => {
 })
 afterAll(() => server.close())
 
-const goodLicense = { id: 'lic-1', hostname: 'ION.local', expires_on: future, expires_on_time: '2027-01-01', license_type_string: 'Forensic Lab', contract_id: 'c1' }
+const goodLicense = {
+  id: 'lic-1',
+  hostname: hashOf('ion.local'),
+  _plain: 'ion.local',
+  created_time: '2026-10-13T11:45:11Z',
+  expires_on: future,
+  expires_on_time: '2027-01-01T00:00:00Z',
+  license_type_string: 'Forensic Lab',
+  contract_id: 'c1'
+}
 const goodContract = { id: 'c1', contract_number: 7, contract_type_string: 'Forensic Lab', license_count: 5, issued_count: 2, expires_on: future, begins_on: 1 }
+const ask = (host = HOST) => lookup({ base: `${base}/portal`, key: KEY }, host)
 
 describe('portal lookup', () => {
-  it('picks a valid Forensic Lab license for this host and ignores the others', () => {
-    const picked = pickExistingLicense(
-      [
-        { id: 'old', hostname: HOST, expires_on: 1, license_type_string: 'Forensic Lab' },
-        { id: 'other-host', hostname: 'x', expires_on: future, license_type_string: 'Forensic Lab' },
-        { id: 'not-lab', hostname: HOST, expires_on: future, license_type_string: 'Scanner' },
-        { id: 'off', hostname: HOST, expires_on: future, disabled: true, license_type_string: 'Forensic Lab' },
-        { id: 'ok', hostname: HOST, expires_on: future, license_type_string: 'Forensic Lab' }
-      ],
-      HOST
-    )
-    expect(picked?.id).toBe('ok')
+  it('picks the usable Forensic Lab license that lasts longest, and says why the others are not usable', () => {
+    const rows = [
+      { id: 'old', expires_on: 1, expires_on_time: '1970-01-01T00:00:01Z', license_type_string: 'Forensic Lab' },
+      { id: 'not-lab', expires_on: future, license_type_string: 'Scanner' },
+      { id: 'off', expires_on: future, disabled: true, license_type_string: 'Forensic Lab' },
+      { id: 'later', starts_on: future, starts_on_time: '2099-01-01T00:00:00Z', expires_on: future + 10, license_type_string: 'Forensic Lab' },
+      { id: 'ok', expires_on: future, license_type_string: 'Forensic Lab' },
+      { id: 'ok-longer', expires_on: future + 100, license_type_string: 'Forensic Lab' }
+    ]
+    expect(pickUsableLicense(rows)?.id).toBe('ok-longer')
+    expect(rows.map((r) => whyUnusable(r))).toEqual(['it expired on 1970-01-01', 'it is a Scanner license, not a Forensic Lab license', 'it is disabled', 'it only starts on 2099-01-01', undefined, undefined])
   })
   it('lists only contracts that can still issue a Lab license', () => {
     const c = issuableContracts([
@@ -113,18 +138,60 @@ describe('portal lookup', () => {
     expect(c.map((x) => x.id)).toEqual(['c1'])
     expect(c[0].remaining).toBe(3)
   })
-  it('sends the key as the Authorization header and prefers an existing license', async () => {
+  it('finds a license that was already issued although the portal holds a hash of the host name', async () => {
     requests = []
+    check = {}
     portalState = { licenses: [goodLicense], contracts: [goodContract], issueResult: {} }
-    const r = await lookup({ base: `${base}/portal`, key: KEY }, HOST)
-    expect(r.license?.id).toBe('lic-1')
+    const r = await ask()
+    expect(r.license).toEqual({ id: 'lic-1', issued: '2026-10-13T11:45:11Z', expires: '2027-01-01T00:00:00Z', contract: 'c1' })
     expect(r.contracts).toEqual([])
     expect(requests.every((q) => q.auth === KEY)).toBe(true)
+    // The hash comes from a check-only call, which cannot issue anything.
+    expect(requests.map((q) => q.url.split('?')[0])).toEqual(['/portal/license/search', '/portal/contract/issue/c1'])
+    expect(new URLSearchParams(requests[1].body).get('check_only')).toBe('true')
+    expect(new URLSearchParams(requests[1].body).get('skip_existing')).toBe('true')
+    // The portal treats "ion", "ION" and "ion.local" as one host.
+    expect((await ask('ION')).license?.id).toBe('lic-1')
+  })
+  it('does not take the license of another host whose name only contains this one', async () => {
+    check = {}
+    portalState = { licenses: [{ ...goodLicense, id: 'other', hostname: hashOf('x.ion.local'), _plain: 'x.ion.local' }], contracts: [goodContract], issueResult: {} }
+    const r = await ask()
+    expect(r.license).toBeUndefined()
+    expect(r.contracts.map((c) => c.id)).toEqual(['c1'])
+  })
+  it('matches a plain host name without asking for a hash', async () => {
+    requests = []
+    portalState = { licenses: [{ ...goodLicense, hostname: 'ION.local' }], contracts: [], issueResult: {} }
+    expect((await ask()).license?.id).toBe('lic-1')
     expect(requests.map((q) => q.url.split('?')[0])).toEqual(['/portal/license/search'])
+  })
+  it('takes a single match when the portal refuses the check, and does not guess between several', async () => {
+    check = { status: 403 }
+    portalState = { licenses: [goodLicense], contracts: [], issueResult: {} }
+    expect((await ask()).license?.id).toBe('lic-1')
+    portalState = { licenses: [goodLicense, { ...goodLicense, id: 'lic-2', hostname: hashOf('x'), _plain: 'ion.local.x' }], contracts: [goodContract], issueResult: {} }
+    const r = await ask()
+    expect(r.license).toBeUndefined()
+    expect(r.notes?.[0]).toMatch(/2 licenses whose host name contains “ion.local”/)
+    check = {}
+  })
+  it('never lets a check issue a license', async () => {
+    check = { issues: true }
+    portalState = { licenses: [goodLicense], contracts: [goodContract], issueResult: {} }
+    await expect(ask()).rejects.toThrow(/issued a license during a check/)
+    check = {}
+  })
+  it('says why a license for this host cannot be used, and offers the contracts', async () => {
+    portalState = { licenses: [{ ...goodLicense, expires_on: 1, expires_on_time: '2020-01-01T00:00:00Z' }], contracts: [goodContract], issueResult: {} }
+    const r = await ask()
+    expect(r.license).toBeUndefined()
+    expect(r.notes).toEqual(['a Forensic Lab license for this host exists, but it expired on 2020-01-01'])
+    expect(r.contracts.map((c) => c.id)).toEqual(['c1'])
   })
   it('falls back to the contracts, and explains a rejected key', async () => {
     portalState = { licenses: [], contracts: [goodContract], issueResult: {} }
-    expect((await lookup({ base: `${base}/portal`, key: KEY }, HOST)).contracts.map((c) => c.id)).toEqual(['c1'])
+    expect((await ask()).contracts.map((c) => c.id)).toEqual(['c1'])
     await expect(lookup({ base: `${base}/portal`, key: 'wrong' }, HOST)).rejects.toThrow(/did not accept this API key/)
   })
 })
@@ -181,6 +248,8 @@ describe('install', () => {
     expect(new Set(seen)).toEqual(new Set(['license', 'download', 'extract']))
     // The folder remembers what it holds, so the interface can say so after a restart.
     expect(readDownloadRecord(dir)).toEqual(r.program)
+    // The license had been issued before: the result says so.
+    expect(r.license).toEqual({ id: 'lic-1', reused: true })
     expect(r.program?.at).toMatch(/^\d{4}-\d\d-\d\dT/)
     const dl = requests.find((q) => q.url.startsWith('/api/v2/products/download'))!
     const q = new URL(dl.url, 'http://x').searchParams
@@ -252,7 +321,8 @@ describe('install', () => {
   it('issues a license on the chosen contract first', async () => {
     requests = []
     portalState.issueResult = { licenses: ['new-lic'] }
-    await install(opts(tmp(), { program: false, pick: { contractId: 'c1' } }))
+    const r = await install(opts(tmp(), { program: false, pick: { contractId: 'c1' } }))
+    expect(r.license).toEqual({ id: 'new-lic', reused: false })
     const issue = requests.find((q) => q.url.startsWith('/portal/contract/issue/c1'))!
     expect(new URLSearchParams(issue.body).get('hostname')).toBe(HOST)
     expect(requests.some((q) => q.url === '/portal/license/download/new-lic')).toBe(true)

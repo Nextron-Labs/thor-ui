@@ -1,4 +1,4 @@
-import { CircleAlert, KeyRound, Search } from 'lucide-react'
+import { CircleAlert, KeyRound } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import type { DownloadRecord, PortalLookup, SetupPick, SetupProgress } from '../../shared/types'
 import { formatBytes, formatShortDateTime } from '../../shared/format'
@@ -89,6 +89,27 @@ export function SetupProgressView({ progress }: { progress: SetupProgress | unde
  * folder yet, downloads THOR from the update server (which asks for the hash of that license). The key is used for this
  * request only and is never saved.
  */
+/** A date without a time (a license ends at midnight UTC). */
+const dateOf = (iso: string, utc = false) => {
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', ...(utc ? { timeZone: 'UTC' } : {}) }).format(d)
+}
+
+/** What the Customer Portal did about the license, when it was fetched in this session: it already existed, or a new one was issued. */
+export function LicenseOriginNote() {
+  const { lastSetup, settings } = useLab()
+  const l = lastSetup?.license
+  if (!l || lastSetup?.thorDir !== settings.thorDir) return null
+  if (!l.reused) return <p className="meta">A new license was issued for this workstation on your contract and downloaded from the Customer Portal.</p>
+  const when = [l.issued && `issued ${dateOf(l.issued)}`, l.expires && `valid until ${dateOf(l.expires, true)}`].filter(Boolean).join(', ')
+  return (
+    <p className="meta">
+      The Customer Portal already had a license for this workstation{when ? ` (${when})` : ''}. It was downloaded; no license of your contract was used.
+    </p>
+  )
+}
+
+/** The API key is used for these requests only and never saved. An existing license is downloaded at once; issuing a new one is up to the user. */
 export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; onBusy?: (busy: boolean) => void }) {
   const lab = useLab()
   const [key, setKey] = useState('')
@@ -103,30 +124,13 @@ export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; o
   useEffect(() => onBusy?.(busy), [busy, onBusy])
   useEffect(() => window.lab.onSetupProgress(setProgress), [])
 
-  const look = async () => {
-    setError(undefined)
-    setPhase('looking')
-    try {
-      const r = await lab.portalLookup(key)
-      setFound(r)
-      setContractId(r.contracts[0]?.id ?? '')
-      if (!r.license && r.contracts.length === 0) {
-        setError(`No Forensic Lab license exists for ${r.hostname}, and no active Forensic Lab contract with free licenses was found for this API key.`)
-        setPhase('key')
-      } else setPhase('choose')
-    } catch (e) {
-      setError(cleanError(e))
-      setPhase('key')
-    }
-  }
-  const run = async () => {
-    const pick: SetupPick | undefined = found?.license ? { licenseId: found.license.id } : contractId ? { contractId } : undefined
-    if (!pick) return
+  const install = async (pick: SetupPick, lookup: PortalLookup) => {
     setError(undefined)
     setProgress(undefined)
+    setFound(lookup)
     setPhase('installing')
     try {
-      await lab.portalInstall(key, pick)
+      await lab.portalInstall(key, pick, 'licenseId' in pick ? lookup.license : undefined)
       setKey('')
     } catch (e) {
       setError(/abort/i.test(cleanError(e)) ? 'Cancelled.' : cleanError(e))
@@ -134,12 +138,40 @@ export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; o
     setFound(undefined)
     setPhase('key')
   }
+  const look = async () => {
+    setError(undefined)
+    setPhase('looking')
+    try {
+      const r = await lab.portalLookup(key)
+      // A license that was already issued is only downloaded: nothing on the contract is used, so there is nothing to confirm.
+      if (r.license) return void (await install({ licenseId: r.license.id }, r))
+      if (r.contracts.length === 0) {
+        setError(
+          `No usable Forensic Lab license exists for ${r.hostname}${r.notes?.length ? ` (${r.notes.join('; ')})` : ''}, and no active Forensic Lab contract with free licenses was found for this API key.`
+        )
+        setPhase('key')
+        return
+      }
+      setFound(r)
+      setContractId(r.contracts[0].id)
+      setPhase('choose')
+    } catch (e) {
+      setError(cleanError(e))
+      setPhase('key')
+    }
+  }
   const what = needsProgram ? 'license and THOR' : 'license'
 
   return (
     <div className="portalsetup">
       {phase === 'installing' ? (
         <>
+          {found?.license && (
+            <p>
+              A Forensic Lab license for <strong>{found.hostname}</strong> was already issued{found.license.issued ? ` on ${dateOf(found.license.issued)}` : ''}
+              {found.license.expires ? ` and is valid until ${dateOf(found.license.expires, true)}` : ''}. Downloading it; no license of your contract is used.
+            </p>
+          )}
           <SetupProgressView progress={progress} />
           <Button size="sm" onClick={() => window.lab.setupCancel()}>
             Cancel
@@ -147,35 +179,31 @@ export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; o
         </>
       ) : phase === 'choose' && found ? (
         <>
-          {found.license ? (
-            <p>
-              A Forensic Lab license for <strong>{found.hostname}</strong> already exists{found.license.expires ? ` (valid until ${found.license.expires})` : ''}. Downloading it uses no contract capacity.
-            </p>
-          ) : (
-            <fieldset className="portalsetup__contracts">
-              <legend>
-                Issue a license for <strong>{found.hostname}</strong> on:
-              </legend>
-              {found.contracts.map((c) => (
-                <label key={c.id} className="check">
-                  <input type="radio" name="portal-contract" checked={contractId === c.id} onChange={() => setContractId(c.id)} />
-                  <span>
-                    {c.name}
-                    {c.number ? ` #${c.number}` : ''}
-                    <span className="meta">
-                      {' '}
-                      · {c.remaining} left{c.expires ? ` · until ${c.expires}` : ''}
-                      {c.description ? ` · ${c.description}` : ''}
-                    </span>
+          <p>
+            No license has been issued for <strong>{found.hostname}</strong> yet.
+            {found.notes?.length ? ` (${found.notes.join('; ')}.)` : ''}
+          </p>
+          <fieldset className="portalsetup__contracts">
+            <legend>Issue one on:</legend>
+            {found.contracts.map((c) => (
+              <label key={c.id} className="check">
+                <input type="radio" name="portal-contract" checked={contractId === c.id} onChange={() => setContractId(c.id)} />
+                <span>
+                  {c.name}
+                  {c.number ? ` #${c.number}` : ''}
+                  <span className="meta">
+                    {' '}
+                    · {c.remaining} left{c.expires ? ` · until ${c.expires}` : ''}
+                    {c.description ? ` · ${c.description}` : ''}
                   </span>
-                </label>
-              ))}
-              <p className="meta">Issuing the license uses one license of the contract.</p>
-            </fieldset>
-          )}
+                </span>
+              </label>
+            ))}
+            <p className="meta">Issuing the license uses one license of the contract.</p>
+          </fieldset>
           <div className="portalsetup__row">
-            <Button variant="primary" size="sm" icon={KeyRound} onClick={run}>
-              {found.license ? `Get ${what}` : `Issue and get ${what}`}
+            <Button variant="primary" size="sm" icon={KeyRound} disabled={!contractId} onClick={() => install({ contractId }, found)}>
+              Issue and get {what}
             </Button>
             <Button
               variant="ghost"
@@ -204,12 +232,12 @@ export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; o
               onChange={(e) => setKey(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && key.trim() && look()}
             />
-            <Button size="sm" icon={Search} loading={phase === 'looking'} disabled={!key.trim() || busy} onClick={look}>
-              Look up
+            <Button size="sm" icon={KeyRound} loading={phase === 'looking'} disabled={!key.trim() || busy} onClick={look}>
+              Get {what}
             </Button>
           </div>
           <p className="meta">
-            From My Settings › API Key in the portal. It is used for this request only and is not saved. The {what} {needsProgram ? 'are' : 'is'} fetched for this workstation’s host name.
+            From My Settings › API Key in the portal. It is used for these requests only and is not saved. A license that was already issued for this workstation is downloaded; otherwise you choose a contract to issue one on.
           </p>
         </>
       )}

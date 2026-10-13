@@ -9,7 +9,7 @@ import { Checkbox, Field } from '../ui/Field'
 import { BreakablePath } from '../ui/BreakablePath'
 import { Ic } from '../ui/Ic'
 import { LicenseFirst } from '../ui/LicenseFirst'
-import { DownloadedLine, DownloadOptions, PortalSetup } from '../ui/PortalSetup'
+import { DownloadedLine, DownloadOptions, LicenseOriginNote, PortalSetup } from '../ui/PortalSetup'
 import { cpuCeiling } from '../../shared/resources'
 import { versionWarning } from '../../shared/version'
 import { formatBytes } from '../../shared/format'
@@ -337,6 +337,7 @@ export function SettingsPage() {
           </div>
         )}
         {license.status === 'ok' && view.caps && <LicenseCovers caps={view.caps} />}
+        {license.status === 'ok' && <LicenseOriginNote />}
         <div className="input-row" style={{ justifyContent: 'flex-start' }}>
           <Button variant={license.status === 'invalid' ? 'primary' : 'secondary'} icon={Upload} disabled={!scannerReady} onClick={doImport}>
             Import license…
