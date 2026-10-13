@@ -4,13 +4,16 @@ import type {
   FindingPage,
   FindingQuery,
   IssueRow,
-  LicenseInfo,
+  PortalLookup,
   ProgressDetail,
   ReasonsPage,
   RunDiagnostics,
   RunSummary,
   ScanDraft,
   Settings,
+  SetupPick,
+  SetupProgress,
+  SetupResult,
   SkipResult,
   ThorInfo,
   UsageSeries,
@@ -25,7 +28,14 @@ export interface LabApi {
   pickFolder(title: string): Promise<string | null>
   pickLicense(): Promise<string | null>
   importLicense(file: string): Promise<string>
-  portalLicense(key: string, existingOnly: boolean, contracts?: string): Promise<{ licenses: LicenseInfo[]; messages: { level: string; message: string }[]; usable: boolean }>
+  /** Customer Portal: the license for this workstation, or the contracts one could be issued on. */
+  setupLookup(key: string): Promise<PortalLookup>
+  /** Gets the license and, when there is no working THOR folder, the THOR program (to the default folder). */
+  setupInstall(key: string, pick: SetupPick): Promise<SetupResult>
+  /** Downloads THOR for a license file the user already has (no THOR folder yet). */
+  setupLicenseFile(file: string): Promise<SetupResult>
+  setupCancel(): Promise<void>
+  onSetupProgress(cb: (p: SetupProgress) => void): () => void
   validate(d: ScanDraft): Promise<ValidationIssue[]>
   start(d: ScanDraft): Promise<{ summary?: RunSummary; issues: ValidationIssue[] }>
   runs(): Promise<RunSummary[]>

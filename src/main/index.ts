@@ -4,12 +4,15 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { clampThreads } from '../shared/resources'
-import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings } from '../shared/types'
+import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { inferTargetOs, validateScope } from './pathmap'
 import { RunManager } from './runner'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
-import { getThorInfo, importLicenseFile, killHelpers, portalRetrieve } from './thor'
+import { lookup, PORTAL_URL, SetupError } from './portal'
+import { install, installForLicenseFile } from './setup'
+import { findBinary, getThorInfo, importLicenseFile, killHelpers } from './thor'
+import { UPDATE_URL } from './update'
 import { cpuCores } from './usage'
 
 const launch = { platform: process.platform, execPath: process.execPath, env: process.env }
@@ -39,17 +42,22 @@ if (process.env.THORLAB_USER_DATA) {
   }
 }
 
-/**
- * Customer Portal license retrieval is implemented but not yet verified against a live account,
- * so the UI keeps it off. THORLAB_PORTAL=1 enables it for testing with a real API key.
- */
+/** Where the program goes when it is downloaded and no THOR folder is set. */
+const defaultThorDir = () => path.join(portable?.dataDir ?? app.getPath('userData'), 'THOR')
+
 const capabilities = (): Capabilities => ({
-  portalRetrieval: process.env.THORLAB_PORTAL === '1',
+  defaultThorDir: defaultThorDir(),
   portableDataDir: portable?.dataDir,
   cpuCores: cpuCores(),
   appVersion: app.getVersion(),
   electron: process.versions.electron,
   platform: `${process.platform} ${process.arch}`
+})
+
+/** Tests point the portal and the update server at stand-ins. A packaged build never lets an environment variable redirect an API key. */
+const endpoints = () => ({
+  portal: (!app.isPackaged && process.env.THORLAB_PORTAL_URL) || PORTAL_URL,
+  update: (!app.isPackaged && process.env.THORLAB_UPDATE_URL) || UPDATE_URL
 })
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json')
@@ -209,10 +217,50 @@ app.whenReady().then(async () => {
     return r.canceled ? null : r.filePaths[0]
   })
   ipcMain.handle('license:import', (_e, file: string) => importLicenseFile(settings.thorDir, file))
-  // The key is used for this call only and is not stored or logged.
-  ipcMain.handle('license:portal', (_e, key: string, existingOnly: boolean, contracts?: string) =>
-    portalRetrieve(settings.thorDir, key, { existingOnly, contracts })
+  // The API key is used for these calls only. It is not stored or logged.
+  ipcMain.handle('setup:lookup', async (_e, key: string) => {
+    const client = { base: endpoints().portal, key: String(key).trim() }
+    if (!client.key) throw new SetupError('Enter your Customer Portal API key.')
+    return lookup(client, os.hostname())
+  })
+  let setupRun: AbortController | undefined
+  /** One download at a time. Without a working THOR in the folder, THOR is downloaded to the default folder; otherwise only the license is added. */
+  const runSetup = async (work: (w: { thorDir: string; program: boolean; signal: AbortSignal; onProgress: (p: SetupProgress) => void }) => Promise<SetupResult>) => {
+    if (setupRun) throw new SetupError('A download is already running.')
+    const abort = (setupRun = new AbortController())
+    const program = !(settings.thorDir && findBinary(settings.thorDir))
+    try {
+      const r = await work({ thorDir: program ? defaultThorDir() : settings.thorDir, program, signal: abort.signal, onProgress: (p) => win?.webContents.send('setup:progress', p) })
+      if (program) saveSettings({ ...settings, thorDir: r.thorDir })
+      return r
+    } finally {
+      setupRun = undefined
+    }
+  }
+  ipcMain.handle('setup:install', (_e, key: string, pick: SetupPick) =>
+    runSetup((w) =>
+      install({
+        portal: { base: endpoints().portal, key: String(key).trim(), signal: w.signal },
+        updateBase: endpoints().update,
+        thorDir: w.thorDir,
+        program: w.program,
+        pick,
+        hostname: os.hostname(),
+        platform: process.platform,
+        arch: process.arch,
+        onProgress: w.onProgress,
+        signal: w.signal
+      })
+    )
   )
+  // A license file the user already has, and no THOR folder: THOR is downloaded for that license.
+  ipcMain.handle('setup:licenseFile', (_e, file: string) =>
+    runSetup((w) => {
+      if (!w.program) throw new SetupError('A THOR folder is already set up. Import the license into it instead.')
+      return installForLicenseFile({ file: String(file), updateBase: endpoints().update, thorDir: w.thorDir, platform: process.platform, arch: process.arch, onProgress: w.onProgress, signal: w.signal })
+    })
+  )
+  ipcMain.handle('setup:cancel', () => setupRun?.abort())
   ipcMain.handle('scan:validate', (_e, d: ScanDraft) => prepare(d).issues)
   ipcMain.handle('scan:start', (_e, d: ScanDraft) => {
     const { config, issues } = prepare(d)

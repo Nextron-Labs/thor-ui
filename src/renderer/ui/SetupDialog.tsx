@@ -4,6 +4,8 @@ import { cleanError } from '../lib/hooks'
 import { useLab } from '../lib/store'
 import { Button } from './Button'
 import { Ic } from './Ic'
+import { LicenseFirst } from './LicenseFirst'
+import { describeProgram, PortalSetup } from './PortalSetup'
 
 function Step({ n, state, title, children }: { n: number; state: 'done' | 'todo' | 'busy' | 'problem'; title: string; children: ReactNode }) {
   return (
@@ -26,9 +28,10 @@ function Step({ n, state, title, children }: { n: number; state: 'done' | 'todo'
  */
 export function SetupDialog({ onClose }: { onClose: () => void }) {
   const lab = useLab()
-  const { settings, scanner, license, capabilities } = lab
+  const { settings, scanner, license } = lab
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  const [portalBusy, setPortalBusy] = useState(false)
   const primary = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDivElement>(null)
   const folderOk = !!scanner?.ok
@@ -74,7 +77,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.stopPropagation()
-      onClose()
+      if (!portalBusy) onClose()
     }
     if (e.key === 'Tab') {
       const f = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled])')]
@@ -100,8 +103,16 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
           Set up THOR
         </h2>
         <p className="muted" id="setup-body">
-          THOR Forensic Lab runs the THOR scanner that you provide. It needs the folder that contains the THOR program and a Forensic Lab license for this workstation.
+          THOR Forensic Lab runs the THOR scanner. It needs the folder that contains the THOR program and a Forensic Lab license for this workstation. With a Customer Portal API key, both can be fetched for you; otherwise choose a folder you already have.
         </p>
+        {!ready && (
+          <section className="setupquick" aria-labelledby="setup-quick">
+            <h3 className="setupstep__title" id="setup-quick">
+              {folderOk ? 'Get the license from the Customer Portal' : 'Get THOR and a license from the Customer Portal'}
+            </h3>
+            <PortalSetup needsProgram={!folderOk} onBusy={setPortalBusy} />
+          </section>
+        )}
         <ol className="setupsteps">
           <Step n={1} title="THOR program folder" state={folderOk ? 'done' : scanner && !scanner.ok && settings.thorDir ? 'problem' : busy ? 'busy' : 'todo'}>
             {folderOk ? (
@@ -110,6 +121,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
                   THOR {scanner?.version} is ready{scanner?.platform ? ` (${scanner.platform})` : ''}.
                 </p>
                 <p className="mono setupstep__path">{settings.thorDir}</p>
+                {lab.installed?.program && lab.installed.thorDir === settings.thorDir && <p className="meta">Downloaded {describeProgram(lab.installed.program)}.</p>}
               </>
             ) : (
               <p>{settings.thorDir && scanner?.error ? scanner.error : 'Choose the folder that holds the THOR executable, its signatures and, usually, your license.'}</p>
@@ -120,7 +132,10 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
           </Step>
           <Step n={2} title="Forensic Lab license" state={licenseState}>
             {!folderOk ? (
-              <p className="muted">Choose the THOR folder first. If it already holds a license for this workstation, nothing more is needed.</p>
+              <>
+                <p className="muted">Choose the THOR folder first; if it already holds a license for this workstation, nothing more is needed. Without a THOR folder, choose a license file and download THOR for it.</p>
+                <LicenseFirst onBusy={setPortalBusy} />
+              </>
             ) : checking ? (
               <p>
                 {files.length > 0 ? `Found ${files.join(', ')}. ` : ''}Checking the license with THOR…
@@ -145,7 +160,6 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
                 <Button ref={primary} variant="primary" size="sm" icon={Upload} disabled={busy} onClick={importLicense}>
                   Import license…
                 </Button>
-                {capabilities.portalRetrieval && <p className="meta">The Customer Portal option is in Settings.</p>}
               </>
             )}
           </Step>
@@ -157,7 +171,9 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
           </p>
         )}
         <div className="dialog__actions">
-          <Button onClick={onClose}>{ready ? 'Close' : 'Set up later'}</Button>
+          <Button disabled={portalBusy} onClick={onClose}>
+            {ready ? 'Close' : 'Set up later'}
+          </Button>
           {ready && (
             <Button variant="primary" onClick={onClose}>
               Done
