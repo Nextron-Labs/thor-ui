@@ -1,8 +1,10 @@
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, FolderOpen, Plus, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, Eraser, FolderOpen, Plus, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { hasAdvancedValues, isEmptyForm, type ScanForm } from '../../shared/scanForm'
 import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
 import { versionWarning } from '../../shared/version'
 import { hrefFor, navigate } from '../lib/router'
+import { readScanForm, writeScanForm } from '../lib/scanForm'
 import { useLab, useLicenseView } from '../lib/store'
 import { Banner } from '../ui/Banner'
 import { Button, LinkButton } from '../ui/Button'
@@ -46,16 +48,20 @@ export function NewScanPage() {
   const cores = capabilities.cpuCores
   // Without lab mode scans run one at a time: this one waits for those that are running or already waiting.
   const ahead = view.oneAtATime ? runs.filter((r) => ['Queued', 'Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state)).length : 0
-  const [host, setHost] = useState('')
-  const [roots, setRoots] = useState<string[]>([''])
-  const [mappings, setMappings] = useState<PathMapping[]>([])
-  const [targetOs, setTargetOs] = useState<TargetOs>('auto')
-  const [advanced, setAdvanced] = useState(false)
+  // The form starts as it was left: what was entered last time (see lib/scanForm.ts), or empty.
+  const [kept] = useState(readScanForm)
+  const [restored, setRestored] = useState(!!kept)
+  const [host, setHost] = useState(kept?.host ?? '')
+  const [roots, setRoots] = useState<string[]>(kept?.roots ?? [''])
+  const [mappings, setMappings] = useState<PathMapping[]>(kept?.mappings ?? [])
+  const [targetOs, setTargetOs] = useState<TargetOs>(kept?.targetOs ?? 'auto')
+  // Kept values must not hide in a closed section: exclusions, for one, reduce what the scan covers.
+  const [advanced, setAdvanced] = useState(!!kept && hasAdvancedValues(kept))
   // Empty means automatic: the scan starts with the CPU budget.
-  const [threads, setThreads] = useState('')
-  const [sizeLimit, setSizeLimit] = useState('')
-  const [excludes, setExcludes] = useState('')
-  const [audit, setAudit] = useState(settings.auditTrail)
+  const [threads, setThreads] = useState(kept?.threads ?? '')
+  const [sizeLimit, setSizeLimit] = useState(kept?.sizeLimit ?? '')
+  const [excludes, setExcludes] = useState(kept?.excludes ?? '')
+  const [audit, setAudit] = useState(kept?.audit ?? settings.auditTrail)
   const [issues, setIssues] = useState<ValidationIssue[]>([])
   const [attempted, setAttempted] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -71,15 +77,40 @@ export function NewScanPage() {
     () => ({
       sourceHostname: host,
       roots: roots.map((r) => r.trim()).filter(Boolean),
-      mappings: mappings.filter((m) => m.current.trim() || m.original.trim()),
+      // Without lab mode the mappings are not on the form, so kept ones must not be sent (they would be refused where nobody can see them).
+      mappings: view.pathRemap ? mappings.filter((m) => m.current.trim() || m.original.trim()) : [],
       targetOs,
       threads: threads !== '' && threadsOk ? Number(threads) : undefined,
       fileSizeLimit: sizeLimit.trim() || undefined,
       excludePaths: excludes.split('\n').map((s) => s.trim()).filter(Boolean),
       auditTrail: audit
     }),
-    [host, roots, mappings, targetOs, threads, threadsOk, sizeLimit, excludes, audit]
+    [host, roots, mappings, view.pathRemap, targetOs, threads, threadsOk, sizeLimit, excludes, audit]
   )
+
+  const form = useMemo<ScanForm>(
+    () => ({ host, roots, mappings, targetOs, threads, sizeLimit, excludes, audit: audit === settings.auditTrail ? null : audit }),
+    [host, roots, mappings, targetOs, threads, sizeLimit, excludes, audit, settings.auditTrail]
+  )
+  // Kept as it changes, so leaving the page, starting a scan or closing the application loses nothing.
+  useEffect(() => writeScanForm(form), [form])
+
+  const clearForm = () => {
+    setHost('')
+    setRoots([''])
+    setMappings([])
+    setTargetOs('auto')
+    setAdvanced(false)
+    setThreads('')
+    setSizeLimit('')
+    setExcludes('')
+    setAudit(settings.auditTrail)
+    setIssues([])
+    setAttempted(false)
+    setRestored(false)
+    // The button goes away with the content it clears; keep the keyboard where the form starts.
+    hostRef.current?.focus()
+  }
 
   // After the first attempt, keep messages current while the user fixes things.
   useEffect(() => {
@@ -120,9 +151,15 @@ export function NewScanPage() {
         <Ic as={ArrowLeft} size={14} />
         Scans
       </a>
-      <h1 className="h1" style={{ marginBottom: 'var(--s-4)' }}>
-        New scan
-      </h1>
+      <div className="page-head">
+        <h1 className="h1">New scan</h1>
+        {restored && <span className="meta">Filled in with your last entries</span>}
+        {!isEmptyForm(form) && (
+          <Button size="sm" variant="ghost" icon={Eraser} onClick={clearForm}>
+            Clear form
+          </Button>
+        )}
+      </div>
 
       {blocked === 'scanner' && (
         <div style={{ marginBottom: 'var(--s-4)' }}>
