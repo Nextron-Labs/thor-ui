@@ -79,7 +79,7 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings>(EMPTY_SETTINGS)
   const [scanner, setScanner] = useState<ThorInfo | null>(null)
   const [license, setLicense] = useState<LicenseState>({ status: 'unknown', rejected: [] })
-  const [capabilities, setCapabilities] = useState<Capabilities>({ defaultThorDir: '', cpuCores: 1, appVersion: '', electron: '', platform: '' })
+  const [capabilities, setCapabilities] = useState<Capabilities>({ defaultThorDir: '', settingsFile: '', cpuCores: 1, appVersion: '', electron: '', platform: '' })
   const [installed, setInstalled] = useState<SetupResult | null>(null)
   const checking = useRef(false)
 

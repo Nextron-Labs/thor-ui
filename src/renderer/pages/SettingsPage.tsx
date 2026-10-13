@@ -6,6 +6,7 @@ import { useLab, useLicenseView } from '../lib/store'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Checkbox, Field } from '../ui/Field'
+import { BreakablePath } from '../ui/BreakablePath'
 import { Ic } from '../ui/Ic'
 import { LicenseFirst } from '../ui/LicenseFirst'
 import { describeProgram, PortalSetup } from '../ui/PortalSetup'
@@ -139,9 +140,19 @@ export function SettingsPage() {
   const vwarn = scannerReady ? versionWarning(scanner?.version, scanner?.lite ? 'THOR Lite' : 'THOR') : undefined
   return (
     <div className="page page--form">
-      <h1 className="h1" style={{ marginBottom: 'var(--s-6)' }}>
+      <h1 className="h1" style={{ marginBottom: capabilities.settingsFile ? 'var(--s-2)' : 'var(--s-6)' }}>
         Settings
       </h1>
+      {capabilities.settingsFile && (
+        <p className="meta" style={{ marginBottom: 'var(--s-6)', display: 'flex', alignItems: 'center', gap: 'var(--s-3)' }}>
+          <span style={{ flex: '1 1 auto', minWidth: 0 }}>
+            Saved in <BreakablePath className="mono" value={capabilities.settingsFile} />
+          </span>
+          <Button variant="ghost" size="sm" icon={FolderOpen} style={{ flex: 'none' }} onClick={() => void window.lab.reveal('settings')}>
+            Show in folder
+          </Button>
+        </p>
+      )}
 
       <Section title="Scanner">
         <Field label="THOR folder" help="The folder that contains the THOR program, its signatures and your license.">

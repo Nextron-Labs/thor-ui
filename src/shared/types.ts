@@ -475,6 +475,8 @@ export interface Capabilities {
   defaultThorDir: string
   /** Set in strict portable mode: the folder (beside the application) that holds settings and results. */
   portableDataDir?: string
+  /** The file the settings are saved in, shown in Settings so it can be found. */
+  settingsFile: string
   /** Logical CPU cores of this computer: the upper limit of the CPU budget. */
   cpuCores: number
   /** This application's version, the Electron it runs on and the platform: shown under About in Settings. */
