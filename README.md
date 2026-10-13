@@ -2,7 +2,7 @@
   <img src="images/thor-ui-logo.png" alt="THOR UI" width="640">
 </p>
 
-# THOR Forensic Lab UI
+# THOR UI
 
 A desktop app for Windows, Linux and macOS that sets up, runs and watches THOR 11 scans of mounted evidence: findings, progress, CPU and memory, and what every thread is doing, all live in one window. It uses THOR's `--lab` mode (several scans at once) when the license has it, and it works with THOR Lite too ([how](#thor-lite-and-licenses-without-lab-mode)).
 
@@ -47,11 +47,11 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
    | --- | --- |
    | Windows x64 | `thor-ui.exe` (single executable) or `thor-ui-<version>-win-x64.zip` (unpacked) |
    | Linux x64 | `thor-ui.AppImage` (single executable) or `thor-ui-<version>-linux-x64.zip` (unpacked) |
-   | macOS (Apple silicon) | `thor-ui-<version>-mac-arm64.zip` (contains `THOR Forensic Lab.app`) |
+   | macOS (Apple silicon) | `thor-ui-<version>-mac-arm64.zip` (contains `THOR UI.app`) |
 
    Check it against `SHA256SUMS.txt` from the same release (`sha256sum -c SHA256SUMS.txt`, on macOS `shasum -a 256 -c SHA256SUMS.txt`).
 2. **Put it in its own, writable folder.** Nothing is installed: the app keeps its settings and default results in a `ThorLabData` folder beside it. On macOS move the `.app` out of Downloads first (not into `/Applications`).
-3. **Start it.** The builds are not signed yet. On Windows, SmartScreen warns on the first start: *More info*, then *Run anyway*. On Linux, `chmod +x thor-ui.AppImage` first. On macOS, open the app with a right-click, or run `xattr -dr com.apple.quarantine "THOR Forensic Lab.app"`; grant it Full Disk Access if it has to read protected locations.
+3. **Start it.** The builds are not signed yet. On Windows, SmartScreen warns on the first start: *More info*, then *Run anyway*. On Linux, `chmod +x thor-ui.AppImage` first. On macOS, open the app with a right-click, or run `xattr -dr com.apple.quarantine "THOR UI.app"`; grant it Full Disk Access if it has to read protected locations.
 4. **Point it at THOR.** THOR is not included. You need **THOR 11** (earlier versions are not supported, see [THOR versions](#thor-versions)) and a license issued for this workstation's host name: a **Forensic Lab license** for lab mode, or THOR Lite's free license ([what changes without lab mode](#thor-lite-and-licenses-without-lab-mode)). The setup dialog asks for the THOR folder and, if it holds no license, for the license file ([details](#first-start)).
 5. **Start a scan.** Mount the evidence read-only, open **New scan**, choose the mounted folder, optionally map it to its original location (`C:\`, `/`), and start. Findings, progress and Activity fill in while it runs.
 

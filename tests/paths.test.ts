@@ -21,13 +21,13 @@ describe('where "beside the app" is', () => {
     expect(dataDirFor({ platform: 'linux', execPath: '/opt/lab/thor-ui/thor-ui', env: {} })).toBe('/opt/lab/thor-ui/ThorLabData')
   })
   it('macOS: the folder that contains the .app, even with spaces in names', () => {
-    const l = { platform: 'darwin' as const, execPath: '/Volumes/Lab Drive/Tools/THOR Forensic Lab.app/Contents/MacOS/THOR Forensic Lab', env: {} }
+    const l = { platform: 'darwin' as const, execPath: '/Volumes/Lab Drive/Tools/THOR UI.app/Contents/MacOS/THOR UI', env: {} }
     expect(appFolder(l)).toBe('/Volumes/Lab Drive/Tools')
     expect(dataDirFor(l)).toBe('/Volumes/Lab Drive/Tools/ThorLabData')
   })
   it('detects macOS app translocation', () => {
-    expect(isTranslocated('/private/var/folders/xg/T/AppTranslocation/ABC/d/THOR Forensic Lab.app/Contents/MacOS/x')).toBe(true)
-    expect(isTranslocated('/Volumes/Lab/THOR Forensic Lab.app/Contents/MacOS/x')).toBe(false)
+    expect(isTranslocated('/private/var/folders/xg/T/AppTranslocation/ABC/d/THOR UI.app/Contents/MacOS/x')).toBe(true)
+    expect(isTranslocated('/Volumes/Lab/THOR UI.app/Contents/MacOS/x')).toBe(false)
   })
 })
 
@@ -43,7 +43,7 @@ describe('writable check', () => {
     fs.writeFileSync(file, 'x')
     const r = ensureWritableDir(path.join(file, 'ThorLabData')) // a folder below a file cannot exist
     expect(r.ok).toBe(false)
-    const msg = unwritableMessage('/x/ThorLabData', 'EACCES', '/Volumes/a/THOR Forensic Lab.app/Contents/MacOS/x')
+    const msg = unwritableMessage('/x/ThorLabData', 'EACCES', '/Volumes/a/THOR UI.app/Contents/MacOS/x')
     expect(msg).toContain('/x/ThorLabData')
     expect(msg).toContain('Move the application')
     expect(unwritableMessage('/x', 'e', '/private/var/AppTranslocation/Z/d/A.app/Contents/MacOS/a')).toContain('downloaded')

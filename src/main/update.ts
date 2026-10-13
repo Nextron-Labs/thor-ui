@@ -26,7 +26,7 @@ export function thorProducts(platform: NodeJS.Platform, arch: string): ProductCh
   ]
 }
 
-/** The Forensic Lab needs THOR 11. Which pre-releases count is up to the channel (the development channel has them). */
+/** THOR UI needs THOR 11. Which pre-releases count is up to the channel (the development channel has them). */
 export const THOR_VERSION = '^11.0.0-0'
 
 /**

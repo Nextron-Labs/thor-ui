@@ -107,7 +107,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
           Set up THOR
         </h2>
         <p className="muted" id="setup-body">
-          THOR Forensic Lab runs the THOR scanner. It needs the folder that contains the THOR program and a license for this workstation: a Forensic Lab license for lab mode, or THOR Lite’s free license (folders are then scanned in file scan mode). With a Customer Portal API key, both can be fetched for you; otherwise choose a folder you already have.
+          THOR UI runs the THOR scanner. It needs the folder that contains the THOR program and a license for this workstation: a Forensic Lab license for lab mode, or THOR Lite’s free license (folders are then scanned in file scan mode). With a Customer Portal API key, both can be fetched for you; otherwise choose a folder you already have.
         </p>
         {!ready && <DownloadOptions needsProgram={!folderOk} />}
         {!ready && (

@@ -185,7 +185,7 @@ async function createWindow() {
     minHeight: 600,
     show: !process.env.THORLAB_E2E_HIDDEN && !smoke,
     backgroundColor: '#080F14',
-    title: 'THOR Forensic Lab',
+    title: 'THOR UI',
     icon: windowIcon(),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
@@ -220,7 +220,7 @@ app.whenReady().then(async () => {
       writeSmokeFailure(smoke, { portableError: portableProblem })
       return app.exit(1)
     }
-    dialog.showErrorBox('THOR Forensic Lab cannot start', portableProblem)
+    dialog.showErrorBox('THOR UI cannot start', portableProblem)
     return app.quit()
   }
   loadSettings()
