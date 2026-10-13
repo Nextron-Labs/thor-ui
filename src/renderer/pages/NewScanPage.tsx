@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, FolderOp
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
 import { hrefFor, navigate } from '../lib/router'
-import { useLab } from '../lib/store'
+import { useLab, useLicenseView } from '../lib/store'
 import { Banner } from '../ui/Banner'
 import { Button, LinkButton } from '../ui/Button'
 import { Checkbox, Field } from '../ui/Field'
@@ -18,10 +18,32 @@ const isScanned = (current: string, roots: string[]) => {
   })
 }
 
+/** Explains why this form lacks the lab features, and what the scan does instead. */
+function FileScanNotice() {
+  const { scanner } = useLab()
+  const caps = scanner?.capabilities
+  const missing = [
+    caps && !caps.pathRemap && 'the original locations of the evidence',
+    caps && !caps.hostname && 'the host name of the source system in the results',
+    caps && !caps.auditTrail && 'the audit trail'
+  ].filter(Boolean)
+  return (
+    <div style={{ marginBottom: 'var(--s-4)' }}>
+      <Banner tone="info" title="File scan mode" actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>About this license</LinkButton>}>
+        {scanner?.lite ? 'THOR Lite does' : 'The license in the THOR folder does'} not include Forensic Lab mode. THOR scans the evidence directories as ordinary folders, with the settings lab mode uses, and the scans
+        run one at a time. {missing.length > 0 ? `Not available: ${missing.join(', ')}.` : ''}
+      </Banner>
+    </div>
+  )
+}
+
 export function NewScanPage() {
   const lab = useLab()
-  const { settings, scanner, license, capabilities } = lab
+  const { settings, scanner, license, capabilities, runs } = lab
+  const view = useLicenseView()
   const cores = capabilities.cpuCores
+  // Without lab mode scans run one at a time: this one waits for those that are running or already waiting.
+  const ahead = view.oneAtATime ? runs.filter((r) => ['Queued', 'Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state)).length : 0
   const [host, setHost] = useState('')
   const [roots, setRoots] = useState<string[]>([''])
   const [mappings, setMappings] = useState<PathMapping[]>([])
@@ -110,18 +132,27 @@ export function NewScanPage() {
       {blocked === 'license' && (
         <div style={{ marginBottom: 'var(--s-4)' }}>
           <Banner tone="error" title="No usable license for this workstation" actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>}>
-            THOR can’t run a Lab scan on {scanner?.workstationHostname} without a valid license. Import one in Settings.
+            THOR can’t start a scan on {scanner?.workstationHostname} without a valid license. Import one in Settings.
           </Banner>
         </div>
       )}
+      {view.mode === 'filescan' && !blocked && <FileScanNotice />}
 
       <section className="section" aria-labelledby="sec-source">
         <div className="section__head">
           <h2 className="h2" id="sec-source">
-            Source system
+            {view.hostname ? 'Source system' : 'Scan name'}
           </h2>
         </div>
-        <Field label="Source host name or evidence label" help="Written into this scan’s results, for example WKS001. Your workstation’s own name is never used." error={issues.find((i) => i.field === 'sourceHostname')?.message}>
+        <Field
+          label={view.hostname ? 'Source host name or evidence label' : 'Name for this scan'}
+          help={
+            view.hostname
+              ? 'Written into this scan’s results, for example WKS001. Your workstation’s own name is never used.'
+              : `Shown in this application only, for example WKS001. With this license THOR cannot write it into the results, which carry the name of this computer (${scanner?.workstationHostname ?? 'this workstation'}).`
+          }
+          error={issues.find((i) => i.field === 'sourceHostname')?.message}
+        >
           {(p) => <input {...p} ref={hostRef} className="input" value={host} onChange={(e) => setHost(e.target.value)} placeholder="WKS001" autoComplete="off" />}
         </Field>
       </section>
@@ -162,6 +193,7 @@ export function NewScanPage() {
         </div>
       </section>
 
+      {view.pathRemap && (
       <section className="section" aria-labelledby="sec-map">
         <div className="section__head">
           <h2 className="h2" id="sec-map">
@@ -220,6 +252,7 @@ export function NewScanPage() {
           </Button>
         </div>
       </section>
+      )}
 
       <section className="section" aria-labelledby="sec-results">
         <div className="section__head">
@@ -230,7 +263,7 @@ export function NewScanPage() {
         <Field label="Results folder" help={<>Each scan gets its own subfolder. Change the location in <a href={hrefFor({ name: 'settings' })}>Settings</a>.</>} error={issues.find((i) => i.field === 'outputDir')?.message}>
           {(p) => <input {...p} className="input input--mono" readOnly value={settings.resultsDir} />}
         </Field>
-        {audit && (
+        {audit && view.auditTrail && (
           <p className="notice-line">
             <Ic as={CircleAlert} size={16} className="status--warn" />
             <span>
@@ -248,7 +281,14 @@ export function NewScanPage() {
         </button>
         {advanced && (
           <div id="adv-body" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--s-4)' }}>
-            <Field label="Source operating system" help="Normally detected from the original locations.">
+            <Field
+              label="Source operating system"
+              help={
+                view.pathRemap
+                  ? 'Normally detected from the original locations.'
+                  : 'Choose Windows or Linux when the evidence comes from such a system: THOR then applies that system’s path style and excludes. Automatic uses the system of this computer.'
+              }
+            >
               {(p) => (
                 <select {...p} className="select" style={{ maxWidth: 280 }} value={targetOs} onChange={(e) => setTargetOs(e.target.value as TargetOs)}>
                   <option value="auto">Detect automatically</option>
@@ -271,21 +311,31 @@ export function NewScanPage() {
               {(p) => <input {...p} className="input input--num" inputMode="numeric" value={threads} onChange={(e) => setThreads(e.target.value)} placeholder={`Automatic (${settings.threadBudget})`} />}
             </Field>
             <Field label="File size limit" optional help="Files larger than this are skipped. That reduces coverage; the limit is recorded with the scan.">
-              {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder="Default" />}
+              {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder="200MB (default)" />}
             </Field>
             <Field label="Exclude paths" optional help="Regular expressions matched against the original path, one per line. Exclusions reduce coverage and are recorded with the scan.">
               {(p) => <textarea {...p} className="textarea" rows={3} value={excludes} onChange={(e) => setExcludes(e.target.value)} spellCheck={false} />}
             </Field>
-            <Checkbox
-              checked={audit}
-              onChange={setAudit}
-              label="Write an audit trail"
-              help="Records every assessment, including clean files. Needs roughly 400 MB to 8 GB of disk space per scanned system. The default comes from Settings."
-            />
+            {view.auditTrail && (
+              <Checkbox
+                checked={audit}
+                onChange={setAudit}
+                label="Write an audit trail"
+                help="Records every assessment, including clean files. Needs roughly 400 MB to 8 GB of disk space per scanned system. The default comes from Settings."
+              />
+            )}
           </div>
         )}
       </section>
 
+      {ahead > 0 && (
+        <p className="notice-line">
+          <Ic as={CircleAlert} size={16} className="status--warn" />
+          <span>
+            With this license scans run one at a time. {ahead === 1 ? 'A scan is already running or waiting, so this one' : `${ahead} scans are already running or waiting, so this one`} starts when {ahead === 1 ? 'it has' : 'they have'} finished.
+          </span>
+        </p>
+      )}
       <div className="formactions">
         <span className="formactions__msg" role="status">
           {attempted && problemCount > 0 ? `${problemCount} ${problemCount === 1 ? 'problem needs' : 'problems need'} your attention.` : ''}

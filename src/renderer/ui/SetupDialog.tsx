@@ -1,7 +1,7 @@
 import { CircleAlert, CircleCheck, FolderOpen, LoaderCircle, Upload } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { cleanError } from '../lib/hooks'
-import { useLab } from '../lib/store'
+import { useLab, useLicenseView } from '../lib/store'
 import { Button } from './Button'
 import { Ic } from './Ic'
 
@@ -20,13 +20,15 @@ function Step({ n, state, title, children }: { n: number; state: 'done' | 'todo'
 }
 
 /**
- * First start: where the THOR program is, and a Forensic Lab license for this workstation. THOR is not bundled, and a license is
- * issued for one host name, so both have to be provided before the first scan. Shown until both are in place (or put off with
+ * First start: where the THOR program is, and a license for this workstation. THOR is not bundled, and a license is issued for one
+ * host name, so both have to be provided before the first scan. THOR Lite's free license is enough to scan folders; a Forensic Lab
+ * license adds lab mode. Shown until both are in place (or put off with
  * "Set up later"; Settings has the same controls).
  */
 export function SetupDialog({ onClose }: { onClose: () => void }) {
   const lab = useLab()
   const { settings, scanner, license, capabilities } = lab
+  const view = useLicenseView()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const primary = useRef<HTMLButtonElement>(null)
@@ -100,7 +102,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
           Set up THOR
         </h2>
         <p className="muted" id="setup-body">
-          THOR Forensic Lab runs the THOR scanner that you provide. It needs the folder that contains the THOR program and a Forensic Lab license for this workstation.
+          THOR Forensic Lab runs the THOR scanner that you provide. It needs the folder that contains the THOR program and a license for this workstation. A Forensic Lab license adds lab mode; with THOR Lite’s free license, folders are scanned in file scan mode.
         </p>
         <ol className="setupsteps">
           <Step n={1} title="THOR program folder" state={folderOk ? 'done' : scanner && !scanner.ok && settings.thorDir ? 'problem' : busy ? 'busy' : 'todo'}>
@@ -118,7 +120,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
               {folderOk ? 'Change folder…' : 'Choose folder…'}
             </Button>
           </Step>
-          <Step n={2} title="Forensic Lab license" state={licenseState}>
+          <Step n={2} title="License" state={licenseState}>
             {!folderOk ? (
               <p className="muted">Choose the THOR folder first. If it already holds a license for this workstation, nothing more is needed.</p>
             ) : checking ? (
@@ -126,11 +128,15 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
                 {files.length > 0 ? `Found ${files.join(', ')}. ` : ''}Checking the license with THOR…
               </p>
             ) : licenseOk ? (
-              <p>THOR accepted the license for this workstation{host ? ` (${host})` : ''}.</p>
+              <>
+                <p>THOR accepted the license for this workstation{host ? ` (${host})` : ''}.</p>
+                {view.mode === 'lab' && <p className="meta">It includes Forensic Lab mode.</p>}
+                {view.mode === 'filescan' && <p className="meta">{view.lite ? 'THOR Lite' : 'This license'} does not include Forensic Lab mode: scans run in file scan mode, one at a time.</p>}
+              </>
             ) : (
               <>
                 <p>
-                  {files.length === 0 ? 'No license file was found in the THOR folder.' : 'THOR did not accept the license in the THOR folder.'} A Forensic Lab license is issued for one host name{host ? <>; this workstation is called <strong>{host}</strong></> : ''}.
+                  {files.length === 0 ? 'No license file was found in the THOR folder.' : 'THOR did not accept the license in the THOR folder.'} A license is issued for one host name{host ? <>; this workstation is called <strong>{host}</strong></> : ''}.
                 </p>
                 {license.rejected.length > 0 && (
                   <ul className="meta setupstep__list">
