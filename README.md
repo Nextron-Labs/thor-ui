@@ -6,6 +6,8 @@
 
 A desktop app for Windows, Linux and macOS that sets up, runs and watches THOR 11 scans of mounted evidence: findings, progress, CPU and memory, and what every thread is doing, all live in one window. It uses THOR's `--lab` mode (several scans at once) when the license has it, and it works with THOR Lite too ([how](#thor-lite-and-licenses-without-lab-mode)).
 
+> **It works well only with THOR 11.** The app reads THOR 11's log format and starts THOR with the flag names of version 11, so earlier versions (10.x) are not supported: scans may not start, or may show no findings. See [THOR versions](#thor-versions).
+
 https://github.com/user-attachments/assets/c2771cc7-400c-45b5-8f4c-e29f140583c3
 
 A five-minute tour (no sound): a Windows 11 disk image is mounted read-only and scanned with real THOR through the app. Nothing is mocked.
@@ -50,10 +52,19 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
    Check it against `SHA256SUMS.txt` from the same release (`sha256sum -c SHA256SUMS.txt`, on macOS `shasum -a 256 -c SHA256SUMS.txt`).
 2. **Put it in its own, writable folder.** Nothing is installed: the app keeps its settings and default results in a `ThorLabData` folder beside it. On macOS move the `.app` out of Downloads first (not into `/Applications`).
 3. **Start it.** The builds are not signed yet. On Windows, SmartScreen warns on the first start: *More info*, then *Run anyway*. On Linux, `chmod +x thor-ui.AppImage` first. On macOS, open the app with a right-click, or run `xattr -dr com.apple.quarantine "THOR Forensic Lab.app"`; grant it Full Disk Access if it has to read protected locations.
-4. **Point it at THOR.** THOR is not included. You need **THOR 11** and a license issued for this workstation's host name: a **Forensic Lab license** for lab mode, or THOR Lite's free license ([what changes without lab mode](#thor-lite-and-licenses-without-lab-mode)). The setup dialog asks for the THOR folder and, if it holds no license, for the license file ([details](#first-start)).
+4. **Point it at THOR.** THOR is not included. You need **THOR 11** (earlier versions are not supported, see [THOR versions](#thor-versions)) and a license issued for this workstation's host name: a **Forensic Lab license** for lab mode, or THOR Lite's free license ([what changes without lab mode](#thor-lite-and-licenses-without-lab-mode)). The setup dialog asks for the THOR folder and, if it holds no license, for the license file ([details](#first-start)).
 5. **Start a scan.** Mount the evidence read-only, open **New scan**, choose the mounted folder, optionally map it to its original location (`C:\`, `/`), and start. Findings, progress and Activity fill in while it runs.
 
 Release notes for each version are in [docs/releases/](docs/releases/).
+
+## THOR versions
+The app is built for **THOR 11** and works well only with it:
+- **The log.** It reads THOR 11's JSON log: structured records (`THOR assessment`, `THOR message`) with the schema of version 11. Earlier versions log in other formats (text by default, and JSON records of another shape), so findings would be missing or wrong.
+- **The flags.** It starts THOR with the flag names of version 11, some of them new or renamed there (`--target-os`, `--path-remap`, `--file-size-limit`, `--deep`). A build that does not know a flag stops with a usage error, which fails the scan.
+- **Two hidden flags.** Progress and what the threads are doing come from `--progress-output`, and the live CPU limit and skipping from `--command-pipe`. They are not part of THOR's documented options and may change between builds. Before each scan the app checks that the THOR it runs knows them; if not, the scan runs without those features.
+- **Which builds were tried.** 11.0.0-dev.260609 (everything works) and 11.0.0-rc.1, the full build and THOR Lite, on macOS with Apple silicon. The rc.1 builds do not set up the command channel, so live CPU control and skipping are off with them ([details](docs/integration-note.md)).
+
+The app does not refuse an older THOR: Settings shows the version of the THOR it found, and it is up to you to point it at version 11.
 
 ## Screenshots
 Taken from the running app (`docs/screenshots/`, the scripts that produce them are listed under *Testing the real app*).
