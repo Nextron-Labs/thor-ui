@@ -1,4 +1,4 @@
-# Releasing THOR Forensic Lab
+# Releasing THOR UI
 
 Portable builds for Windows, Linux and macOS are produced by GitHub Actions (`.github/workflows/`). This guide covers what is
 built, how "portable" works, how to cut a release, how to add signing later, and what has to be checked on real hardware
