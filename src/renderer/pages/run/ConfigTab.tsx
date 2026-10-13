@@ -1,15 +1,48 @@
 import { FolderOpen } from 'lucide-react'
 import { formatShortDateTime } from '../../../shared/format'
 import { modeName, rewritesHostname, scanModeOf } from '../../../shared/mode'
+import { describeSizeLimit, SIZE_LIMIT_COVERAGE, type SizeLimitInfo } from '../../../shared/sizelimit'
 import type { RunSummary } from '../../../shared/types'
 import { useAsync } from '../../lib/useAsync'
 import { Button } from '../../ui/Button'
 import { CopyButton, CopyValue } from '../../ui/CopyButton'
 
+/** The limit, where it comes from, and what it does and does not apply to: it is not "files above this are skipped". */
+function SizeLimitValue({ limit }: { limit: SizeLimitInfo }) {
+  if (limit.source === 'none') {
+    return (
+      <>
+        {limit.label}
+        <div className="meta">THOR reads files of any size, which can use a lot of memory.</div>
+      </>
+    )
+  }
+  return (
+    <>
+      <span className="num">{limit.label}</span> <span className="muted">{limit.source === 'default' ? '(the default of the deep scan)' : '(chosen for this scan)'}</span>
+      <div className="meta">THOR does not scan the content of larger files. Their names and paths are still checked.</div>
+      <details className="coverage">
+        <summary>What the limit covers</summary>
+        {Object.values(SIZE_LIMIT_COVERAGE).map((group) => (
+          <div key={group.title}>
+            <div className="coverage__title">{group.title}</div>
+            <ul className="coverage__list">
+              {group.items.map((item) => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </details>
+    </>
+  )
+}
+
 export function ConfigTab({ run }: { run: RunSummary }) {
   const c = run.config
   const cmd = useAsync(() => window.lab.command(c.id), [c.id])
-  const reduces = !!c.fileSizeLimit || c.excludePaths.length > 0
+  const sizeLimit = describeSizeLimit(c.fileSizeLimit)
+  const reduces = sizeLimit.reduces || c.excludePaths.length > 0
   return (
     <div className="tabscroll">
       <div className="tabcols">
@@ -63,7 +96,9 @@ export function ConfigTab({ run }: { run: RunSummary }) {
             <dt>CPU limit at start</dt>
             <dd className="num">{run.launch?.cpuLimit !== undefined ? `${run.launch.cpuLimit}% of this computer` : '–'}</dd>
             <dt>File size limit</dt>
-            <dd>{c.fileSizeLimit ? `${c.fileSizeLimit} (files above this are skipped, which reduces coverage)` : '200MB (the default of the deep scan)'}</dd>
+            <dd>
+              <SizeLimitValue limit={sizeLimit} />
+            </dd>
             <dt>Excluded paths</dt>
             <dd>
               {c.excludePaths.length === 0 ? (
