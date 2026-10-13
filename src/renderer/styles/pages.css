@@ -735,12 +735,14 @@
   user-select: text;
 }
 
-/* ---------- Configuration and diagnostics ---------- */
+/* ---------- Activity, scan issues, configuration and diagnostics ---------- */
+/* Tables of paths and the charts need the room, and the width should not change from one tab to the next. Above 1600 px a row would
+   run a long way from its path to its last column, so the content stops growing there. */
 .tabcols {
   display: flex;
   flex-direction: column;
   gap: var(--s-6);
-  max-width: 920px;
+  max-width: 1600px;
 }
 .codeblock {
   position: relative;
