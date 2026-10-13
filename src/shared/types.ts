@@ -389,9 +389,45 @@ export interface ThorInfo {
   workstationHostname: string
 }
 
+/** A contract that a Forensic Lab license can still be issued on. */
+export interface ContractChoice {
+  id: string
+  number?: number
+  name: string
+  description?: string
+  /** Licenses that can still be issued on the contract. */
+  remaining: number
+  expires?: string
+}
+
+/** What the Customer Portal knows about this workstation, found with an API key. */
+export interface PortalLookup {
+  hostname: string
+  /** A usable Forensic Lab license that already exists for this host name: downloading it uses no contract capacity. */
+  license?: { id: string; expires?: string; contract?: string }
+  /** Where a new license could be issued (empty when `license` exists, or when no contract qualifies). */
+  contracts: ContractChoice[]
+}
+
+/** Which license to fetch: an existing one, or a new one issued on a contract (uses one license of the contract). */
+export type SetupPick = { licenseId: string } | { contractId: string }
+
+export interface SetupProgress {
+  phase: 'license' | 'download' | 'extract'
+  done?: number
+  total?: number
+}
+
+export interface SetupResult {
+  thorDir: string
+  licenseFile: string
+  /** Set when the THOR program was downloaded too. */
+  program?: { version?: string; channel: string }
+}
+
 export interface Capabilities {
-  /** Customer Portal license retrieval is not yet verified end to end, so it is off by default. */
-  portalRetrieval: boolean
+  /** Where "Get THOR and a license" puts the program when no THOR folder is set. */
+  defaultThorDir: string
   /** Set in strict portable mode: the folder (beside the application) that holds settings and results. */
   portableDataDir?: string
   /** Logical CPU cores of this computer: the upper limit of the CPU budget. */

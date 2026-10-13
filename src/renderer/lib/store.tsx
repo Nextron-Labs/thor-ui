@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { Capabilities, LicenseInfo, RunSummary, Settings, ThorInfo } from '../../shared/types'
+import type { Capabilities, LicenseInfo, PortalLookup, RunSummary, Settings, SetupPick, SetupResult, ThorInfo } from '../../shared/types'
 import { cleanError } from './hooks'
 
 export type LicenseStatus = 'unknown' | 'checking' | 'ok' | 'invalid' | 'unavailable'
@@ -23,7 +23,10 @@ export interface LabStore {
   /** Checks the license once per session unless forced. */
   ensureLicense(force?: boolean): Promise<void>
   importLicense(): Promise<{ ok: boolean; cancelled?: boolean; error?: string }>
-  portalLicense(key: string, existingOnly: boolean, contracts?: string): Promise<{ ok: boolean; messages: string[] }>
+  /** Customer Portal: the license for this workstation, or the contracts one could be issued on. Rejects with a message for the user. */
+  portalLookup(key: string): Promise<PortalLookup>
+  /** Gets the license (and THOR itself when there is no working THOR folder), then checks both. Rejects with a message for the user. */
+  portalInstall(key: string, pick: SetupPick): Promise<SetupResult>
 }
 
 const EMPTY_SETTINGS: Settings = { thorDir: '', resultsDir: '', maxConcurrent: 2, threadBudget: 4, auditTrail: false }
@@ -41,7 +44,7 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings>(EMPTY_SETTINGS)
   const [scanner, setScanner] = useState<ThorInfo | null>(null)
   const [license, setLicense] = useState<LicenseState>({ status: 'unknown', rejected: [] })
-  const [capabilities, setCapabilities] = useState<Capabilities>({ portalRetrieval: false, cpuCores: 1, appVersion: '', electron: '', platform: '' })
+  const [capabilities, setCapabilities] = useState<Capabilities>({ defaultThorDir: '', cpuCores: 1, appVersion: '', electron: '', platform: '' })
   const checking = useRef(false)
 
   const refreshScanner = useCallback(async () => {
@@ -110,21 +113,24 @@ export function LabProvider({ children }: { children: ReactNode }) {
     return { ok: true }
   }, [ensureLicense])
 
-  const portalLicense = useCallback(async (key: string, existingOnly: boolean, contracts?: string) => {
-    setLicense((l) => ({ ...l, status: 'checking' }))
-    try {
-      const r = await window.lab.portalLicense(key, existingOnly, contracts)
-      setLicense({ status: r.usable ? 'ok' : 'invalid', rejected: r.licenses.filter((l) => !l.valid) })
-      return { ok: r.usable, messages: r.messages.map((m) => `${m.level}: ${m.message}`) }
-    } catch (e) {
-      setLicense((l) => ({ ...l, status: 'invalid' }))
-      return { ok: false, messages: [cleanError(e)] }
-    }
-  }, [])
+  const portalLookup = useCallback((key: string) => window.lab.setupLookup(key), [])
+
+  const portalInstall = useCallback(
+    async (key: string, pick: SetupPick) => {
+      const r = await window.lab.setupInstall(key, pick)
+      // The main process saved the THOR folder when it downloaded the program.
+      setSettings(await window.lab.getSettings())
+      setLicense({ status: 'unknown', rejected: [] })
+      await refreshScanner()
+      await ensureLicense(true)
+      return r
+    },
+    [refreshScanner, ensureLicense]
+  )
 
   const value = useMemo<LabStore>(
-    () => ({ loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLicense }),
-    [loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLicense]
+    () => ({ loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall }),
+    [loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall]
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

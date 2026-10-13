@@ -1,0 +1,103 @@
+// "Get THOR and a license from the Customer Portal", end to end in the built app. The portal and the update server are local
+// stand-ins (the app is pointed at them with THORLAB_PORTAL_URL / THORLAB_UPDATE_URL, honoured by unpackaged builds only) and the
+// downloaded THOR is a shell script, so nothing leaves this machine and no contract is used.
+// Usage: node scripts/e2e-setup.mjs [screenshot-dir]
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import yazl from 'yazl'
+import { launch, makeSandbox, setSize, sleep, waitFor } from './e2e-lib.mjs'
+
+const shots = process.argv[2]
+const KEY = 'e2e-api-key'
+const LIC = Buffer.from('-----BEGIN stand-in license-----\n')
+const MD5 = crypto.createHash('md5').update(LIC).digest('hex')
+const future = Math.floor(Date.now() / 1000) + 86400 * 90
+
+const thor = `#!/bin/sh
+for a in "$@"; do if [ "$a" = "--version" ]; then echo "THOR 11.0.0-rc.1"; echo "Build standin (2026-01-01 00:00:00) (darwin, arm64)"; exit 0; fi; done
+J=""; while [ $# -gt 0 ]; do case "$1" in --json) J="$2";; esac; shift; done
+D=$(cd "$(dirname "$0")" && pwd)
+if ! ls "$D"/*.lic >/dev/null 2>&1; then
+  [ -n "$J" ] && printf '%s\\n' '{"type":"THOR message","meta":{"time":"2026-10-12T15:00:00+02:00","level":"Error","module":"Init","scan_id":"","hostname":"license-check"},"message":"No valid license file found","fields":{},"log_version":"v3.0.0"}' >> "$J"
+  exit 1
+fi
+[ -n "$J" ] && printf '%s\\n' '{"type":"THOR message","meta":{"time":"2026-10-12T15:00:00+02:00","level":"Info","module":"Init","scan_id":"x","hostname":"h"},"message":"Scan Information","fields":{},"log_version":"v3.0.0"}' >> "$J"
+exit 0`
+const zip = await new Promise((resolve) => {
+  const z = new yazl.ZipFile()
+  for (const n of ['thor-macosx', 'thor-linux-64']) z.addBuffer(Buffer.from(thor), `thor/${n}`, { mode: 0o100755 })
+  z.addBuffer(Buffer.from('sig'), 'thor/signatures/a.sig')
+  const parts = []
+  z.outputStream.on('data', (c) => parts.push(c)).on('end', () => resolve(Buffer.concat(parts)))
+  z.end()
+})
+
+const hits = []
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x')
+  hits.push(`${req.method} ${url.pathname}`)
+  const json = (o) => (res.writeHead(200, { 'content-type': 'application/json' }), res.end(JSON.stringify(o)))
+  if (url.pathname.startsWith('/portal/')) {
+    if (req.headers.authorization !== KEY) return res.writeHead(401).end('bad key')
+    const p = url.pathname.slice(7)
+    if (p === '/license/search') return json({ data: [] })
+    if (p === '/contract/search') return json({ data: [{ id: 'c1', contract_number: 4711, contract_type_string: 'Forensic Lab', description: 'Lab team', license_count: 10, issued_count: 3, begins_on: 1, expires_on: future, expires_on_time: '2027-06-30' }] })
+    if (p.startsWith('/contract/issue/')) return json({ licenses: ['lic-new'], success: true })
+    if (p.startsWith('/license/download/')) return (res.writeHead(200, { 'content-disposition': 'attachment; filename="thor-lab-e2e.lic"' }), res.end(LIC))
+  }
+  if (url.pathname === '/api/v2/products/download') {
+    if (url.searchParams.get('lic') !== MD5) return res.writeHead(401).end('{"message":"Invalid license"}')
+    if (url.searchParams.get('channel') === 'stable') return res.writeHead(404).end('{}')
+    // Slow enough for the progress bar to be seen.
+    res.writeHead(200, { 'x-version': '11.0.0-rc.1', 'content-length': String(zip.length) })
+    res.write(zip.subarray(0, 100))
+    return setTimeout(() => res.end(zip.subarray(100)), 1200)
+  }
+  res.writeHead(404).end()
+})
+await new Promise((r) => server.listen(0, '127.0.0.1', r))
+const base = `http://127.0.0.1:${server.address().port}`
+
+const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: '' } })
+const { app, page } = await launch(sb, { env: { THORLAB_PORTAL_URL: `${base}/portal`, THORLAB_UPDATE_URL: base } })
+let failed = false
+try {
+  await setSize(app, 1100, 900)
+  const snap = (n) => shots && page.screenshot({ path: path.join(shots, `setup-${n}.png`) })
+  await page.waitForSelector('.dialog--setup')
+  await snap('1-start')
+  await page.fill('.portalsetup input[type=password]', 'wrong-key')
+  await page.click('text=Look up')
+  await page.waitForSelector('.portalsetup .status--err')
+  console.log('wrong key  :', await page.textContent('.portalsetup .status--err'))
+  await page.fill('.portalsetup input[type=password]', KEY)
+  await page.click('text=Look up')
+  await page.waitForSelector('.portalsetup__contracts')
+  console.log('contract   :', (await page.textContent('.portalsetup__contracts')).replace(/\s+/g, ' '))
+  await snap('2-contract')
+  await page.click('text=Issue and get license and THOR')
+  await page.waitForSelector('.portalsetup .progress')
+  await snap('3-downloading')
+  await waitFor(async () => (await page.locator('.setupstep--done').count()) === 2, { timeout: 30000, label: 'both steps done' })
+  await sleep(300)
+  await snap('4-ready')
+  const dir = path.join(sb.user, 'THOR')
+  console.log('folder     :', fs.readdirSync(dir).sort().join(', '))
+  console.log('settings   :', JSON.parse(fs.readFileSync(path.join(sb.user, 'settings.json'), 'utf8')).thorDir)
+  console.log('exec bit   :', (fs.statSync(path.join(dir, 'thor-macosx')).mode & 0o111) !== 0)
+  console.log('requests   :', hits.join(' | '))
+  console.log('key stored :', fs.readFileSync(path.join(sb.user, 'settings.json'), 'utf8').includes(KEY))
+  if (page.errors.length) throw new Error(`renderer errors: ${page.errors.join('; ')}`)
+} catch (e) {
+  failed = true
+  console.error('FAILED', e)
+  if (shots) await page.screenshot({ path: path.join(shots, 'setup-failed.png') }).catch(() => {})
+} finally {
+  await app.close()
+  server.close()
+  fs.rmSync(sb.base, { recursive: true, force: true })
+}
+process.exit(failed ? 1 : 0)
