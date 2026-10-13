@@ -86,10 +86,12 @@ export function SettingsPage() {
 
   // The portal setup can change the THOR folder behind the form's back.
   useEffect(() => setThorDir(settings.thorDir), [settings.thorDir])
+  // The license is checked when the scanner starts to work and again when another THOR program takes its place: switching from one
+  // working folder to another does not change `ok`, only the program.
   useEffect(() => {
     if (scanner?.ok) void lab.ensureLicense()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scanner?.ok])
+  }, [scanner?.ok, scanner?.binary])
 
   const cores = capabilities.cpuCores
   const draftErrors = {
