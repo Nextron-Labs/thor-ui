@@ -43,6 +43,8 @@ beforeAll(async () => {
     { name: 'thor/' },
     { name: 'thor/thor-macosx', data: '#!/bin/sh\necho THOR\n', mode: 0o100755 },
     { name: 'thor/thor-linux-64', data: 'x', mode: 0o100755 },
+    // findBinary looks for the executable of the platform the tests run on.
+    { name: 'thor/thor64.exe', data: 'x', mode: 0o100755 },
     { name: 'thor/signatures/a.sig', data: 'sig' }
   ])
   server = http.createServer((req, res) => {
