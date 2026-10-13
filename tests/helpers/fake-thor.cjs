@@ -35,7 +35,10 @@ log('Info', 'Init', 'start')
 
 let stacks = process.env.FAKE_TASKS ? JSON.parse(process.env.FAKE_TASKS) : []
 const find = (id) => stacks.findIndex((s) => s.some((t) => t.id === id))
-if (pipe) {
+if (pipe && process.env.FAKE_PIPE_ERROR) {
+  // THOR 11.0.0-rc.1 logs this at start and never dials the pipe.
+  log('Error', 'CommandListener', 'Failed to initialize command pipe')
+} else if (pipe) {
   startFakeThorCommand({
     socketPath: pipe,
     env: process.env,

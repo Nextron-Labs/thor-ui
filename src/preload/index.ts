@@ -5,7 +5,7 @@ const call = (ch: string, ...a: unknown[]) => ipcRenderer.invoke(ch, ...a)
 contextBridge.exposeInMainWorld('lab', {
   getSettings: () => call('settings:get'),
   setSettings: (s: unknown) => call('settings:set', s),
-  thorInfo: (withLicenses: boolean) => call('thor:info', withLicenses),
+  thorInfo: (withLicenses: boolean, force?: boolean) => call('thor:info', withLicenses, force),
   openThorFolder: () => call('thor:openFolder'),
   pickFolder: (title: string) => call('dialog:folder', title),
   pickLicense: () => call('dialog:lic'),
@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('lab', {
   skip: (id: string, taskId: string) => call('run:skip', id, taskId),
   copy: (text: string) => call('app:copy', text),
   capabilities: () => call('app:capabilities'),
+  reveal: (what: 'settings') => call('app:reveal', what),
   freeSpace: (dir: string) => call('app:freeSpace', dir),
   open: (id: string, what: 'folder' | 'report') => call('run:open', id, what),
   onSetupProgress: (cb: (p: unknown) => void) => {

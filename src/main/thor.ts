@@ -2,11 +2,58 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { DownloadRecord, LicenseInfo, ThorInfo } from '../shared/types'
+import { ALREADY_RUNNING } from '../shared/mode'
+import type { DownloadRecord, LicenseCapabilities, LicenseInfo, ScanMode, ThorInfo } from '../shared/types'
+import { FILESCAN_PRESETS } from './args'
+
+/** What docs/manifest.yml of a THOR package says. THOR Lite packages say `lite: true`. */
+export interface PackageManifest {
+  version?: string
+  os?: string
+  lite?: boolean
+  packageName?: string
+  /** The THOR executable, relative to the package folder. */
+  thor?: string
+}
+
+/** The manifest is generated and flat, so a few patterns read it; that spares a YAML library. */
+export function parseManifest(text: string): PackageManifest {
+  const unquote = (v: string | undefined) => v?.replace(/^['"]|['"]$/g, '')
+  const line = (key: string) => unquote(new RegExp(`^${key}:[ \\t]*(.+?)[ \\t]*$`, 'm').exec(text)?.[1])
+  const lite = line('lite')
+  return {
+    version: line('version'),
+    os: line('os'),
+    lite: lite === undefined ? undefined : lite === 'true',
+    packageName: line('package_name'),
+    thor: unquote(/^executables:[ \t]*\r?\n[ \t]+thor:[ \t]*\r?\n[ \t]+-[ \t]+path:[ \t]*(\S+)/m.exec(text)?.[1])
+  }
+}
+
+export function readManifest(thorDir: string): PackageManifest | undefined {
+  try {
+    return parseManifest(fs.readFileSync(path.join(thorDir, 'docs', 'manifest.yml'), 'utf8'))
+  } catch {
+    return undefined
+  }
+}
+
+/** Names the THOR executable has in the packages of the three systems (THOR Lite's carry "lite"). The manifest, when there is one, comes first. */
+const BINARY_NAMES =
+  process.platform === 'win32'
+    ? ['thor64.exe', 'thor-lite64.exe', 'thor64-lite.exe', 'thor-arm64.exe', 'thor-lite-arm64.exe', 'thor.exe', 'thor-lite.exe']
+    : ['thor-linux-64', 'thor-lite-linux-64', 'thor-macosx', 'thor-lite-macosx', 'thor-linux-arm64', 'thor-lite-linux-arm64', 'thor', 'thor-lite']
 
 export function findBinary(thorDir: string): string | undefined {
-  const names = process.platform === 'win32' ? ['thor64.exe', 'thor.exe'] : ['thor-linux-64', 'thor-macosx', 'thor-linux-arm64', 'thor']
-  return names.map((n) => path.join(thorDir, n)).find((p) => fs.existsSync(p))
+  const fromManifest = readManifest(thorDir)?.thor
+  return [...(fromManifest ? [fromManifest] : []), ...BINARY_NAMES].map((n) => path.join(thorDir, n)).find((p) => fs.existsSync(p))
+}
+
+/** Whether this folder holds THOR Lite: its manifest says so, and without a manifest the executable is named thor-lite-... */
+export function isLite(thorDir: string, binary?: string): boolean {
+  const manifest = readManifest(thorDir)
+  if (manifest?.lite !== undefined) return manifest.lite
+  return /lite/i.test(path.basename(binary ?? ''))
 }
 
 /** Short-lived helper runs (version, license check). Stopped when the app quits so none is left behind. */
@@ -33,37 +80,53 @@ function capture(bin: string, args: string[], cwd: string, timeoutMs: number): P
 }
 
 /**
- * Validate licenses with THOR itself: a lab scan of an empty temp folder emits "License file found"
- * messages (valid / reason) before doing any work. No evidence is touched.
+ * What a THOR license allows is found by asking THOR itself. THOR validates the license against the flags it is started with and
+ * refuses a flag the license does not cover ("The current license type doesn't allow lab mode scans"), logging it as a rejected
+ * license. So a small scan of an empty temp folder is started with the flag in question; no evidence is touched. A flag THOR refuses
+ * fails within a fraction of a second, one it accepts costs one start (a few seconds).
  */
 export interface ProbeResult {
-  /** Only licenses THOR reported on (it logs them when they are rejected). */
+  /** Licenses THOR rejected, with its reason (it logs nothing for an accepted license). */
   licenses: LicenseInfo[]
   messages: { level: string; message: string }[]
-  /** True when the probe scan started without a license error. THOR logs nothing for an accepted license. */
+  /** A scan can be started: lab mode or at least file scan mode works. */
   usable: boolean
+  capabilities?: LicenseCapabilities
+  scanMode?: ScanMode
+  /** Nothing could be concluded: another THOR instance holds the scan lock, so THOR stopped before it looked at the license. */
+  busy?: boolean
 }
 
-export async function probeLicenses(
-  thorDir: string,
-  extraArgs: string[] = []
-): Promise<ProbeResult> {
-  const bin = findBinary(thorDir)
-  if (!bin) return { licenses: [], messages: [], usable: false }
+interface ProbeRun {
+  /** THOR started the scan: its log exists and holds no license error. */
+  ok: boolean
+  /** THOR refused to start because another instance runs. */
+  busy: boolean
+  licenses: LicenseInfo[]
+  messages: { level: string; message: string }[]
+  /** Features THOR turned off because the license edition does not include them (the audit trail in THOR Lite). */
+  unavailable: string[]
+}
+
+/** `{empty}` in an argument stands for the empty folder of the probe. */
+async function probeRun(bin: string, thorDir: string, args: string[], extra: string[] = []): Promise<ProbeRun> {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-probe-'))
   const empty = path.join(tmp, 'empty')
   fs.mkdirSync(empty)
   const json = path.join(tmp, 'p.jsonl')
+  const fill = (a: string) => a.split('{empty}').join(empty)
   try {
-    await capture(
+    const run = await capture(
       bin,
-      ['--lab', '--path', empty, '--overwrite-hostname', 'license-check', '--threads', '1', '--json', json, '--no-html', '--no-csv', '--silent', '--output-directory', tmp, ...extraArgs],
+      [...args.map(fill), '--path', empty, '--threads', '1', '--json', json, '--no-html', '--no-csv', '--silent', '--output-directory', tmp, ...extra.map(fill)],
       thorDir,
       120_000
     )
     const licenses: LicenseInfo[] = []
     const messages: { level: string; message: string }[] = []
-    if (fs.existsSync(json)) {
+    const unavailable: string[] = []
+    const logged = fs.existsSync(json)
+    if (logged) {
       for (const line of fs.readFileSync(json, 'utf8').split('\n')) {
         if (!line.trim()) continue
         try {
@@ -71,6 +134,8 @@ export async function probeLicenses(
           const f = o.fields?.file
           if (o.message === 'License file found' && f) {
             licenses.push({ path: f.path, type: f.type, owner: f.owner, expires: f.expires, valid: !!f.valid, reason: f.reason })
+          } else if (o.message === 'Disabled components' && /not available/i.test(String(o.fields?.reason ?? ''))) {
+            for (const name of [...(o.fields?.features ?? []), ...(o.fields?.modules ?? [])]) unavailable.push(String(name))
           } else if (o.meta?.level === 'Error' || o.meta?.level === 'Warning') {
             messages.push({ level: o.meta.level, message: String(o.message) })
           }
@@ -78,11 +143,58 @@ export async function probeLicenses(
           /* ignore */
         }
       }
+    } else if (run.out.trim()) {
+      // THOR did not get as far as a log: a usage error, a crash. Its own words are the best explanation.
+      messages.push({ level: 'Error', message: run.out.trim().split('\n')[0].slice(0, 300) })
     }
-    const usable = fs.existsSync(json) && !messages.some((m) => m.level === 'Error' && /licen/i.test(m.message))
-    return { licenses, messages, usable }
+    const busy = messages.some((m) => m.level === 'Error' && ALREADY_RUNNING.test(m.message))
+    return { ok: logged && !busy && !messages.some((m) => m.level === 'Error' && /licen/i.test(m.message)), busy, licenses, messages, unavailable }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
+/** The first sentence of THOR's explanation: the rest points to the manual. */
+const firstSentence = (reason?: string) => reason?.split(/(?<=\.)\s/)[0]?.trim() || undefined
+
+const BASE_FILESCAN = ['-a', 'Filescan']
+
+/**
+ * Finds out which of lab mode, host name rewrite and original locations (path remap) the license covers, and whether a scan works at
+ * all. One probe tries them together (what a Forensic Lab license allows); only when THOR refuses does each get its own probe.
+ */
+export async function probeLicenses(thorDir: string): Promise<ProbeResult> {
+  const bin = findBinary(thorDir)
+  if (!bin) return { licenses: [], messages: [], usable: false }
+  const together = await probeRun(bin, thorDir, ['--lab', '--target-os', 'Windows'], ['--path-remap', '{empty}:C', '--overwrite-hostname', 'license-check'])
+  if (together.busy) return { licenses: [], messages: together.messages, usable: false, busy: true }
+  if (together.ok) {
+    const capabilities: LicenseCapabilities = { lab: true, hostname: true, pathRemap: true, fileScan: true, auditTrail: !together.unavailable.includes('AuditTrail'), reasons: {} }
+    return { licenses: [], messages: together.messages, usable: true, capabilities, scanMode: 'lab' }
+  }
+  // Something is missing. Ask for each on its own (a refusal takes no time), then for a plain file scan, which every license allows.
+  const lab = await probeRun(bin, thorDir, ['--lab'])
+  const hostname = await probeRun(bin, thorDir, BASE_FILESCAN, ['--overwrite-hostname', 'license-check'])
+  const remap = await probeRun(bin, thorDir, [...BASE_FILESCAN, '--target-os', 'Windows'], ['--path-remap', '{empty}:C'])
+  const plain = await probeRun(bin, thorDir, FILESCAN_PRESETS)
+  if ([lab, hostname, remap, plain].some((r) => r.busy)) return { licenses: [], messages: plain.messages, usable: false, busy: true }
+  const why = (r: ProbeRun) => (r.ok ? undefined : firstSentence(r.licenses.find((l) => !l.valid)?.reason))
+  const capabilities: LicenseCapabilities = {
+    lab: lab.ok,
+    hostname: hostname.ok,
+    pathRemap: remap.ok,
+    fileScan: plain.ok,
+    auditTrail: plain.ok && !plain.unavailable.includes('AuditTrail'),
+    reasons: { lab: why(lab), hostname: why(hostname), pathRemap: why(remap) }
+  }
+  const usable = capabilities.lab || capabilities.fileScan
+  return {
+    // What THOR rejected about the license itself is what the plain scan reports; the refusals of single flags are not "rejected licenses".
+    licenses: usable ? [] : plain.licenses.filter((l) => !l.valid),
+    messages: plain.messages,
+    usable,
+    capabilities,
+    scanMode: capabilities.lab ? 'lab' : capabilities.fileScan ? 'filescan' : undefined
   }
 }
 
@@ -112,7 +224,57 @@ export function readDownloadRecord(thorDir: string): DownloadRecord | undefined 
   }
 }
 
-export async function getThorInfo(thorDir: string, withLicenses: boolean): Promise<ThorInfo> {
+/** What the answer depends on: the executable and the license files (a license that is imported or renewed must be asked about again). */
+function probeKey(thorDir: string, bin: string): string {
+  const stamp = (f: string) => {
+    try {
+      const st = fs.statSync(f)
+      return `${path.basename(f)}:${st.size}:${st.mtimeMs}`
+    } catch {
+      return path.basename(f)
+    }
+  }
+  return [thorDir, stamp(bin), ...listLicenseFiles(thorDir).map((n) => stamp(path.join(thorDir, n)))].join('|')
+}
+
+const probes = new Map<string, { key: string; pending?: Promise<ProbeResult>; value?: ProbeResult }>()
+
+/** The answer THOR gave last time for this folder and these files, when there is one (no THOR run). */
+export function knownLicense(thorDir: string): ProbeResult | undefined {
+  const bin = findBinary(thorDir)
+  const entry = probes.get(thorDir)
+  return bin && entry && entry.key === probeKey(thorDir, bin) ? entry.value : undefined
+}
+
+/**
+ * Asks THOR what the license covers, once per executable and set of license files. Concurrent callers share one probe. An answer
+ * that could not be given (another THOR instance runs) is not kept, and the last real answer stands in for it.
+ */
+export async function licenseProbe(thorDir: string, force = false): Promise<ProbeResult> {
+  const bin = findBinary(thorDir)
+  if (!bin) return { licenses: [], messages: [], usable: false }
+  const key = probeKey(thorDir, bin)
+  let entry = probes.get(thorDir)
+  if (!entry || entry.key !== key) {
+    entry = { key }
+    probes.set(thorDir, entry)
+  } else if (!force && (entry.pending || entry.value)) {
+    return entry.pending ?? entry.value!
+  }
+  const mine = entry
+  const run = probeLicenses(thorDir)
+  mine.pending = run
+  try {
+    const result = await run
+    if (result.busy) return mine.value ?? result
+    mine.value = result
+    return result
+  } finally {
+    if (mine.pending === run) mine.pending = undefined
+  }
+}
+
+export async function getThorInfo(thorDir: string, withLicenses: boolean, force = false): Promise<ThorInfo> {
   const workstationHostname = os.hostname()
   const licenseFiles = thorDir ? listLicenseFiles(thorDir) : []
   const download = thorDir ? readDownloadRecord(thorDir) : undefined
@@ -120,8 +282,24 @@ export async function getThorInfo(thorDir: string, withLicenses: boolean): Promi
   if (!bin) return { ok: false, error: thorDir ? 'No THOR executable found in the selected folder' : 'No THOR folder has been chosen yet', licenses: [], licenseFiles, download, workstationHostname }
   const v = await capture(bin, ['--version'], thorDir, 20_000)
   if (v.code !== 0) return { ok: false, binary: bin, error: `THOR did not start: ${v.out.split('\n')[0]}`, licenses: [], licenseFiles, download, workstationHostname }
-  const probe = withLicenses ? await probeLicenses(thorDir) : undefined
-  return { ok: true, binary: bin, ...parseVersionOutput(v.out), licenses: probe?.licenses ?? [], licenseUsable: probe?.usable, licenseFiles, download, workstationHostname }
+  // Without licenses=true THOR is not started for the license: the answer of an earlier check is attached when there is one.
+  const probe = withLicenses ? await licenseProbe(thorDir, force) : knownLicense(thorDir)
+  const manifest = readManifest(thorDir)
+  return {
+    ok: true,
+    binary: bin,
+    ...parseVersionOutput(v.out),
+    lite: isLite(thorDir, bin),
+    packageName: manifest?.packageName,
+    licenses: probe?.licenses ?? [],
+    // undefined: not known (not asked yet, or THOR could not be asked while another instance runs)
+    licenseUsable: probe && !probe.busy ? probe.usable : undefined,
+    capabilities: probe?.capabilities,
+    scanMode: probe?.scanMode,
+    licenseFiles,
+    download,
+    workstationHostname
+  }
 }
 
 /** `thor --version` prints "THOR <version>", "Build <hash> (<date>) (<os>, <arch>)", then library versions. */

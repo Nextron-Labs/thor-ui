@@ -24,7 +24,7 @@ import type {
 export interface LabApi {
   getSettings(): Promise<Settings>
   setSettings(s: Settings): Promise<Settings>
-  thorInfo(withLicenses: boolean): Promise<ThorInfo>
+  thorInfo(withLicenses: boolean, force?: boolean): Promise<ThorInfo>
   /** Shows the THOR folder in the file manager. */
   openThorFolder(): Promise<void>
   pickFolder(title: string): Promise<string | null>
@@ -56,6 +56,8 @@ export interface LabApi {
   open(id: string, what: 'folder' | 'report'): Promise<void>
   copy(text: string): Promise<void>
   capabilities(): Promise<Capabilities>
+  /** Shows the settings file in the file manager. */
+  reveal(what: 'settings'): Promise<void>
   /** Free space in bytes where a folder is (or would be created); undefined when it cannot be determined. */
   freeSpace(dir: string): Promise<number | undefined>
   onUpdate(cb: (s: RunSummary) => void): () => void

@@ -11,7 +11,7 @@ import { RunManager } from './runner'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
 import { lookup, PORTAL_URL, SetupError } from './portal'
 import { install, installForLicenseFile } from './setup'
-import { findBinary, getThorInfo, importLicenseFile, killHelpers } from './thor'
+import { findBinary, getThorInfo, importLicenseFile, killHelpers, licenseProbe } from './thor'
 import { UPDATE_URL } from './update'
 import { cpuCores } from './usage'
 
@@ -48,6 +48,7 @@ const defaultThorDir = () => path.join(portable?.dataDir ?? app.getPath('userDat
 const capabilities = (): Capabilities => ({
   defaultThorDir: defaultThorDir(),
   portableDataDir: portable?.dataDir,
+  settingsFile: settingsFile(),
   cpuCores: cpuCores(),
   appVersion: app.getVersion(),
   electron: process.versions.electron,
@@ -99,7 +100,7 @@ const real = (p: string) => {
   }
 }
 
-function prepare(draft: ScanDraft) {
+async function prepare(draft: ScanDraft) {
   const roots = draft.roots.map((p) => ({ path: p }))
   const id = crypto.randomBytes(4).toString('hex')
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
@@ -127,8 +128,21 @@ function prepare(draft: ScanDraft) {
   if (manual !== undefined && !(Number.isInteger(manual) && manual >= 1 && manual <= 256)) {
     issues.push({ field: 'threads', message: 'Use a whole number from 1 to 256, or leave it empty to use the CPU budget' })
   }
+  // What the license covers decides how THOR is started. The answer is cached, so only the first scan after a new license waits for it.
+  const license = settings.thorDir ? await licenseProbe(settings.thorDir) : undefined
+  const caps = license?.capabilities
+  const mode = license?.scanMode
+  if (!license || license.busy) {
+    issues.push({ field: 'license', message: license?.busy ? 'Another THOR scan is running, so the license cannot be checked right now. Try again when it has finished.' : 'Choose the THOR folder in Settings first.' })
+  } else if (!license.usable || !mode || !caps) {
+    issues.push({ field: 'license', message: 'THOR has no usable license on this computer. Import one in Settings.' })
+  } else if (draft.mappings.length > 0 && !caps.pathRemap) {
+    issues.push({ field: 'mappings', message: `Original locations need a Forensic Lab license. ${caps.reasons.pathRemap ?? ''}`.trim() })
+  }
   const config: RunConfig = {
     id,
+    mode,
+    rewriteHostname: caps?.hostname,
     evidenceLabel: draft.sourceHostname,
     sourceHostname: draft.sourceHostname.trim(),
     roots,
@@ -138,7 +152,8 @@ function prepare(draft: ScanDraft) {
     threadsAuto: manual === undefined,
     fileSizeLimit: draft.fileSizeLimit || undefined,
     excludePaths: draft.excludePaths.filter(Boolean),
-    auditTrail: draft.auditTrail ?? settings.auditTrail,
+    // The audit trail is part of some editions only (THOR Lite has none).
+    auditTrail: (draft.auditTrail ?? settings.auditTrail) && caps?.auditTrail !== false,
     outputDir,
     createdAt: new Date().toISOString()
   }
@@ -207,7 +222,7 @@ app.whenReady().then(async () => {
     runs.applyBudget()
     return settings
   })
-  ipcMain.handle('thor:info', (_e, withLicenses: boolean) => getThorInfo(settings.thorDir, withLicenses))
+  ipcMain.handle('thor:info', (_e, withLicenses: boolean, force?: boolean) => getThorInfo(settings.thorDir, withLicenses, !!force))
   ipcMain.handle('thor:openFolder', () => (settings.thorDir ? shell.openPath(settings.thorDir) : undefined))
   ipcMain.handle('dialog:folder', async (_e, title: string) => {
     const r = await dialog.showOpenDialog(win!, { title, properties: ['openDirectory', 'createDirectory'] })
@@ -263,9 +278,9 @@ app.whenReady().then(async () => {
     })
   )
   ipcMain.handle('setup:cancel', () => setupRun?.abort())
-  ipcMain.handle('scan:validate', (_e, d: ScanDraft) => prepare(d).issues)
-  ipcMain.handle('scan:start', (_e, d: ScanDraft) => {
-    const { config, issues } = prepare(d)
+  ipcMain.handle('scan:validate', async (_e, d: ScanDraft) => (await prepare(d)).issues)
+  ipcMain.handle('scan:start', async (_e, d: ScanDraft) => {
+    const { config, issues } = await prepare(d)
     if (issues.length) return { issues }
     return { summary: runs.enqueue(config), issues: [] }
   })
@@ -284,6 +299,13 @@ app.whenReady().then(async () => {
   ipcMain.handle('run:skip', (_e, id: string, taskId: string) => runs.skipElement(String(id), String(taskId).slice(0, 200)))
   ipcMain.handle('app:copy', (_e, text: string) => clipboard.writeText(String(text)))
   ipcMain.handle('app:capabilities', () => capabilities())
+  // Only the settings file can be shown, and it is named here, not by the page: the renderer cannot ask for another path.
+  ipcMain.handle('app:reveal', (_e, what: string) => {
+    if (what !== 'settings') return
+    const file = settingsFile()
+    if (fs.existsSync(file)) shell.showItemInFolder(file)
+    else return shell.openPath(path.dirname(file)) // nothing has been saved yet: the folder it will be in
+  })
   ipcMain.handle('app:freeSpace', (_e, dir: string) => freeSpace(String(dir)))
   ipcMain.handle('run:open', async (_e, id: string, what: 'folder' | 'report') => {
     const s = runs.get(id)

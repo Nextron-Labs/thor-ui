@@ -16,8 +16,24 @@ export interface PathMapping {
   original: string
 }
 
+/**
+ * How THOR scans the evidence directories.
+ *  - 'lab': THOR's forensic lab mode (--lab), which needs a Forensic Lab license.
+ *  - 'filescan': the file scan module with the lab mode's settings applied one by one (the "Filescan" fallback of the THOR manual).
+ *    It works with every license, THOR Lite included, but THOR then runs one scan at a time and offers no host name rewrite and no
+ *    original locations.
+ */
+export type ScanMode = 'lab' | 'filescan'
+
 export interface RunConfig {
   id: string
+  /** Absent in runs saved before file scan mode existed: those are lab scans. */
+  mode?: ScanMode
+  /**
+   * Whether the source host name is passed to THOR (--overwrite-hostname) so it appears in the results. Absent means "as the mode
+   * does it": lab scans do, file scans do not. When it is not passed, the host name is only this application's name for the scan.
+   */
+  rewriteHostname?: boolean
   evidenceLabel: string
   sourceHostname: string
   roots: ScanRoot[]
@@ -372,6 +388,25 @@ export interface LicenseInfo {
   reason?: string
 }
 
+/**
+ * What the license allows, found by asking THOR itself: THOR refuses to start with a flag its license does not cover ("The current
+ * license type doesn't allow lab mode scans"), so each restricted flag is tried in a small probe scan of an empty folder.
+ */
+export interface LicenseCapabilities {
+  /** Lab mode (--lab). */
+  lab: boolean
+  /** Writing the source system's host name into the results (--overwrite-hostname). */
+  hostname: boolean
+  /** Showing the original locations of a mounted image (--path-remap, formerly --virtual-map). */
+  pathRemap: boolean
+  /** The audit trail (--audit-trail) is part of this edition. */
+  auditTrail: boolean
+  /** A scan in file scan mode works. */
+  fileScan: boolean
+  /** THOR's own explanation for what is missing, as it logged it. */
+  reasons: { lab?: string; hostname?: string; pathRemap?: string }
+}
+
 export interface ThorInfo {
   ok: boolean
   /** e.g. "11.0.0-dev.260609154301" */
@@ -382,8 +417,17 @@ export interface ThorInfo {
   versionLines?: string[]
   binary?: string
   error?: string
+  /** This is THOR Lite (the package says so, or the executable is named thor-lite-...). */
+  lite?: boolean
+  /** Name of the THOR package, from its manifest, e.g. "thor-lite-macos". */
+  packageName?: string
   licenses: LicenseInfo[]
+  /** A scan can be started: the license covers lab mode or at least file scan mode. */
   licenseUsable?: boolean
+  /** What the license covers. Known once THOR has been asked (it takes a few seconds the first time). */
+  capabilities?: LicenseCapabilities
+  /** The mode new scans use: lab when the license covers it, otherwise file scan. */
+  scanMode?: ScanMode
   /** Names of the .lic files in the THOR folder (found without running THOR). */
   licenseFiles?: string[]
   /** Set when this folder was filled by the app's own download. */
@@ -446,6 +490,8 @@ export interface Capabilities {
   defaultThorDir: string
   /** Set in strict portable mode: the folder (beside the application) that holds settings and results. */
   portableDataDir?: string
+  /** The file the settings are saved in, shown in Settings so it can be found. */
+  settingsFile: string
   /** Logical CPU cores of this computer: the upper limit of the CPU budget. */
   cpuCores: number
   /** This application's version, the Electron it runs on and the platform: shown under About in Settings. */
@@ -469,7 +515,7 @@ export interface ScanDraft {
 }
 
 export interface ValidationIssue {
-  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads'
+  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads' | 'license'
   message: string
   /** Index of the affected evidence directory or mapping, when the issue concerns one entry. */
   index?: number

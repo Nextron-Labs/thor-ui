@@ -1,4 +1,4 @@
-# THOR Lab UI – Integration Note (2026-10-12)
+# THOR Lab UI – Integration Note (2026-10-12, THOR Lite section added 2026-10-13)
 
 Status: started as read-only discovery from `--fullhelp`; the sections below record what was then verified by running THOR 11.0.0-dev.260609154301 on macOS arm64. Windows and Linux builds of THOR were not available for testing.
 
@@ -6,7 +6,8 @@ Status: started as read-only discovery from `--fullhelp`; the sections below rec
 | Build | Path | Result |
 | --- | --- | --- |
 | THOR 11.0.0-dev.260609154301 (darwin/arm64) | ~/Downloads/thor-osx-11.0.0 | Runs. Bundled Forensic Lab license `...20250729-20260723.lic` is **expired**. |
-| thor11-macos-tp | ~/Downloads/thor11-macos-tp | `thor-macosx --version` **segfaults** (SIGSEGV, cgo) on this host. Contains a valid `thor-lab-...-20260807-20270209.lic`. |
+| thor11-macos-tp | ~/Downloads/thor11-macos-tp | Until 2026-10-12 `thor-macosx --version` **segfaulted** (SIGSEGV, cgo) on this host. Replaced on 2026-10-13 by 11.0.0-rc.1, which runs. Contains a valid `thor-lab-...-20260807-20270209.lic`. |
+| THOR Lite 11.0.0-rc.1 (darwin/arm64) | ~/Downloads/thor-lite-macos | Runs; `thor-lite-macosx`, a Lite license, `docs/manifest.yml` with `lite: true`. See the THOR Lite section. |
 
 ## Verified flags (from --fullhelp, 11.0.0-dev.260609)
 - `--lab` (Lab license): file system only, deep mode, no resource checks, no ThorDB, all CPU cores, no scan lock.
@@ -117,6 +118,28 @@ The flag is checked like `--progress-output`: `thor --command-pipe <path> --vers
 - The pause happens between actions: scans that were held at 15 % or starved for 20 seconds logged no timeout, error or cancellation.
 
 **Not verified:** Windows (whether THOR wants `\\.\pipe\<name>` in full, as the library's `npipe` does, and whether the pipe direction works), Linux, and a task that is truly hung (a cancel may then take longer, or never finish).
+
+## THOR Lite and licenses without lab mode (macOS arm64, 11.0.0-rc.1 Lite and full, 2026-10-13)
+**The license decides which flags THOR accepts.** THOR validates the license against the flags it is started with. For a flag the license does not cover it logs `License file found` with `valid: false` and a reason, then `No valid license file found` (Error), and exits with code 1 within a fraction of a second, before it loads any signatures. Measured on THOR Lite (the full build with a Forensic Lab license accepted all of these):
+- `--lab`: "The current license type doesn't allow lab mode scans. Only the Forensic Lab license supports this feature. Visit the online manual for more information and alternative commands that…"
+- `--overwrite-hostname` (`-j`): "…doesn't allow setting the hostname. Only the Forensic Lab license supports this feature…"
+- `--path-remap` (`--virtual-map`): "…doesn't allow virtual mapping. Only the Forensic Lab license supports this feature…"
+- Accepted on Lite: `-a Filescan`, `--deep`, `--no-resource-check`, `--cross-platform-paths`, `--no-thordb`, `--alert-reason-limit 0`, `--match-limit 0`, `--target-os Windows`, `--scan-id`, `--threads`, `--cpu-limit`, `--file-size-limit`, `--exclude-path`, `--json`, `--html`, `--text`, `--csv`, `--progress-output`. `--audit-trail` is accepted and does nothing: the feature is switched off for Lite.
+- The application asks THOR instead of guessing from a name or a license type (`src/main/thor.ts`, `probeLicenses`): a probe scan of an empty folder with all three restricted flags; if THOR refuses, one probe per flag and a plain file scan. A Forensic Lab license takes one start (18.5 s on the full build, which loads far more), Lite about 8 s (the refusals are instant, the plain scan loads the Lite rules). The answer is kept per executable and set of license files (0.02 s afterwards).
+
+**File scan mode** is the "Filescan" fallback of the THOR manual with the presets of `--lab` spelled out (`--help` of `--lab`: file system only, no resource checks, deep, no ThorDB, platform-independent IOCs, all cores, no scan lock, no signature match limit). `--lab`'s lock-free behaviour is not reproduced: `--no-scan-lock` was deliberately not tried on Lite, because the one-instance rule is part of the license. Effective arguments (the `Scan Information` record) show what THOR really ran with.
+
+**One instance at a time.** A second THOR Lite started while another ran logged `Error / Init / THOR already running` and ended after about 6 s without scanning. The application queues such scans (the queue already existed) and, when a scan started elsewhere is in the way, says so.
+
+**What Lite does.** JSON log (`.jsonl`) with the same record shapes as the full build (a 582 MB folder: 118 records, 6 s scan, 13 s in all), the progress stream works (the 10.7.32 Lite disabled `ProgressTracker` and `WorkerProgressTracker`; 11.0.0-rc.1 does not), CPU and memory sampling works, findings carry every reason with `--alert-reason-limit 0` (611 reasons on one finding). `Disabled components` (reason "Component is not available in THOR Lite") lists the modules and features that are off, among them `AuditTrail`; the application reads that to know that there is no audit trail.
+
+**Quirks of the 11.0.0-rc.1 Lite package** (its `config/thor.yml` still has the v10 keys; the full package's has none): `max_file_size: 31457280` makes the effective `--file-size-limit` 30 MB even with `--deep` (lab mode would have 200 MB), so the application asks for `200MB`; `minmem: 50` is read as `--memory-limit 50B` and every scan logs the Warning "--memory-limit is set to 50B, which is unreasonably small"; the build date 0001-01-01 makes `THOR binary is older than 365 days` appear. These three are THOR's own warnings and are listed as scan issues like any other.
+
+**Command channel in 11.0.0-rc.1.** The full and the Lite build log `Error / CommandListener / Failed to initialize command pipe` (`fields.error` is empty) right after the start of every scan given `--command-pipe`, and never connect. 11.0.0-dev.260609 connects after 10.4 s with the same client, certificate and environment (compared with a small harness around `CommandChannel`: dev build connected and answered `Status`, rc.1 never connected). The library's key handoff (`ENVPASS_KEY`, `ENVPASS_CERT`) and its RSA-2048 certificate are unchanged. The application treats the record as a note on the controls, not as a scan issue: the CPU limit is then fixed at the start and elements cannot be skipped. This needs a look on the THOR side.
+
+**Package manifest.** `docs/manifest.yml` of both packages: `version`, `os`, `executables.thor[0].path` (the executable of THOR itself), `thor_util`, `required_license_specials`, `lite` and `package_name`. The application uses `lite` and the executable path; without a manifest it falls back to the known executable names.
+
+**Not verified:** the Lite packages for Windows and Linux (executable names follow the manifest; the fallback names are guesses), `--no-scan-lock` on Lite (see above), license types other than Forensic Lab and Lite.
 
 ## Memory and CPU of a scan
 THOR reports neither, so they are sampled from outside, every 3 s (5 s on Windows, which starts PowerShell for each sample), for THOR and the processes it started: macOS `ps -A -o pid=,ppid=,rss=,time=`, Linux `/proc/<pid>/stat` and `status`, Windows `Get-Process`. Memory is the resident set. macOS compresses the memory of a process that has been paused for a while and then reports it as almost nothing (seen on a starved scan), so there it is a lower bound. Samples are kept in `usage.jsonl`; the graph thins long scans and keeps the highest memory of every stretch.
