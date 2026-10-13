@@ -45,16 +45,24 @@ let zip = await buildZip(thor)
 
 const hits = []
 const askedList = []
+// Licenses the stand-in portal already holds for this computer. Like the real portal it keeps a hash of the host name, not the name.
+let portalLicenses = []
+const existingLicense = { id: 'lic-existing', hostname: 'HASH-E2E', license_type_string: 'Forensic Lab', contract_type_string: 'THOR Forensic Lab (365)', created_time: '2026-10-13T11:45:11Z', starts_on: 1, expires_on: future, expires_on_time: '2027-06-30T00:00:00Z', contract_id: 'c1' }
 const server = http.createServer((req, res) => {
+  let body = ''
+  req.on('data', (c) => (body += c))
+  req.on('end', () => handle(req, res, body))
+})
+function handle(req, res, body) {
   const url = new URL(req.url, 'http://x')
-  hits.push(`${req.method} ${url.pathname}`)
+  hits.push(`${req.method} ${url.pathname}${body.includes('check_only=true') ? ' (check only)' : ''}`)
   const json = (o) => (res.writeHead(200, { 'content-type': 'application/json' }), res.end(JSON.stringify(o)))
   if (url.pathname.startsWith('/portal/')) {
     if (req.headers.authorization !== KEY) return res.writeHead(401).end('bad key')
     const p = url.pathname.slice(7)
-    if (p === '/license/search') return json({ data: [] })
+    if (p === '/license/search') return json({ data: portalLicenses })
     if (p === '/contract/search') return json({ data: [{ id: 'c1', contract_number: 4711, contract_type_string: 'Forensic Lab', description: 'Lab team', license_count: 10, issued_count: 3, begins_on: 1, expires_on: future, expires_on_time: '2027-06-30' }] })
-    if (p.startsWith('/contract/issue/')) return json({ licenses: ['lic-new'], success: true })
+    if (p.startsWith('/contract/issue/')) return json(body.includes('check_only=true') ? { result: 'check only', issued: 0, licenses: null, hostnameHashes: ['HASH-E2E'] } : { licenses: ['lic-new'], success: true })
     if (p.startsWith('/license/download/')) return (res.writeHead(200, { 'content-disposition': 'attachment; filename="thor-lab-e2e.lic"' }), res.end(LIC))
   }
   if (url.pathname === '/api/v2/products/download') {
@@ -69,7 +77,7 @@ const server = http.createServer((req, res) => {
     return setTimeout(() => res.end(zip.subarray(100)), 1200)
   }
   res.writeHead(404).end()
-})
+}
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const base = `http://127.0.0.1:${server.address().port}`
 
@@ -82,7 +90,7 @@ const checkFolder = (sb) => {
   console.log('asked      :', askedList.splice(0).join(' , '))
 }
 
-async function flow(name, drive, { ready = true, verify } = {}) {
+async function flow(name, drive, { ready = true, verify, licenseNote } = {}) {
   const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: '' } })
   const { app, page } = await launch(sb, { env: { THORLAB_PORTAL_URL: `${base}/portal`, THORLAB_UPDATE_URL: base } })
   console.log(`--- ${name}`)
@@ -104,6 +112,11 @@ async function flow(name, drive, { ready = true, verify } = {}) {
     if (!step1.includes('Downloaded THOR Lite for MacOS 11.0.0-rc.1 (development release)')) throw new Error('the download is not shown')
     if (!step1.includes(path.join(sb.user, 'THOR'))) throw new Error('the location is not shown')
     if (!ready && !step1.includes('did not start: SIGSEGV')) throw new Error('the failure is not shown')
+    if (licenseNote) {
+      const step2 = (await page.locator('.setupstep').nth(1).innerText()).replace(/\s+/g, ' ')
+      console.log('step 2     :', step2)
+      if (!step2.includes(licenseNote)) throw new Error(`step 2 does not say: ${licenseNote}`)
+    }
     checkFolder(sb)
     if (page.errors.length) throw new Error(`renderer errors: ${page.errors.join('; ')}`)
     return true
@@ -120,11 +133,11 @@ async function flow(name, drive, { ready = true, verify } = {}) {
 const ok = [
   await flow('portal', async ({ page, snap }) => {
     await page.fill('.portalsetup input[type=password]', 'wrong-key')
-    await page.click('text=Look up')
+    await page.click('text=Get license and THOR')
     await page.waitForSelector('.portalsetup .status--err')
     console.log('wrong key  :', await page.textContent('.portalsetup .status--err'))
     await page.fill('.portalsetup input[type=password]', KEY)
-    await page.click('text=Look up')
+    await page.click('text=Get license and THOR')
     await page.waitForSelector('.portalsetup__contracts')
     console.log('location   :', (await page.locator('.downloadopts .meta').first().innerText()).replace(/\s+/g, ' '))
     console.log('contract   :', (await page.textContent('.portalsetup__contracts')).replace(/\s+/g, ' '))
@@ -134,7 +147,29 @@ const ok = [
     await page.click('text=Issue and get license and THOR')
     await page.waitForSelector('.portalsetup .progress')
     await snap('downloading')
-  }),
+  }, { licenseNote: 'A new license was issued for this workstation' }),
+  // The portal already has a license for this computer: it is downloaded at once (no contract to choose, nothing to issue).
+  await (async () => {
+    portalLicenses = [existingLicense]
+    const hitsBefore = hits.length
+    const ok = await flow(
+      'existing',
+      async ({ page, snap }) => {
+        await page.fill('.portalsetup input[type=password]', KEY)
+        await page.getByLabel('Development release').first().check()
+        await page.click('text=Get license and THOR')
+        await page.waitForSelector('.portalsetup .progress')
+        console.log('note       :', (await page.locator('.portalsetup p').first().innerText()).replace(/\s+/g, ' '))
+        await snap('downloading')
+      },
+      { licenseNote: 'already had a license for this workstation' }
+    )
+    const calls = hits.slice(hitsBefore)
+    console.log('portal     :', calls.filter((h) => h.includes('/portal/')).join(' | '))
+    if (calls.some((h) => /POST \/portal\/contract\/issue\/c1$/.test(h))) throw new Error('a license was issued although one already existed')
+    portalLicenses = []
+    return ok
+  })(),
   await flow('licensefile', async ({ app, page, sb, snap }) => {
     const lic = path.join(sb.base, 'my-own.lic')
     fs.writeFileSync(lic, LIC)

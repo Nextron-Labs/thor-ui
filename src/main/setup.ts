@@ -65,8 +65,10 @@ export interface InstallOptions extends Where {
  */
 export async function install(o: InstallOptions): Promise<SetupResult> {
   o.onProgress?.({ phase: 'license' })
+  const reused = 'licenseId' in o.pick
   const licenseId = 'licenseId' in o.pick ? o.pick.licenseId : await issueLicense(o.portal, o.pick.contractId, o.hostname)
-  return placeLicenseAndProgram(o, await downloadLicense(o.portal, licenseId), o.program)
+  const result = await placeLicenseAndProgram(o, await downloadLicense(o.portal, licenseId), o.program)
+  return { ...result, license: { id: licenseId, reused } }
 }
 
 /** A license file the user already has: it is copied to the THOR folder and THOR is downloaded for it. */
