@@ -46,6 +46,7 @@ if (process.env.THORLAB_USER_DATA) {
 const capabilities = (): Capabilities => ({
   portalRetrieval: process.env.THORLAB_PORTAL === '1',
   portableDataDir: portable?.dataDir,
+  settingsFile: settingsFile(),
   cpuCores: cpuCores(),
   appVersion: app.getVersion(),
   electron: process.versions.electron,
@@ -234,6 +235,13 @@ app.whenReady().then(async () => {
   ipcMain.handle('run:skip', (_e, id: string, taskId: string) => runs.skipElement(String(id), String(taskId).slice(0, 200)))
   ipcMain.handle('app:copy', (_e, text: string) => clipboard.writeText(String(text)))
   ipcMain.handle('app:capabilities', () => capabilities())
+  // Only the settings file can be shown, and it is named here, not by the page: the renderer cannot ask for another path.
+  ipcMain.handle('app:reveal', (_e, what: string) => {
+    if (what !== 'settings') return
+    const file = settingsFile()
+    if (fs.existsSync(file)) shell.showItemInFolder(file)
+    else return shell.openPath(path.dirname(file)) // nothing has been saved yet: the folder it will be in
+  })
   ipcMain.handle('app:freeSpace', (_e, dir: string) => freeSpace(String(dir)))
   ipcMain.handle('run:open', async (_e, id: string, what: 'folder' | 'report') => {
     const s = runs.get(id)

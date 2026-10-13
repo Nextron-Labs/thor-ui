@@ -41,7 +41,7 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings>(EMPTY_SETTINGS)
   const [scanner, setScanner] = useState<ThorInfo | null>(null)
   const [license, setLicense] = useState<LicenseState>({ status: 'unknown', rejected: [] })
-  const [capabilities, setCapabilities] = useState<Capabilities>({ portalRetrieval: false, cpuCores: 1, appVersion: '', electron: '', platform: '' })
+  const [capabilities, setCapabilities] = useState<Capabilities>({ portalRetrieval: false, settingsFile: '', cpuCores: 1, appVersion: '', electron: '', platform: '' })
   const checking = useRef(false)
 
   const refreshScanner = useCallback(async () => {

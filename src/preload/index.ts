@@ -27,6 +27,7 @@ contextBridge.exposeInMainWorld('lab', {
   skip: (id: string, taskId: string) => call('run:skip', id, taskId),
   copy: (text: string) => call('app:copy', text),
   capabilities: () => call('app:capabilities'),
+  reveal: (what: 'settings') => call('app:reveal', what),
   freeSpace: (dir: string) => call('app:freeSpace', dir),
   open: (id: string, what: 'folder' | 'report') => call('run:open', id, what),
   onUpdate: (cb: (s: unknown) => void) => {

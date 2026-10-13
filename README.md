@@ -120,6 +120,16 @@ Each scan has its own folder under the results folder, with explicit file names 
 | `skipped-elements.jsonl` | elements skipped by the user, only when there are any |
 | `run.json`, `process-output.txt` | the app's manifest and THOR's console output |
 
+## Where the app keeps its data
+**Settings → the line under the title** shows the exact settings file and has a button that opens its folder. The file holds the THOR folder, the results folder, the CPU budget and the concurrency limit; it holds no secrets, and it is read when the app starts.
+
+| | Packaged build (`.exe`, AppImage, `.zip`, `.app`) | `npm start`, `npm run dev` |
+| --- | --- | --- |
+| Settings, `settings.json` | `ThorLabData/` beside the application | the user-data folder Electron names after the package: `~/Library/Application Support/thor-lab-ui` (macOS), `~/.config/thor-lab-ui` (Linux), `%APPDATA%\thor-lab-ui` (Windows). Every checkout of the repository shares it |
+| Results of the scans | `ThorLabData/results/` | `~/Documents/THOR Lab Results` |
+
+On every start the app lists the scans it finds in the results folder (each scan folder has a `run.json`), which is why earlier scans appear again. The results folder can be changed in Settings. Settings are never read from the current working directory: that would depend on how the app was started, and a `settings.json` found in whatever folder it was started from could name the THOR program to run.
+
 ## Portable builds
 `electron-builder.yml` defines the release packages (Windows portable `.exe` and `.zip`, Linux AppImage and `.zip`, macOS `.zip`). Packaged builds run in strict portable mode: settings and results live in a `ThorLabData` folder beside the application and nothing is written to the user profile. GitHub Actions builds, launches and drafts releases (`.github/workflows/`). Everything is described in [docs/releasing.md](docs/releasing.md).
 
@@ -164,4 +174,5 @@ Against real THOR: `scripts/capture-progress.mjs` (progress stream), `scripts/ca
 ## Configuration switches
 - `THORLAB_PORTAL=1` – shows Customer Portal license retrieval in Settings. It is implemented but not yet verified against a live account, so it is off by default and the UI points to license import instead.
 - `THORLAB_NO_COMMAND=1` – starts scans without the live command channel: the CPU limit is then fixed when a scan starts and elements cannot be skipped.
-- `THORLAB_USER_DATA`, `THORLAB_E2E_HIDDEN` – used by the test harness only.
+- `THORLAB_USER_DATA=<absolute folder>` – keeps the settings and the browser profile in that folder instead of the default one above (the test harness uses it). The default results folder does not move with it: choose another in Settings, or name it in that folder's `settings.json`.
+- `THORLAB_E2E_HIDDEN` – used by the test harness only.
