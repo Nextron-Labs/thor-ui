@@ -367,7 +367,7 @@ export function SettingsPage() {
 
       <Section title="About">
         <dl className="kv">
-          <dt>THOR Forensic Lab</dt>
+          <dt>THOR UI</dt>
           <dd className="num">{capabilities.appVersion || '–'}</dd>
           <dt>Runs on</dt>
           <dd>

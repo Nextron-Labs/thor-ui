@@ -1,6 +1,6 @@
 # Demo video recorder
 
-Records a narrated demo of THOR Forensic Lab: the **real app** scanning **real evidence** with **real THOR**, with on-screen
+Records a narrated demo of THOR UI: the **real app** scanning **real evidence** with **real THOR**, with on-screen
 annotations (chapter cards, an overview card, captions, callouts that ring the thing being explained, a visible cursor, key caps and
 time-lapse badges). Nothing is mocked and nothing appears on your screen while it runs.
 

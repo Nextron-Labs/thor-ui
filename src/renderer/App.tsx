@@ -27,7 +27,7 @@ function Shell() {
 
   useEffect(() => {
     const run = route.name === 'run' ? runs.find((r) => r.config.id === route.id) : undefined
-    document.title = { scans: 'Scans', new: 'New scan', settings: 'Settings', run: run ? run.config.sourceHostname : 'Scan' }[route.name] + ' – THOR Forensic Lab'
+    document.title = { scans: 'Scans', new: 'New scan', settings: 'Settings', run: run ? run.config.sourceHostname : 'Scan' }[route.name] + ' – THOR UI'
   }, [route, runs])
 
   useEffect(() => {
@@ -47,7 +47,7 @@ function Shell() {
       </button>
       <header className="appbar">
         <a className="brand" href={hrefFor({ name: 'scans' })}>
-          <b>THOR</b> Forensic Lab
+          <b>THOR</b> UI
         </a>
         <nav className="appnav" aria-label="Main">
           <a className="appnav__link" href={hrefFor({ name: 'scans' })} aria-current={section === 'scans' ? 'page' : undefined}>

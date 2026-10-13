@@ -55,7 +55,7 @@ export function ensureWritableDir(dir: string): { ok: true } | { ok: false; erro
 /** Explains why a portable folder cannot be used and what to do about it. */
 export function unwritableMessage(dir: string, error: string, execPath: string): string {
   const lines = [
-    'THOR Forensic Lab keeps its settings and results next to the application, but it cannot write to:',
+    'THOR UI keeps its settings and results next to the application, but it cannot write to:',
     '',
     dir,
     '',

@@ -1,6 +1,6 @@
 # Release packaging. Everything the app needs at runtime is bundled by Vite into out/, so the package carries no node_modules.
 appId: com.nextron-systems.thor-forensic-lab
-productName: THOR Forensic Lab
+productName: THOR UI
 copyright: Copyright © Nextron Systems
 
 directories:

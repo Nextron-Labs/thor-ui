@@ -10,7 +10,7 @@ before a draft release is published.
 | --- | --- | --- |
 | Windows x64 | `thor-ui.exe`, `thor-ui-<v>-win-x64.zip` | The `.exe` is one self-extracting file that unpacks to a temp folder on every start (a few seconds slower; some antivirus products flag it). The `.zip` is the unpacked app: extract it into its own folder. |
 | Linux x64 | `thor-ui.AppImage`, `thor-ui-<v>-linux-x64.zip` | The AppImage is one file: `chmod +x` and run (FUSE 2, or `APPIMAGE_EXTRACT_AND_RUN=1`). The `.zip` is the unpacked app: extract it into its own folder and run `thor-ui`. |
-| macOS arm64 | `thor-ui-<v>-mac-arm64.zip` | Contains `THOR Forensic Lab.app`. |
+| macOS arm64 | `thor-ui-<v>-mac-arm64.zip` | Contains `THOR UI.app`. |
 | all | `SHA256SUMS.txt`, build-provenance attestation | Verify downloads before use. |
 
 THOR itself is not bundled: the analyst points the app at their own THOR folder in Settings. Adding more targets (Windows/Linux
@@ -77,7 +77,7 @@ Unsigned builds work but trigger SmartScreen (Windows) and Gatekeeper (macOS) wa
 Azure Trusted Signing is an alternative for Windows; it needs `win.azureSignOptions` in `electron-builder.yml` and Azure secrets,
 which are not wired yet. A stable macOS signing identity matters beyond Gatekeeper: macOS ties the Full Disk Access grant that
 THOR needs to the app's identity, so unsigned rebuilds lose it. Unsigned macOS builds are ad-hoc signed so they launch on Apple
-silicon; users remove the quarantine flag (`xattr -dr com.apple.quarantine "THOR Forensic Lab.app"`) or open via right-click.
+silicon; users remove the quarantine flag (`xattr -dr com.apple.quarantine "THOR UI.app"`) or open via right-click.
 
 Hardening to do when convenient: pin the actions in the workflows to commit SHAs (Dependabot is configured for them), and enable
 `electronFuses.enableEmbeddedAsarIntegrityValidation` after testing it on all three platforms.
@@ -94,7 +94,7 @@ Portable-mode end-to-end check (macOS/Linux): build with the debugger fuse on, t
 
 ```bash
 npx electron-builder --dir -c.electronFuses.enableNodeCliInspectArguments=true -c.directories.output=/tmp/unfused
-node scripts/portable-check.mjs "/tmp/unfused/mac-arm64/THOR Forensic Lab.app/Contents/MacOS/THOR Forensic Lab"
+node scripts/portable-check.mjs "/tmp/unfused/mac-arm64/THOR UI.app/Contents/MacOS/THOR UI"
 ```
 
 Cross-building from macOS works for the Linux `zip` and the Windows `zip`; the AppImage and the Windows portable `.exe` need their

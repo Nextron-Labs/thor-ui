@@ -9,7 +9,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BUNDLED = ['react', 'react-dom', 'scheduler', 'lucide-react', '@fontsource/roboto', '@fontsource/roboto-condensed', '@fontsource/roboto-mono']
 
 const parts = [
-  'THOR Forensic Lab – third-party notices',
+  'THOR UI – third-party notices',
   '',
   'The application is licensed under the GNU General Public License v3 (see LICENSE.txt).',
   'Electron and Chromium: see LICENSE and LICENSES.chromium.html in the application folder.',

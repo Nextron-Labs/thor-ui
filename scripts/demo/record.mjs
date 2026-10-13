@@ -1,4 +1,4 @@
-// Records the demo video of THOR Forensic Lab: the real app, a real THOR scan, narrated with on-screen annotations.
+// Records the demo video of THOR UI: the real app, a real THOR scan, narrated with on-screen annotations.
 //
 //   npm run build                       (the recorder drives the built app in out/)
 //   node scripts/demo/record.mjs --evidence /Volumes/WIN10-IMAGE --original 'C:\' --host WKS-ALPHA

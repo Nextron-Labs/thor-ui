@@ -153,7 +153,7 @@ export async function issueLicense(c: PortalClient, contractId: string, hostname
     hostname_type: 'host',
     multi_count: '1',
     skip_existing: 'true',
-    description: 'THOR Forensic Lab'
+    description: 'THOR UI'
   })
   const res = (await r.json()) as { licenses?: string[]; errors?: { error?: string }[]; result?: string }
   const id = res.licenses?.[0]
