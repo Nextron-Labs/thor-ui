@@ -48,6 +48,7 @@ afterEach(async () => {
   delete process.env.FAKE_MS
   delete process.env.FAKE_COMMAND_DELAY
   delete process.env.FAKE_NO_COMMAND
+  delete process.env.FAKE_PIPE_ERROR
   delete process.env.FAKE_TASKS
 })
 
@@ -136,6 +137,25 @@ describe.skipIf(process.platform === 'win32')('RunManager with the live command 
     expect(mgr.get('a')!.resources!.controlNote).toMatch(/no command channel/)
     expect(mgr.get('a')!.launch!.commandPipe).toBeUndefined()
     expect(mgr.get('a')!.state).toBe('Completed') // the scan itself is unaffected
+  })
+
+  it('says so when THOR knows the flag but cannot set the channel up (11.0.0-rc.1), without calling the scan a problem', async () => {
+    process.env.FAKE_PIPE_ERROR = '1'
+    process.env.FAKE_MS = '2500'
+    const { dir, mgr } = setup({ threadBudget: 4 })
+    mgr.enqueue(cfg(dir, 'a'))
+    await until(() => mgr.get('a')!.resources?.controlNote !== undefined)
+    // it does not wait for a connection that will never come
+    expect(mgr.get('a')!.resources).toMatchObject({ control: 'none' })
+    expect(mgr.get('a')!.resources!.controlNote).toMatch(/Failed to initialize command pipe/)
+    expect(mgr.get('a')!.resources!.controlNote).toMatch(/fixed when the scan starts/)
+    await until(() => mgr.get('a')!.state.startsWith('Completed'))
+    // THOR's error is about the controls, not about what was scanned: no scan issue, so no "Completed with issues"
+    expect(mgr.issues('a').some((i) => /command pipe/i.test(i.message))).toBe(false)
+    expect(mgr.get('a')!.issueCount).toBe(0)
+    expect(mgr.get('a')!.state).toBe('Completed')
+    const w = await mgr.workers('a')
+    expect(w).toBeUndefined() // not running any more
   })
 
   it('keeps going when THOR never connects to the channel, and removes the socket when the scan ends', async () => {

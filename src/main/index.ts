@@ -4,12 +4,15 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { clampThreads } from '../shared/resources'
-import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings } from '../shared/types'
+import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { inferTargetOs, validateScope } from './pathmap'
 import { RunManager } from './runner'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
-import { getThorInfo, importLicenseFile, killHelpers, portalRetrieve } from './thor'
+import { lookup, PORTAL_URL, SetupError } from './portal'
+import { install, installForLicenseFile } from './setup'
+import { findBinary, getThorInfo, importLicenseFile, killHelpers, licenseProbe } from './thor'
+import { UPDATE_URL } from './update'
 import { cpuCores } from './usage'
 
 const launch = { platform: process.platform, execPath: process.execPath, env: process.env }
@@ -39,18 +42,23 @@ if (process.env.THORLAB_USER_DATA) {
   }
 }
 
-/**
- * Customer Portal license retrieval is implemented but not yet verified against a live account,
- * so the UI keeps it off. THORLAB_PORTAL=1 enables it for testing with a real API key.
- */
+/** Where the program goes when it is downloaded and no THOR folder is set. */
+const defaultThorDir = () => path.join(portable?.dataDir ?? app.getPath('userData'), 'THOR')
+
 const capabilities = (): Capabilities => ({
-  portalRetrieval: process.env.THORLAB_PORTAL === '1',
+  defaultThorDir: defaultThorDir(),
   portableDataDir: portable?.dataDir,
   settingsFile: settingsFile(),
   cpuCores: cpuCores(),
   appVersion: app.getVersion(),
   electron: process.versions.electron,
   platform: `${process.platform} ${process.arch}`
+})
+
+/** Tests point the portal and the update server at stand-ins. A packaged build never lets an environment variable redirect an API key. */
+const endpoints = () => ({
+  portal: (!app.isPackaged && process.env.THORLAB_PORTAL_URL) || PORTAL_URL,
+  update: (!app.isPackaged && process.env.THORLAB_UPDATE_URL) || UPDATE_URL
 })
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json')
@@ -92,7 +100,7 @@ const real = (p: string) => {
   }
 }
 
-function prepare(draft: ScanDraft) {
+async function prepare(draft: ScanDraft) {
   const roots = draft.roots.map((p) => ({ path: p }))
   const id = crypto.randomBytes(4).toString('hex')
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
@@ -120,8 +128,21 @@ function prepare(draft: ScanDraft) {
   if (manual !== undefined && !(Number.isInteger(manual) && manual >= 1 && manual <= 256)) {
     issues.push({ field: 'threads', message: 'Use a whole number from 1 to 256, or leave it empty to use the CPU budget' })
   }
+  // What the license covers decides how THOR is started. The answer is cached, so only the first scan after a new license waits for it.
+  const license = settings.thorDir ? await licenseProbe(settings.thorDir) : undefined
+  const caps = license?.capabilities
+  const mode = license?.scanMode
+  if (!license || license.busy) {
+    issues.push({ field: 'license', message: license?.busy ? 'Another THOR scan is running, so the license cannot be checked right now. Try again when it has finished.' : 'Choose the THOR folder in Settings first.' })
+  } else if (!license.usable || !mode || !caps) {
+    issues.push({ field: 'license', message: 'THOR has no usable license on this computer. Import one in Settings.' })
+  } else if (draft.mappings.length > 0 && !caps.pathRemap) {
+    issues.push({ field: 'mappings', message: `Original locations need a Forensic Lab license. ${caps.reasons.pathRemap ?? ''}`.trim() })
+  }
   const config: RunConfig = {
     id,
+    mode,
+    rewriteHostname: caps?.hostname,
     evidenceLabel: draft.sourceHostname,
     sourceHostname: draft.sourceHostname.trim(),
     roots,
@@ -131,7 +152,8 @@ function prepare(draft: ScanDraft) {
     threadsAuto: manual === undefined,
     fileSizeLimit: draft.fileSizeLimit || undefined,
     excludePaths: draft.excludePaths.filter(Boolean),
-    auditTrail: draft.auditTrail ?? settings.auditTrail,
+    // The audit trail is part of some editions only (THOR Lite has none).
+    auditTrail: (draft.auditTrail ?? settings.auditTrail) && caps?.auditTrail !== false,
     outputDir,
     createdAt: new Date().toISOString()
   }
@@ -200,7 +222,7 @@ app.whenReady().then(async () => {
     runs.applyBudget()
     return settings
   })
-  ipcMain.handle('thor:info', (_e, withLicenses: boolean) => getThorInfo(settings.thorDir, withLicenses))
+  ipcMain.handle('thor:info', (_e, withLicenses: boolean, force?: boolean) => getThorInfo(settings.thorDir, withLicenses, !!force))
   ipcMain.handle('dialog:folder', async (_e, title: string) => {
     const r = await dialog.showOpenDialog(win!, { title, properties: ['openDirectory', 'createDirectory'] })
     return r.canceled ? null : r.filePaths[0]
@@ -210,13 +232,53 @@ app.whenReady().then(async () => {
     return r.canceled ? null : r.filePaths[0]
   })
   ipcMain.handle('license:import', (_e, file: string) => importLicenseFile(settings.thorDir, file))
-  // The key is used for this call only and is not stored or logged.
-  ipcMain.handle('license:portal', (_e, key: string, existingOnly: boolean, contracts?: string) =>
-    portalRetrieve(settings.thorDir, key, { existingOnly, contracts })
+  // The API key is used for these calls only. It is not stored or logged.
+  ipcMain.handle('setup:lookup', async (_e, key: string) => {
+    const client = { base: endpoints().portal, key: String(key).trim() }
+    if (!client.key) throw new SetupError('Enter your Customer Portal API key.')
+    return lookup(client, os.hostname())
+  })
+  let setupRun: AbortController | undefined
+  /** One download at a time. Without a working THOR in the folder, THOR is downloaded to the default folder; otherwise only the license is added. */
+  const runSetup = async (work: (w: { thorDir: string; program: boolean; signal: AbortSignal; onProgress: (p: SetupProgress) => void }) => Promise<SetupResult>) => {
+    if (setupRun) throw new SetupError('A download is already running.')
+    const abort = (setupRun = new AbortController())
+    const program = !(settings.thorDir && findBinary(settings.thorDir))
+    try {
+      const r = await work({ thorDir: program ? defaultThorDir() : settings.thorDir, program, signal: abort.signal, onProgress: (p) => win?.webContents.send('setup:progress', p) })
+      if (program) saveSettings({ ...settings, thorDir: r.thorDir })
+      return r
+    } finally {
+      setupRun = undefined
+    }
+  }
+  ipcMain.handle('setup:install', (_e, key: string, pick: SetupPick) =>
+    runSetup((w) =>
+      install({
+        portal: { base: endpoints().portal, key: String(key).trim(), signal: w.signal },
+        updateBase: endpoints().update,
+        thorDir: w.thorDir,
+        program: w.program,
+        pick,
+        hostname: os.hostname(),
+        platform: process.platform,
+        arch: process.arch,
+        onProgress: w.onProgress,
+        signal: w.signal
+      })
+    )
   )
-  ipcMain.handle('scan:validate', (_e, d: ScanDraft) => prepare(d).issues)
-  ipcMain.handle('scan:start', (_e, d: ScanDraft) => {
-    const { config, issues } = prepare(d)
+  // A license file the user already has, and no THOR folder: THOR is downloaded for that license.
+  ipcMain.handle('setup:licenseFile', (_e, file: string) =>
+    runSetup((w) => {
+      if (!w.program) throw new SetupError('A THOR folder is already set up. Import the license into it instead.')
+      return installForLicenseFile({ file: String(file), updateBase: endpoints().update, thorDir: w.thorDir, platform: process.platform, arch: process.arch, onProgress: w.onProgress, signal: w.signal })
+    })
+  )
+  ipcMain.handle('setup:cancel', () => setupRun?.abort())
+  ipcMain.handle('scan:validate', async (_e, d: ScanDraft) => (await prepare(d)).issues)
+  ipcMain.handle('scan:start', async (_e, d: ScanDraft) => {
+    const { config, issues } = await prepare(d)
     if (issues.length) return { issues }
     return { summary: runs.enqueue(config), issues: [] }
   })

@@ -16,8 +16,24 @@ export interface PathMapping {
   original: string
 }
 
+/**
+ * How THOR scans the evidence directories.
+ *  - 'lab': THOR's forensic lab mode (--lab), which needs a Forensic Lab license.
+ *  - 'filescan': the file scan module with the lab mode's settings applied one by one (the "Filescan" fallback of the THOR manual).
+ *    It works with every license, THOR Lite included, but THOR then runs one scan at a time and offers no host name rewrite and no
+ *    original locations.
+ */
+export type ScanMode = 'lab' | 'filescan'
+
 export interface RunConfig {
   id: string
+  /** Absent in runs saved before file scan mode existed: those are lab scans. */
+  mode?: ScanMode
+  /**
+   * Whether the source host name is passed to THOR (--overwrite-hostname) so it appears in the results. Absent means "as the mode
+   * does it": lab scans do, file scans do not. When it is not passed, the host name is only this application's name for the scan.
+   */
+  rewriteHostname?: boolean
   evidenceLabel: string
   sourceHostname: string
   roots: ScanRoot[]
@@ -372,6 +388,25 @@ export interface LicenseInfo {
   reason?: string
 }
 
+/**
+ * What the license allows, found by asking THOR itself: THOR refuses to start with a flag its license does not cover ("The current
+ * license type doesn't allow lab mode scans"), so each restricted flag is tried in a small probe scan of an empty folder.
+ */
+export interface LicenseCapabilities {
+  /** Lab mode (--lab). */
+  lab: boolean
+  /** Writing the source system's host name into the results (--overwrite-hostname). */
+  hostname: boolean
+  /** Showing the original locations of a mounted image (--path-remap, formerly --virtual-map). */
+  pathRemap: boolean
+  /** The audit trail (--audit-trail) is part of this edition. */
+  auditTrail: boolean
+  /** A scan in file scan mode works. */
+  fileScan: boolean
+  /** THOR's own explanation for what is missing, as it logged it. */
+  reasons: { lab?: string; hostname?: string; pathRemap?: string }
+}
+
 export interface ThorInfo {
   ok: boolean
   /** e.g. "11.0.0-dev.260609154301" */
@@ -382,16 +417,62 @@ export interface ThorInfo {
   versionLines?: string[]
   binary?: string
   error?: string
+  /** This is THOR Lite (the package says so, or the executable is named thor-lite-...). */
+  lite?: boolean
+  /** Name of the THOR package, from its manifest, e.g. "thor-lite-macos". */
+  packageName?: string
   licenses: LicenseInfo[]
+  /** A scan can be started: the license covers lab mode or at least file scan mode. */
   licenseUsable?: boolean
+  /** What the license covers. Known once THOR has been asked (it takes a few seconds the first time). */
+  capabilities?: LicenseCapabilities
+  /** The mode new scans use: lab when the license covers it, otherwise file scan. */
+  scanMode?: ScanMode
   /** Names of the .lic files in the THOR folder (found without running THOR). */
   licenseFiles?: string[]
   workstationHostname: string
 }
 
+/** A contract that a Forensic Lab license can still be issued on. */
+export interface ContractChoice {
+  id: string
+  number?: number
+  name: string
+  description?: string
+  /** Licenses that can still be issued on the contract. */
+  remaining: number
+  expires?: string
+}
+
+/** What the Customer Portal knows about this workstation, found with an API key. */
+export interface PortalLookup {
+  hostname: string
+  /** A usable Forensic Lab license that already exists for this host name: downloading it uses no contract capacity. */
+  license?: { id: string; expires?: string; contract?: string }
+  /** Where a new license could be issued (empty when `license` exists, or when no contract qualifies). */
+  contracts: ContractChoice[]
+}
+
+/** Which license to fetch: an existing one, or a new one issued on a contract (uses one license of the contract). */
+export type SetupPick = { licenseId: string } | { contractId: string }
+
+export interface SetupProgress {
+  phase: 'license' | 'download' | 'extract'
+  done?: number
+  total?: number
+}
+
+export interface SetupResult {
+  thorDir: string
+  licenseFile: string
+  /** Set when the THOR program was downloaded too. */
+  /** Which download the update server accepted the license for. */
+  program?: { product: string; name?: string; version?: string; channel: string }
+}
+
 export interface Capabilities {
-  /** Customer Portal license retrieval is not yet verified end to end, so it is off by default. */
-  portalRetrieval: boolean
+  /** Where "Get THOR and a license" puts the program when no THOR folder is set. */
+  defaultThorDir: string
   /** Set in strict portable mode: the folder (beside the application) that holds settings and results. */
   portableDataDir?: string
   /** The file the settings are saved in, shown in Settings so it can be found. */
@@ -419,7 +500,7 @@ export interface ScanDraft {
 }
 
 export interface ValidationIssue {
-  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads'
+  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads' | 'license'
   message: string
   /** Index of the affected evidence directory or mapping, when the issue concerns one entry. */
   index?: number

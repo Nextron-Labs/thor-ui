@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
 import { formatDuration } from '../shared/format'
+import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
 import { clampThreads, cpuCeiling } from '../shared/resources'
 import { toLevels } from '../shared/workers'
 import type {
@@ -222,7 +223,11 @@ export class RunManager extends EventEmitter {
         this.queue.shift()
         continue
       }
-      if (this.activeCount() >= Math.max(1, s.maxConcurrent)) break
+      // Without lab mode THOR runs one scan at a time (it refuses to start a second instance), so such a scan waits until nothing else
+      // runs, and nothing starts while it runs. Lab scans share the computer up to the concurrency limit.
+      const active = this.activeCount()
+      const alone = runsAlone(h.summary.config) || [...this.runs.values()].some((x) => ACTIVE.includes(x.summary.state) && runsAlone(x.summary.config))
+      if (alone ? active > 0 : active >= Math.max(1, s.maxConcurrent)) break
       this.queue.shift()
       this.start(h).catch((e) => this.fail(h, `Could not start the scan: ${e?.message ?? e}`))
     }
@@ -257,8 +262,14 @@ export class RunManager extends EventEmitter {
     } else if (ev.kind === 'infoAssessment') {
       s.infoAssessments++
     } else if (ev.kind === 'issue') {
-      // On SIGINT THOR logs messages from SignalHandler. When the user asked for the cancel they are expected.
-      if (!(ev.row.module === 'SignalHandler' && h.cancelRequested)) this.addIssue(h, ev.row)
+      if (ev.row.module === 'CommandListener' && /command pipe/i.test(ev.row.message)) {
+        // THOR could not set up the live connection (11.0.0-rc.1 logs "Failed to initialize command pipe" for every scan). That limits
+        // what can be changed while the scan runs, not the scan, so it is a note on the controls and not a scan issue.
+        this.channelUnavailable(h, ev.row.message)
+      } else if (!(ev.row.module === 'SignalHandler' && h.cancelRequested)) {
+        // On SIGINT THOR logs messages from SignalHandler. When the user asked for the cancel they are expected.
+        this.addIssue(h, ev.row)
+      }
     } else if (ev.kind === 'info') {
       if (ev.module === 'Report' && ev.message === 'Thor Scan finished') h.sawFinished = true
       if (ev.versions?.thor) {
@@ -431,6 +442,17 @@ export class RunManager extends EventEmitter {
         this.setState(h, 'Cancelled')
       } else if (code !== 0) {
         h.summary.partial = h.store.size > 0
+        if (h.issues.some((i) => ALREADY_RUNNING.test(i.message))) {
+          // THOR's own message says only that. Without lab mode it runs one scan at a time, so the other instance is probably a scan
+          // started outside this application.
+          this.addIssue(h, {
+            origin: 'launcher',
+            level: 'Error',
+            message: 'Another THOR scan is running on this computer, so this one could not start.',
+            detail: 'Without a Forensic Lab license THOR runs one scan at a time. This application starts its scans one after the other; the other scan was started elsewhere. Wait until it has finished, then start this scan again.',
+            time: new Date().toISOString()
+          })
+        }
         if (h.issues.length === 0) {
           this.addIssue(h, { origin: 'process', level: 'Error', message: `THOR exited with code ${code ?? signal}. See Diagnostics for the process output.`, time: new Date().toISOString() })
         }
@@ -466,6 +488,17 @@ export class RunManager extends EventEmitter {
     })
     // A connection that is not THOR (or a failed attempt) is dropped by the channel; THOR dials again if it was THOR.
     channel.on('problem', () => undefined)
+  }
+
+  /** THOR reported that it cannot use the command channel: stop waiting for it and say why the controls are fixed. */
+  private channelUnavailable(h: Handle, why: string) {
+    const channel = h.channel
+    h.channel = undefined
+    void channel?.close().catch(() => undefined)
+    const r = (h.summary.resources ??= { control: 'none' })
+    r.control = 'none'
+    r.controlNote = `THOR could not set up the live connection (“${why}”), so the CPU limit is fixed when the scan starts.`
+    this.markDirty(h)
   }
 
   private setControl(h: Handle, control: RunResources['control']) {

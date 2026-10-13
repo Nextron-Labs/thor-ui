@@ -17,6 +17,7 @@ if [ -n "$V" ]; then
   echo "THOR 11.0.0-fake"; exit 0
 fi
 while [ $# -gt 0 ]; do case "$1" in --json) J="$2";; --overwrite-hostname) H="$2";; --progress-output) P="$2";; esac; shift; done
+if [ -n "$FAKE_LOCK" ]; then printf '%s\\n' '{"type":"THOR message","meta":{"level":"Error","module":"Init","time":"t"},"message":"THOR already running"}' > "$J"; exit 1; fi
 trap 'echo \'{"type":"THOR message","meta":{"level":"Error","module":"SignalHandler","time":"t"},"message":"Non-interactive mode, exiting."}\' >> "$J"; exit 1' INT
 prog() { [ -n "$P" ] && printf '%s\\n\\n' "$1" >> "$P"; }
 prog '{"CurrentModuleIndex":0,"TotalModuleCount":0,"CurrentModuleName":"Initializing","ModuleStart":1791816424,"ModuleProgressTotal":0,"ModuleProgressCurrent":0,"WorkerTasks":[],"RecentCpuWaitPercentage":0.0}'
@@ -211,5 +212,54 @@ describe.skipIf(process.platform === 'win32')('RunManager (simulated scanner)', 
     // elapsed time must not keep growing: the end is the last write to the log
     expect(m2.get('f')!.endedAt).toBeTruthy()
     expect(Date.parse(m2.get('f')!.endedAt!)).toBeLessThanOrEqual(Date.now())
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('scans without lab mode (simulated scanner)', () => {
+  const fileScan = (dir: string, id: string): RunConfig => ({ ...cfg(dir, id), mode: 'filescan' })
+  const finished = (m: RunManager, id: string) => ['Completed', 'Completed with issues', 'Failed'].includes(st(m, id))
+
+  it('runs one scan at a time: the next waits in the queue however many are allowed', async () => {
+    const { dir, mgr } = setup({ maxConcurrent: 4 })
+    mgr.enqueue(fileScan(dir, 'a'))
+    mgr.enqueue(fileScan(dir, 'b'))
+    expect(st(mgr, 'b')).toBe('Queued')
+    expect(mgr.activeCount()).toBe(1)
+    // file scan flags, no lab mode
+    expect(mgr.command('a')).toContain('-a Filescan')
+    expect(mgr.command('a')).not.toContain('--lab')
+    await until(() => st(mgr, 'b') !== 'Queued')
+    expect(finished(mgr, 'a')).toBe(true) // it started only after the first had ended
+    await until(() => finished(mgr, 'b'))
+  })
+
+  it('a file scan waits for running lab scans, and lab scans wait for a running file scan', async () => {
+    const { dir, mgr } = setup({ maxConcurrent: 4 })
+    mgr.enqueue(cfg(dir, 'lab1'))
+    mgr.enqueue(fileScan(dir, 'file1'))
+    expect(st(mgr, 'file1')).toBe('Queued')
+    await until(() => finished(mgr, 'lab1') && st(mgr, 'file1') !== 'Queued')
+    await until(() => finished(mgr, 'file1'))
+    mgr.enqueue(fileScan(dir, 'file2'))
+    mgr.enqueue(cfg(dir, 'lab2'))
+    expect(st(mgr, 'lab2')).toBe('Queued')
+    await until(() => finished(mgr, 'file2') && finished(mgr, 'lab2'))
+  })
+
+  it('explains the lock when THOR refuses to start because another scan runs', async () => {
+    process.env.FAKE_LOCK = '1'
+    try {
+      const { dir, mgr } = setup()
+      mgr.enqueue(fileScan(dir, 'x'))
+      await until(() => finished(mgr, 'x'))
+      expect(st(mgr, 'x')).toBe('Failed')
+      const issues = mgr.issues('x')
+      expect(issues.some((i) => i.origin === 'thor' && /THOR already running/.test(i.message))).toBe(true)
+      const hint = issues.find((i) => i.origin === 'launcher')
+      expect(hint?.message).toMatch(/Another THOR scan is running/)
+      expect(hint?.detail).toMatch(/Forensic Lab license/)
+    } finally {
+      delete process.env.FAKE_LOCK
+    }
   })
 })

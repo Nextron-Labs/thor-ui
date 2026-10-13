@@ -5,11 +5,14 @@ const call = (ch: string, ...a: unknown[]) => ipcRenderer.invoke(ch, ...a)
 contextBridge.exposeInMainWorld('lab', {
   getSettings: () => call('settings:get'),
   setSettings: (s: unknown) => call('settings:set', s),
-  thorInfo: (withLicenses: boolean) => call('thor:info', withLicenses),
+  thorInfo: (withLicenses: boolean, force?: boolean) => call('thor:info', withLicenses, force),
   pickFolder: (title: string) => call('dialog:folder', title),
   pickLicense: () => call('dialog:lic'),
   importLicense: (f: string) => call('license:import', f),
-  portalLicense: (key: string, existingOnly: boolean, contracts?: string) => call('license:portal', key, existingOnly, contracts),
+  setupLookup: (key: string) => call('setup:lookup', key),
+  setupInstall: (key: string, pick: unknown) => call('setup:install', key, pick),
+  setupLicenseFile: (file: string) => call('setup:licenseFile', file),
+  setupCancel: () => call('setup:cancel'),
   validate: (d: unknown) => call('scan:validate', d),
   start: (d: unknown) => call('scan:start', d),
   runs: () => call('runs:list'),
@@ -30,6 +33,11 @@ contextBridge.exposeInMainWorld('lab', {
   reveal: (what: 'settings') => call('app:reveal', what),
   freeSpace: (dir: string) => call('app:freeSpace', dir),
   open: (id: string, what: 'folder' | 'report') => call('run:open', id, what),
+  onSetupProgress: (cb: (p: unknown) => void) => {
+    const h = (_: unknown, p: unknown) => cb(p)
+    ipcRenderer.on('setup:progress', h)
+    return () => ipcRenderer.removeListener('setup:progress', h)
+  },
   onUpdate: (cb: (s: unknown) => void) => {
     const h = (_: unknown, s: unknown) => cb(s)
     ipcRenderer.on('runs:update', h)
