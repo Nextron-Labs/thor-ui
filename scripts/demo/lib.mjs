@@ -68,9 +68,12 @@ export async function closeApp(app, page) {
   await app.close().catch(() => {})
 }
 
-/** Fresh folders for one recording: app settings, scan results and the frames. Only ever touches <repo>/demo/workspace. */
-export function freshWorkspace({ thorDir, budget, keepFrames = false, resultsDir }) {
-  const base = path.join(root, 'demo', 'workspace')
+/**
+ * Fresh folders for one recording: app settings, scan results and the frames. They are the folders `user`, `results` and `frames` in the
+ * workspace, which is <repo>/demo/workspace unless a tidier place is given (the Settings page shows where the settings are saved).
+ */
+export function freshWorkspace({ thorDir, budget, keepFrames = false, resultsDir, workspace }) {
+  const base = workspace ? path.resolve(workspace) : path.join(root, 'demo', 'workspace')
   fs.mkdirSync(base, { recursive: true })
   const ws = { base, user: path.join(base, 'user'), results: path.join(base, 'results'), frames: path.join(base, 'frames') }
   for (const d of [ws.user, ws.results, ...(keepFrames ? [] : [ws.frames])]) fs.rmSync(d, { recursive: true, force: true })
