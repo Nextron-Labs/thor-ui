@@ -163,20 +163,20 @@ const BASE_FILESCAN = ['-a', 'Filescan']
  * Finds out which of lab mode, host name rewrite and original locations (path remap) the license covers, and whether a scan works at
  * all. One probe tries them together (what a Forensic Lab license allows); only when THOR refuses does each get its own probe.
  */
-export async function probeLicenses(thorDir: string, extraArgs: string[] = []): Promise<ProbeResult> {
+export async function probeLicenses(thorDir: string): Promise<ProbeResult> {
   const bin = findBinary(thorDir)
   if (!bin) return { licenses: [], messages: [], usable: false }
-  const together = await probeRun(bin, thorDir, ['--lab', '--target-os', 'Windows'], ['--path-remap', '{empty}:C', '--overwrite-hostname', 'license-check', ...extraArgs])
+  const together = await probeRun(bin, thorDir, ['--lab', '--target-os', 'Windows'], ['--path-remap', '{empty}:C', '--overwrite-hostname', 'license-check'])
   if (together.busy) return { licenses: [], messages: together.messages, usable: false, busy: true }
   if (together.ok) {
     const capabilities: LicenseCapabilities = { lab: true, hostname: true, pathRemap: true, fileScan: true, auditTrail: !together.unavailable.includes('AuditTrail'), reasons: {} }
     return { licenses: [], messages: together.messages, usable: true, capabilities, scanMode: 'lab' }
   }
   // Something is missing. Ask for each on its own (a refusal takes no time), then for a plain file scan, which every license allows.
-  const lab = await probeRun(bin, thorDir, ['--lab'], extraArgs)
-  const hostname = await probeRun(bin, thorDir, BASE_FILESCAN, ['--overwrite-hostname', 'license-check', ...extraArgs])
-  const remap = await probeRun(bin, thorDir, [...BASE_FILESCAN, '--target-os', 'Windows'], ['--path-remap', '{empty}:C', ...extraArgs])
-  const plain = await probeRun(bin, thorDir, FILESCAN_PRESETS, extraArgs)
+  const lab = await probeRun(bin, thorDir, ['--lab'])
+  const hostname = await probeRun(bin, thorDir, BASE_FILESCAN, ['--overwrite-hostname', 'license-check'])
+  const remap = await probeRun(bin, thorDir, [...BASE_FILESCAN, '--target-os', 'Windows'], ['--path-remap', '{empty}:C'])
+  const plain = await probeRun(bin, thorDir, FILESCAN_PRESETS)
   if ([lab, hostname, remap, plain].some((r) => r.busy)) return { licenses: [], messages: plain.messages, usable: false, busy: true }
   const why = (r: ProbeRun) => (r.ok ? undefined : firstSentence(r.licenses.find((l) => !l.valid)?.reason))
   const capabilities: LicenseCapabilities = {
