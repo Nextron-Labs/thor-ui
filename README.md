@@ -6,11 +6,9 @@
 
 A desktop app for Windows, Linux and macOS that sets up, runs and watches THOR 11 `--lab` scans of mounted evidence: several scans at once, with findings, progress, CPU and memory, and what every thread is doing, all live in one window.
 
-<p align="center">
-  <a href="docs/demo/thor-ui-demo.mp4"><img src="docs/demo/thor-ui-demo-poster.jpg" alt="Play the demo video: THOR UI scanning a mounted Windows 11 disk image" width="860"></a>
-</p>
+https://github.com/user-attachments/assets/c2771cc7-400c-45b5-8f4c-e29f140583c3
 
-A five-minute tour ([watch the video](docs/demo/thor-ui-demo.mp4), 7 MB, no sound): a Windows 11 disk image is mounted read-only and scanned with real THOR through the app. Nothing is mocked.
+A five-minute tour (no sound): a Windows 11 disk image is mounted read-only and scanned with real THOR through the app. Nothing is mocked.
 
 ## Why use it instead of the command line?
 
@@ -137,7 +135,7 @@ npm run smoke       # starts the unpacked build and checks it
 - `src/renderer/` – UI. `styles/tokens.css` (design tokens), `ui/` (reusable components, including `SetupDialog`, `CpuBudget` and the charts), `pages/` (Scans, New scan, Settings, scan detail with `run/` tabs), `lib/` (router, store, hooks)
 - `docs/integration-note.md` – verified scanner interfaces and open items
 - `docs/screenshots/` – screenshots of the running app
-- `docs/demo/` – the demo video and its poster image, recorded by `scripts/demo/`
+- `scripts/demo/` – the recorder behind the demo video at the top of this page; the video itself is hosted on GitHub, not in the repository
 
 ## Design system
 Visual direction follows the Nextron reference slides: near-black blue-green surfaces, cyan as the single brand accent, cool white / blue-grey text, condensed headings, outlined icons, restrained borders.
