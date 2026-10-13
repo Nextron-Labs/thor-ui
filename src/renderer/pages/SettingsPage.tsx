@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, ChevronDown, ChevronRight, FolderOpen, KeyRound, LoaderCircle, RotateCcw, Upload } from 'lucide-react'
+import { CircleAlert, CircleCheck, ChevronDown, ChevronRight, FolderOpen, LoaderCircle, RotateCcw, Upload } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { LicenseCapabilities, Settings } from '../../shared/types'
 import { cleanError } from '../lib/hooks'
@@ -7,6 +7,8 @@ import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Checkbox, Field } from '../ui/Field'
 import { Ic } from '../ui/Ic'
+import { LicenseFirst } from '../ui/LicenseFirst'
+import { describeProgram, PortalSetup } from '../ui/PortalSetup'
 import { cpuCeiling } from '../../shared/resources'
 import { versionWarning } from '../../shared/version'
 import { formatBytes } from '../../shared/format'
@@ -81,13 +83,8 @@ export function SettingsPage() {
   const [licDetails, setLicDetails] = useState(false)
   const [licMsg, setLicMsg] = useState<{ tone: 'success' | 'error' | 'warning'; text: string }>()
 
-  // Portal retrieval (only when the capability is enabled)
-  const [apiKey, setApiKey] = useState('')
-  const [issueNew, setIssueNew] = useState(false)
-  const [contracts, setContracts] = useState('')
-  const [portalMsgs, setPortalMsgs] = useState<string[]>()
-  const [portalAdv, setPortalAdv] = useState(false)
-
+  // The portal setup can change the THOR folder behind the form's back.
+  useEffect(() => setThorDir(settings.thorDir), [settings.thorDir])
   useEffect(() => {
     if (scanner?.ok) void lab.ensureLicense()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -138,13 +135,6 @@ export function SettingsPage() {
     if (r.error) setLicMsg({ tone: 'error', text: r.error })
     else if (r.ok) setLicMsg({ tone: 'success', text: 'License imported.' })
   }
-  const doPortal = async () => {
-    setPortalMsgs(undefined)
-    const r = await lab.portalLicense(apiKey, !issueNew, contracts.trim() || undefined)
-    setApiKey('')
-    setPortalMsgs(r.ok ? ['License retrieved.'] : r.messages.length ? r.messages : ['No license was returned for this workstation.'])
-  }
-
   const scannerReady = !!scanner?.ok
   const vwarn = scannerReady ? versionWarning(scanner?.version, scanner?.lite ? 'THOR Lite' : 'THOR') : undefined
   return (
@@ -186,6 +176,7 @@ export function SettingsPage() {
                 </Banner>
               </div>
             )}
+            {lab.installed?.program && lab.installed.thorDir === settings.thorDir && <div className="meta">Downloaded {describeProgram(lab.installed.program)}.</div>}
             <div>
               <button className="disclosure" aria-expanded={details} onClick={() => setDetails(!details)}>
                 <Ic as={details ? ChevronDown : ChevronRight} />
@@ -340,38 +331,20 @@ export function SettingsPage() {
         </div>
         {licMsg && <Banner tone={licMsg.tone}>{licMsg.text}</Banner>}
 
-        {capabilities.portalRetrieval ? (
+        {!scannerReady && (
           <div className="section" style={{ padding: 'var(--s-4) 0 0' }}>
             <h3 className="h2" style={{ fontSize: 14 }}>
-              Customer Portal
+              License file without a THOR folder
             </h3>
-            <Field label="API key" help={apiKey ? 'Used for this request only; it is not saved. Downloading an existing license does not use contract capacity.' : undefined}>
-              {(p) => <input {...p} className="input" type="password" autoComplete="off" spellCheck={false} value={apiKey} onChange={(e) => setApiKey(e.target.value)} />}
-            </Field>
-            <Checkbox checked={issueNew} onChange={setIssueNew} label="Issue a new license if none exists" help="Issuing uses one license from your contract." />
-            <div>
-              <button className="disclosure" aria-expanded={portalAdv} onClick={() => setPortalAdv(!portalAdv)}>
-                <Ic as={portalAdv ? ChevronDown : ChevronRight} />
-                Advanced
-              </button>
-              {portalAdv && (
-                <div style={{ marginTop: 'var(--s-2)' }}>
-                  <Field label="Contract IDs" optional help="Comma-separated. Leave empty to let the portal choose.">
-                    {(p) => <input {...p} className="input" value={contracts} onChange={(e) => setContracts(e.target.value)} />}
-                  </Field>
-                </div>
-              )}
-            </div>
-            <div>
-              <Button icon={KeyRound} disabled={!apiKey || !scannerReady || license.status === 'checking'} loading={license.status === 'checking'} onClick={doPortal}>
-                {issueNew ? 'Get license' : 'Download license'}
-              </Button>
-            </div>
-            {portalMsgs && <Banner tone={license.status === 'ok' ? 'success' : 'error'}>{portalMsgs.join(' ')}</Banner>}
+            <LicenseFirst />
           </div>
-        ) : (
-          <p className="meta">Retrieving a license from the Customer Portal isn’t available in this version. Import a license file for this workstation instead.</p>
         )}
+        <div className="section" style={{ padding: 'var(--s-4) 0 0' }}>
+          <h3 className="h2" style={{ fontSize: 14 }}>
+            Customer Portal
+          </h3>
+          <PortalSetup needsProgram={!scannerReady} />
+        </div>
       </Section>
 
       <Section title="About">

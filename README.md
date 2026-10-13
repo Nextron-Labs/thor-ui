@@ -98,6 +98,14 @@ Without a THOR folder, or with a THOR folder that holds no `.lic` file, the app 
 1. *THOR program folder* – choose the folder with the THOR executable. The app runs `thor --version` to check it.
 2. *License* – if the folder has no license file, or THOR rejects it, import one. A license is bound to a host name, so the dialog names this workstation. The file is copied into the THOR folder and checked by running THOR on an empty folder; that check also finds out what the license covers ([see below](#thor-lite-and-licenses-without-lab-mode)).
 
+**No THOR and no license yet?** Enter a Customer Portal API key (portal: *My Settings › API Key*) in the setup dialog, or under Settings › License. The app then
+1. looks for a Forensic Lab license for this workstation's host name and downloads it; if there is none, you pick a contract with free licenses and one license is issued (only after you click, since it uses contract capacity);
+2. downloads THOR 11 for this platform, with signatures, from the update server (which asks for the MD5 hash of that license) into a `THOR` folder in the app's data folder and uses it.
+
+**A license file but no THOR?** Choose the license file in step 2 and click *Download THOR for this license* (Settings › License has the same). A license can only be told apart by asking, so the update server is asked for THOR (tech preview) first, then THOR Lite (tech preview), then, while THOR 11 is not in tech preview yet, the same two on the development channel. The first download the license is accepted for is used, and the app shows which edition, version and channel it got. To use a THOR folder you already have instead (it may hold your own configuration and rules), choose that folder; the license is copied into it.
+
+If a working THOR folder is already set, only the license is fetched. The key is used for these requests only and is never saved. THOR Lite has no tech preview channel on the update server at the moment, so only its development builds exist.
+
 "Set up later" closes it for this session; Settings has the same controls. The dialog stays until it is closed, so a license THOR does not accept is explained rather than silently dropped.
 
 ## THOR Lite and licenses without lab mode
@@ -201,6 +209,6 @@ Against real THOR: `scripts/capture-progress.mjs` (progress stream), `scripts/ca
 `scripts/demo/record.mjs` records the demo video the same way, with on-screen annotations; it needs the app built, a THOR folder with a license for this workstation and a mounted image. See [scripts/demo/README.md](scripts/demo/README.md).
 
 ## Configuration switches
-- `THORLAB_PORTAL=1` – shows Customer Portal license retrieval in Settings. It is implemented but not yet verified against a live account, so it is off by default and the UI points to license import instead.
+- `THORLAB_PORTAL_URL`, `THORLAB_UPDATE_URL` – point the Customer Portal and update-server requests at stand-ins (`scripts/e2e-setup.mjs`). Ignored by packaged builds, so an API key can never be redirected.
 - `THORLAB_NO_COMMAND=1` – starts scans without the live command channel: the CPU limit is then fixed when a scan starts and elements cannot be skipped.
 - `THORLAB_USER_DATA`, `THORLAB_E2E_HIDDEN` – used by the test harness only.

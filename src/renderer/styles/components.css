@@ -988,3 +988,50 @@ input[list]::-webkit-calendar-picker-indicator {
   margin: 0;
   padding-left: var(--s-4);
 }
+
+/* ---------- Get the license and THOR with a portal API key ---------- */
+.portalsetup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s-2);
+  width: 100%;
+}
+.portalsetup p,
+.portalsetup .progress {
+  margin: 0;
+}
+.portalsetup .progress {
+  width: 100%;
+}
+.portalsetup__row {
+  display: flex;
+  gap: var(--s-2);
+  width: 100%;
+  align-items: center;
+}
+.portalsetup__row .input {
+  flex: 1;
+  min-width: 0;
+}
+.portalsetup__contracts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.portalsetup__contracts legend {
+  padding: 0;
+  margin-bottom: var(--s-2);
+}
+.setupquick {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  margin-top: var(--s-4);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-2);
+}

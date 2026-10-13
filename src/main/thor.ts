@@ -294,29 +294,6 @@ export function parseVersionOutput(out: string): Pick<ThorInfo, 'version' | 'pla
   return { version, platform, versionLines: lines }
 }
 
-/**
- * Portal retrieval through THOR itself. The key goes into a 0600 temp YAML (--config) so it never
- * appears on a command line; the file is deleted afterwards.
- * existingOnly=true maps to --portal-existing-license (download only, never issues a new license).
- */
-export async function portalRetrieve(
-  thorDir: string,
-  apiKey: string,
-  opts: { existingOnly: boolean; contracts?: string }
-): Promise<ProbeResult> {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-cfg-'))
-  const cfg = path.join(dir, 'portal.yml')
-  const yaml = [`portal-api-key: ${JSON.stringify(apiKey)}`]
-  if (opts.contracts) yaml.push(`portal-contracts: ${JSON.stringify(opts.contracts)}`)
-  if (opts.existingOnly) yaml.push('portal-existing-license: true')
-  fs.writeFileSync(cfg, yaml.join('\n') + '\n', { mode: 0o600 })
-  try {
-    return await probeLicenses(thorDir, ['--config', cfg])
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true })
-  }
-}
-
 const flagSupport = new Map<string, Promise<boolean>>()
 
 /**
