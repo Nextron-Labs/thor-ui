@@ -25,6 +25,8 @@ const cfg = parseArgs(process.argv.slice(2), {
   host2: 'WKS-BRAVO',
   threads2: '', // threads for the second scan
   'image-note': '', // one line about the evidence for the overview card, for example "A Windows 11 workstation, 100 GiB raw"
+  lite: '', // a THOR Lite folder: adds a last chapter that switches to it, to show what changes without a Forensic Lab license
+  workspace: '', // where settings, results and frames go (default <repo>/demo/workspace); the Settings page shows this path, so a tidy one reads better
 
   thor: process.env.THOR_DIR ?? path.join(HOME, 'Downloads', 'thor-osx-11.0.0'),
   budget: '8', // CPU budget in threads
@@ -110,14 +112,17 @@ async function openScan(ctx, host, tabName) {
 // ---- scenes --------------------------------------------------------------------------------------------------------------------------
 
 async function sceneSetup({ page, d }) {
-  await d.chapter(1, 'Set up THOR', 'You bring the THOR program and a Forensic Lab license. Nothing is bundled.')
+  await d.chapter(1, 'Set up THOR', 'Bring your THOR folder and license, or let the Customer Portal supply both. Nothing is bundled.')
+  // The portal part is shown, not used: an API key never belongs in a video.
+  const t0 = 'No THOR or license yet? Give the app a Customer Portal API key and it finds the license issued for this computer and downloads THOR 11. The key is used for that request only and is not saved.'
+  await d.point(page.locator('.setupquick'), t0, { n: 1, title: 'Get both from the Customer Portal', side: 'right', align: 'start', hold: readTime(t0) })
   const choose = page.getByRole('button', { name: 'Choose folder…' })
-  const t1 = 'Choose the folder with the THOR program, its signatures and your license.'
-  await d.point(choose, t1, { n: 1, title: 'THOR program folder', side: 'right', align: 'start', hold: readTime(t1) })
+  const t1 = 'Or choose a folder you already have, with the THOR program, its signatures and your license.'
+  await d.point(choose, t1, { n: 2, title: 'THOR program folder', side: 'right', align: 'start', hold: readTime(t1) })
   await d.click(choose)
   await page.getByText(/is ready/).first().waitFor({ timeout: 30000 })
   const t3 = 'A Forensic Lab license is bound to a host name, so THOR itself checks it on this workstation.'
-  await d.point(page.locator('.setupstep').nth(1), t3, { n: 2, title: 'Forensic Lab license', side: 'right', keep: true, hold: 0 })
+  await d.point(page.locator('.setupstep').nth(1), t3, { n: 3, title: 'Forensic Lab license', side: 'right', keep: true, hold: 0 })
   const outcome = await d.timelapse(6, () => waitFor(async () => ((await page.getByText(/accepted the license/).count()) ? 'ok' : (await page.getByText(/did not accept|No license file/).count()) ? 'rejected' : null), { timeout: 120000, label: 'license check' }), { label: 'THOR checks the license' })
   if (outcome !== 'ok') throw new Error(`THOR does not accept a license in ${cfg.thor} on this computer (host name ${os.hostname()}); the demo needs a working Forensic Lab license`)
   await d.wait(readTime(t3, 2800))
@@ -140,7 +145,7 @@ async function sceneNewScan({ page, d }) {
 
   const roots = listOf(cfg.evidence)
   const section = page.locator('section[aria-labelledby="sec-evidence"]')
-  const t2 = roots.length > 1 ? 'Mount the image read-only, then choose what to scan: the whole drive, or the places an analyst checks first. Everything inside is scanned.' : 'Mount the image read-only first, then choose the mount point. Everything inside it is scanned.'
+  const t2 = roots.length > 1 ? 'Mount the image read-only, then choose what to scan, with the places an analyst checks first at the top. Everything inside is scanned, in this order.' : 'Choose the mounted image, or a directory extracted from it. Everything inside is scanned.'
   await d.point(section, t2, { n: 2, title: roots.length > 1 ? 'Choose what to scan' : 'Point at the mounted image', side: 'right', width: 300, keep: true, hold: 0 })
   await d.type(page.getByLabel('Evidence directory', { exact: true }), roots[0], { delay: 26 })
   for (let i = 1; i < roots.length; i++) {
@@ -306,7 +311,10 @@ async function sceneActivity(ctx) {
   const t1 = 'What each busy thread is working on right now, longest first, with the element, its size and how long THOR has been on it.'
   if (live) await d.point(page.locator('table.workers'), t1, { title: 'What the threads are doing', side: 'bottom', width: 420, hold: readTime(t1) })
 
-  const skip = page.locator('table.workers').getByRole('button', { name: /^Skip / }).first()
+  // Prefer a thread whose element has a name: right after the start a thread can still be on an "Unknown element".
+  const skips = page.locator('table.workers').getByRole('button', { name: /^Skip / })
+  const labels = live ? await skips.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') || e.textContent || '')).catch(() => []) : []
+  const skip = skips.nth(Math.max(0, labels.findIndex((l) => !/Unknown element/i.test(l))))
   if (live && (await skip.isEnabled().catch(() => false))) {
     // The table redraws while THOR works; if the row is gone before the click lands, this part is left out rather than failing the video.
     try {
@@ -431,11 +439,56 @@ async function sceneSettings(ctx) {
   await page.waitForSelector('text=THOR folder')
   await page.getByText(/License accepted/).first().waitFor({ timeout: 90000 }).catch(() => {})
   await d.wait(700)
+  // Where the settings live; the "Show in folder" button next to it is never clicked (it would open a window on the real screen).
+  const where = page.locator('.page--form > p.meta').first()
+  if (await where.count()) await d.point(where, 'Where the settings are saved, with a button that shows the file in your file manager.', { title: 'Where it keeps its data', side: 'bottom', width: 340, hold: H(3600) })
   const sections = page.locator('.page--form > section')
   await d.point(sections.nth(0), 'The THOR folder, with the version the app found there.', { title: 'Scanner', side: 'left', width: 300, hold: H(3400) })
   await d.reveal(page.locator('.page--form section').filter({ hasText: 'Performance' }).first(), { top: 40 })
   await d.point(page.locator('.page--form section').filter({ hasText: 'Performance' }).first(), 'The same CPU budget as on the Scans page, and how many scans run at once. More wait in the queue.', { title: 'Performance', side: 'left', width: 320, hold: H(4600) })
+  const license = licenseSection(page)
+  await d.reveal(license, { top: 40 })
+  const t4 = 'The license decides what the app offers: Forensic Lab mode, original locations, the audit trail. THOR itself is asked, so the list is never a guess.'
+  await d.point(await coverage(license), t4, { title: 'What the license covers', side: 'left', width: 340, hold: readTime(t4) })
   await d.scroll('#main', 0, { ms: 700 })
+}
+
+const licenseSection = (page) => page.locator('.page--form section').filter({ has: page.getByRole('heading', { name: 'License', exact: true }) }).first()
+/** The part of the License section that says what the license covers: the second key-value list, with the sentence above it. */
+const coverage = async (license) => {
+  const list = license.locator('dl.kv').nth(1).locator('xpath=..')
+  return (await list.count()) ? list : license
+}
+
+/** Switches to a THOR Lite folder, to show what a license without Forensic Lab mode changes. Runs last: it leaves Lite selected. */
+async function sceneLite(ctx) {
+  const { app, page, d } = ctx
+  await d.chapter(10, 'Works with THOR Lite too', 'A license without Forensic Lab mode runs file scans, one at a time')
+  await d.click(nav(page, 'Settings'))
+  await page.waitForSelector('text=THOR folder')
+  await app.evaluate(({ dialog }, dir) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
+  }, path.resolve(cfg.lite))
+  const choose = page.getByRole('button', { name: 'Choose…' }).first()
+  const t1 = 'Point the app at a THOR Lite folder instead, and save. Its free license is enough to scan folders.'
+  await d.point(choose, t1, { title: 'Another THOR folder', side: 'right', align: 'start', width: 320, hold: readTime(t1) })
+  await d.click(choose)
+  await d.click(page.getByRole('button', { name: 'Save changes' }), { after: 400 })
+  await page.getByText(/THOR Lite .* is ready/).first().waitFor({ timeout: 90000 })
+  // THOR is asked what the license covers: a handful of short runs, about eight seconds in all.
+  // (The page still says "License accepted" from the previous folder for a moment, so wait for something only the new answer says.)
+  await d.timelapse(4, () => page.getByText(/Scans run in file scan mode/).first().waitFor({ timeout: 90000 }), { label: 'THOR is asked what the license covers' })
+  await d.wait(700)
+  const license = licenseSection(page)
+  await d.reveal(license, { top: 40 })
+  const t2 = 'THOR refuses what the license does not cover, so the app asks it once and shows the answer: no lab mode, no host name rewrite, no original locations, no audit trail.'
+  await d.point(await coverage(license), t2, { title: 'What THOR Lite covers', side: 'left', width: 360, hold: readTime(t2) })
+  await d.scroll('#main', 0, { ms: 600 })
+  await d.click(page.getByRole('link', { name: 'New scan' }).first())
+  await page.waitForSelector('text=File scan mode')
+  await d.wait(500)
+  const t3 = 'The New scan form follows the license: scans run one at a time as file scans, and what is not available is said up front.'
+  await d.point(page.locator('.banner').filter({ hasText: 'File scan mode' }).first(), t3, { title: 'File scan mode', side: 'bottom', width: 380, hold: readTime(t3) })
 }
 
 const scenes = [
@@ -447,20 +500,23 @@ const scenes = [
   { n: 6, run: sceneTriage },
   { n: 7, run: sceneExamined },
   { n: 8, run: sceneResults },
-  { n: 9, run: sceneSettings }
+  { n: 9, run: sceneSettings },
+  ...(cfg.lite ? [{ n: 10, run: sceneLite }] : [])
 ]
 
 /** What the scenes before `from` would have left behind, done without the show, so a later scene can be worked on alone. */
-async function prelude(ctx, from) {
+async function prelude(ctx, from, selected) {
   const { page } = ctx
-  if (from >= 3) {
+  // Scenes 9 and 10 (Settings, THOR Lite) need no scan, so working on them does not wait for one to start.
+  const needs = (ns) => selected.some((s) => ns.includes(s.n))
+  if (from >= 3 && needs([3, 4, 5, 6, 7, 8])) {
     const A = await startViaApi(page, { host: cfg.host, dirs: listOf(cfg.evidence), original: cfg.original, mapRoot: cfg['map-root'], exclude: excludes(), threads: cfg.threads })
     if (!A.summary) throw new Error(`could not start the first scan: ${JSON.stringify(A.issues)}`)
     await page.evaluate((id) => (location.hash = `#/scans/${id}/findings`), A.summary.config.id)
     await waitFor(async () => isScanning(await findRun(page, cfg.host)), { timeout: 20 * 60000, interval: 1000, label: 'first scan to start scanning' })
     if (from > 4) await waitFor(async () => totalFindings(await findRun(page, cfg.host)) >= Number(cfg['min-findings']), { timeout: 240000, label: 'first findings' }).catch((e) => log('warning:', e.message))
   }
-  if (from >= 6) {
+  if (from >= 6 && needs([6, 7, 8])) {
     if (two) {
       const B = await startViaApi(page, { host: cfg.host2, dirs: listOf(cfg.evidence2), original: cfg.original2, mapRoot: cfg['map-root2'], threads: cfg.threads2 })
       ctx.B = B.summary?.config.id
@@ -486,7 +542,8 @@ if (cfg.results) {
   if (fs.existsSync(resultsDir) && fs.readdirSync(resultsDir).length) throw new Error(`--results ${resultsDir} is not empty; the Scans list would show what is in it`)
   fs.mkdirSync(resultsDir, { recursive: true })
 }
-const ws = freshWorkspace({ thorDir: from > 1 || (only && !only.includes(1)) ? cfg.thor : '', budget, keepFrames: false, resultsDir })
+if (cfg.lite && !fs.existsSync(cfg.lite)) throw new Error(`--lite ${cfg.lite} does not exist`)
+const ws = freshWorkspace({ thorDir: from > 1 || (only && !only.includes(1)) ? cfg.thor : '', budget, keepFrames: false, resultsDir, workspace: cfg.workspace })
 const frames = ws.frames
 log(`evidence ${listOf(cfg.evidence).length > 1 ? listOf(cfg.evidence).length + ' folders of ' + (cfg['map-root'] || '?') : cfg.evidence} (original ${cfg.original || 'none'}), host ${cfg.host}; second scan ${two ? cfg.evidence2 : 'none'}; CPU budget ${budget} of ${cores}`)
 
@@ -502,9 +559,9 @@ try {
   }, cfg.thor)
 
   const first = selected[0]?.n ?? 1
-  if (first > 1) await prelude(ctx, first)
+  if (first > 1) await prelude(ctx, first, selected)
   if (first === 1) {
-    await d.intro({ kicker: 'A guided tour', title: 'Scan mounted evidence with THOR Lab', sub: 'THOR UI runs THOR Forensic Lab scans on disk images you have mounted, and shows what they find while they run.', chain: true })
+    await d.intro({ kicker: 'A guided tour', title: 'Scan mounted evidence with THOR', sub: 'THOR UI runs THOR scans on disk images you have mounted, and shows what they find while they run.', chain: true })
     await d.flow({
       kicker: 'How it works',
       title: 'From disk image to findings',
@@ -513,7 +570,7 @@ try {
       steps: [
         { icon: 'hard-drive', title: 'Disk image', sub: cfg['image-note'] || 'From the system you are investigating' },
         { icon: 'folder-lock', title: 'Mount read-only', sub: 'On this workstation, with your usual tools' },
-        { icon: 'radar', title: 'THOR UI', sub: 'Runs THOR Forensic Lab on the mount and maps paths back to the original system' },
+        { icon: 'radar', title: 'THOR UI', sub: 'Runs THOR on the mount and maps paths back to the original system' },
         { icon: 'shield-alert', title: 'Findings', sub: 'Reviewed while the scan runs, kept in one folder per scan' }
       ]
     })
@@ -532,7 +589,7 @@ try {
     await s.run(ctx)
     await d.clear()
   }
-  if (!only && selected.at(-1)?.n === 9) await d.outro({ title: 'THOR UI', sub: 'Scan mounted evidence with THOR Lab: set up, scan, watch, triage, keep the results.', hold: H(4200) })
+  if (!only && selected.at(-1)?.n === scenes.at(-1).n) await d.outro({ title: 'THOR UI', sub: 'Scan mounted evidence with THOR: set up, scan, watch, triage, keep the results.', hold: H(4200) })
 } catch (e) {
   failed = true
   console.error('[demo] FAILED:', e)

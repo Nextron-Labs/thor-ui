@@ -37,7 +37,9 @@ Every option can also come from the environment as `DEMO_<NAME>` (`DEMO_EVIDENCE
 | `--mount-log`, `--mount-title` | none | a text file with the commands that mounted the evidence, shown as a terminal card before the app (`$ cmd` lines are typed, `# note` lines are green, the rest is output) |
 | `--min-findings` | `8` | findings to wait for before the findings are shown (the scene goes on without them after 4 minutes) |
 | `--max-wait` | `8` | minutes to wait for the first scan to finish before the video cancels it as partial |
-| `--results` | `demo/workspace/results` | results folder as the video shows it; must be empty |
+| `--results` | `<workspace>/results` | results folder as the video shows it; must be empty |
+| `--workspace` | `demo/workspace` | where the app's settings, the results and the frames go. The Settings page shows the path of the settings file, so a tidy one (`/Users/Shared/demo/workspace`) reads better in the video. The folders `user`, `results` and `frames` in it are emptied at the start |
+| `--lite` | none | a THOR Lite folder: adds a last chapter that switches the app to it and shows what a license without Forensic Lab mode changes (file scan mode, one scan at a time). Never records THOR's own logs, which hold the license owner's e-mail address |
 | `--out` | `demo/out/thor-ui-demo.mp4` | |
 | `--preview` | off | quick, lower-quality encode for checking the flow |
 | `--from N` / `--only 3,5` | all | record some scenes only; the scans the earlier ones leave behind are started silently |
@@ -45,10 +47,12 @@ Every option can also come from the environment as `DEMO_<NAME>` (`DEMO_EVIDENCE
 | `--visible` | off | show the window while recording (the capture does not need it) |
 
 ## The scenes
-1 Set up THOR (folder and license) · 2 Describe the evidence (name, mounted image, original location, advanced) · 3 Watch it run ·
+1 Set up THOR (the Customer Portal option, which is shown and never used, then folder and license) · 2 Describe the evidence (name,
+mounted image, original location, advanced) · 3 Watch it run ·
 4 See what THOR is doing (threads, skip dialog, CPU and memory charts) · 5 Run more than one scan (CPU budget) · 6 Triage the
 findings (filter, sort, search, reasons, raw JSON, keyboard) · 7 Know what was examined (scan issues, configuration, command,
-diagnostics) · 8 Results you keep (cancel, finish, files) · 9 Settings. An intro card, a "how it works" card and, with `--mount-log`,
+diagnostics) · 8 Results you keep (cancel, finish, files) · 9 Settings (where the settings live, what the license covers) ·
+10 Works with THOR Lite too (only with `--lite`). An intro card, a "how it works" card and, with `--mount-log`,
 a terminal card come first, a wrap-up card last. The thread table exists only while a scan runs, so scene 4 comes right after scene 3.
 Callout texts quote what the app itself says; the finding they open is the highest-scoring alert of the scan.
 
@@ -77,6 +81,18 @@ Callout texts quote what the app itself says; the finding they open is the highe
 triage scope of eight folders (Users\\Public, Downloads and Temp of the user, TestFiles, Windows\\Temp, Prefetch, Tasks, drivers) instead of
 the whole drive. THOR walks files at about 100 per second through macOS's read-only NTFS driver before it starts scanning, so the 283,000
 files of this drive would take over an hour; the eight folders (2,654 files) take about two minutes. Start from that script for your own image.
+
+A second recording scanned a copy of the same drive on the local disk (`--evidence` lists the folders), so THOR counts and scans at SSD
+speed: the 227,000 files of the first scan's folders are counted in about a minute. The folders are listed in the order an analyst would
+look, with the test fixtures first (`thor-test`, `ts-test`, `TestFiles`), then `Users`, `ProgramData`, `Windows`, `Python314` and `temp`;
+`Program Files` goes to the second scan, and THOR's own folders in the image are left out. Scanning everything takes far longer than a
+video should, so `--max-wait 3` cancels the first scan as partial, like a person would. `--workspace`, `--thor` and `--lite` point at tidy
+folders (the THOR folder holds only the valid license, named `license.lic`), so no license file names or personal folders show. Run it
+with `--keep-frames --preview` first, look at the preview, and encode the kept frames at full quality instead of recording again:
+
+```bash
+node -e "import('./scripts/demo/assemble.mjs').then((m) => m.assemble('/Users/Shared/demo/workspace/frames', 'demo/out/thor-ui-demo.mp4', { fps: 30, size: '1920x1080', preview: false }))"
+```
 
 ## Publishing the video
 The README shows the video with GitHub's own player, which appears only for a file uploaded to GitHub: a bare
