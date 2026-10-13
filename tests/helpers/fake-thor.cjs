@@ -7,7 +7,7 @@
 // THOR drops the stack a moment later).
 const fs = require('node:fs')
 const path = require('node:path')
-const { startFakeThorCommand } = require('./fake-command-server.cjs')
+const { startFakeThorCommand, startFakeThorServer } = require('./fake-command-server.cjs')
 
 const args = process.argv.slice(2)
 const has = (f) => args.includes(f)
@@ -36,10 +36,12 @@ log('Info', 'Init', 'start')
 let stacks = process.env.FAKE_TASKS ? JSON.parse(process.env.FAKE_TASKS) : []
 const find = (id) => stacks.findIndex((s) => s.some((t) => t.id === id))
 if (pipe && process.env.FAKE_PIPE_ERROR) {
-  // THOR 11.0.0-rc.1 logs this at start and never dials the pipe.
+  // What THOR logs when it cannot set the channel up (for example a version of it the application does not speak); it never serves.
   log('Error', 'CommandListener', 'Failed to initialize command pipe')
 } else if (pipe) {
-  startFakeThorCommand({
+  // The first version of the channel gets key and certificate and dials; the second gets only the client certificate and listens.
+  const startCommand = process.env.ENVPASS_CLIENT_CERT ? startFakeThorServer : startFakeThorCommand
+  startCommand({
     socketPath: pipe,
     env: process.env,
     delayMs: Number(process.env.FAKE_COMMAND_DELAY ?? 150),

@@ -89,18 +89,8 @@ function readExactly(sock, n) {
   })
 }
 
-/**
- * Dials `socketPath` like THOR does (after `delayMs`, as THOR does once it has initialized) and serves the five calls.
- * Dials again when the connection ends, as THOR's reverse listener does.
- */
-function startFakeThorCommand(opts) {
-  const { socketPath, env, status = {}, delayMs = 0, redial = true, onCall, knownTask } = opts
-  const statusOf = typeof status === 'function' ? status : () => status
-  const key = crypto.createPrivateKey({ key: Buffer.from(env.ENVPASS_KEY, 'base64'), format: 'der', type: 'pkcs8' }).export({ type: 'pkcs8', format: 'pem' })
-  const cert = new crypto.X509Certificate(Buffer.from(env.ENVPASS_CERT, 'base64')).toString()
-  const calls = []
-  const state = { calls, connections: 0, stopped: false, current: undefined, server: undefined, errors: [] }
-
+/** The five calls of the service, answered from the status the fake was given; shared by both versions of the fake. */
+function makeServe({ calls, statusOf, knownTask, onCall }) {
   function serve(stream, headers) {
     const method = String(headers[':path']).split('/').pop()
     const chunks = []
@@ -132,6 +122,22 @@ function startFakeThorCommand(opts) {
       if (onCall) setImmediate(() => onCall(call))
     })
   }
+  return serve
+}
+
+/**
+ * Dials `socketPath` like THOR does (after `delayMs`, as THOR does once it has initialized) and serves the five calls.
+ * Dials again when the connection ends, as THOR's reverse listener does.
+ */
+function startFakeThorCommand(opts) {
+  const { socketPath, env, status = {}, delayMs = 0, redial = true, onCall, knownTask } = opts
+  const statusOf = typeof status === 'function' ? status : () => status
+  const key = crypto.createPrivateKey({ key: Buffer.from(env.ENVPASS_KEY, 'base64'), format: 'der', type: 'pkcs8' }).export({ type: 'pkcs8', format: 'pem' })
+  const cert = new crypto.X509Certificate(Buffer.from(env.ENVPASS_CERT, 'base64')).toString()
+  const calls = []
+  const state = { calls, connections: 0, stopped: false, current: undefined, server: undefined, errors: [] }
+
+  const serve = makeServe({ calls, statusOf, knownTask, onCall })
 
   async function dial() {
     if (state.stopped) return
@@ -178,4 +184,43 @@ function startFakeThorCommand(opts) {
   })
 }
 
-module.exports = { startFakeThorCommand, encodeStatus }
+
+/**
+ * THOR's side of the SECOND version of the channel: listens on `socketPath` (after `delayMs`, as THOR does once it has initialized),
+ * has a certificate of its own, requires a client certificate and accepts only the one it was given in ENVPASS_CLIENT_CERT.
+ */
+function startFakeThorServer(opts) {
+  const { socketPath, env, status = {}, delayMs = 0, onCall, knownTask } = opts
+  const statusOf = typeof status === 'function' ? status : () => status
+  const clientCert = new crypto.X509Certificate(Buffer.from(env.ENVPASS_CLIENT_CERT, 'base64')).toString()
+  const { key, cert } = require('./fake-server-cert.cjs')
+  const calls = []
+  const state = { calls, connections: 0, stopped: false, server: undefined, errors: [], sessions: new Set() }
+  const server = http2.createSecureServer({ key, cert, ALPNProtocols: ['h2'], requestCert: true, rejectUnauthorized: true, ca: clientCert })
+  server.on('stream', makeServe({ calls, statusOf, knownTask, onCall }))
+  server.on('session', (session) => {
+    state.connections++
+    state.sessions.add(session)
+    session.on('error', () => undefined)
+    session.once('close', () => state.sessions.delete(session))
+  })
+  server.on('error', (e) => state.errors.push(String((e && e.stack) || e)))
+  server.on('tlsClientError', (e) => state.errors.push(`tlsClientError: ${e && e.message}`))
+  state.server = server
+  const timer = setTimeout(() => {
+    if (!state.stopped) server.listen(socketPath)
+  }, delayMs)
+  return Object.assign(state, {
+    dropConnection() {
+      for (const s of state.sessions) s.destroy()
+    },
+    stop() {
+      state.stopped = true
+      clearTimeout(timer)
+      for (const s of state.sessions) s.destroy()
+      server.close()
+    }
+  })
+}
+
+module.exports = { startFakeThorCommand, startFakeThorServer, encodeStatus }

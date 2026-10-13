@@ -6,8 +6,10 @@ import { RunManager } from '../src/main/runner'
 import type { UsageSampler } from '../src/main/usage'
 import type { RunConfig, Settings } from '../src/shared/types'
 
-// SIMULATED scanner (tests/helpers/fake-thor.cjs, POSIX only): it dials the command pipe like THOR does and records every command it
-// receives. The real protocol is checked against THOR by scripts/e2e-command.mjs.
+// SIMULATED scanner (tests/helpers/fake-thor.cjs, POSIX only): it plays THOR's side of the command channel and records every command
+// it receives. These scans run against the second version of the channel (THOR listens, the application dials in), which is what the
+// runner uses for an executable without a marker; tests/runner-command-listen.test.ts covers the first one. The real protocol is
+// checked against THOR by scripts/e2e-lite.mjs.
 const FAKE = path.join(__dirname, 'helpers', 'fake-thor.cjs')
 
 const managers: RunManager[] = []
@@ -139,7 +141,7 @@ describe.skipIf(process.platform === 'win32')('RunManager with the live command 
     expect(mgr.get('a')!.state).toBe('Completed') // the scan itself is unaffected
   })
 
-  it('says so when THOR knows the flag but cannot set the channel up (11.0.0-rc.1), without calling the scan a problem', async () => {
+  it('says so when THOR knows the flag but cannot set the channel up, without calling the scan a problem', async () => {
     process.env.FAKE_PIPE_ERROR = '1'
     process.env.FAKE_MS = '2500'
     const { dir, mgr } = setup({ threadBudget: 4 })
@@ -158,14 +160,15 @@ describe.skipIf(process.platform === 'win32')('RunManager with the live command 
     expect(w).toBeUndefined() // not running any more
   })
 
-  it('keeps going when THOR never connects to the channel, and removes the socket when the scan ends', async () => {
+  it('keeps going when THOR never connects to the channel, and removes its folder when the scan ends', async () => {
     process.env.FAKE_MS = '1500'
     process.env.FAKE_COMMAND_DELAY = '60000' // never within this test
     const { dir, mgr } = setup()
     mgr.enqueue(cfg(dir, 'a'))
     await until(() => fs.existsSync(path.join(dir, 'a', 'args.json')))
     const pipe = mgr.get('a')!.launch!.commandPipe!
-    expect(fs.existsSync(pipe)).toBe(true)
+    // THOR makes the socket in the private folder (this fake never does); the folder is there while the scan runs
+    expect(fs.existsSync(path.dirname(pipe))).toBe(true)
     await until(() => mgr.get('a')!.state.startsWith('Completed'))
     expect(mgr.get('a')!.resources!.control).toBe('none')
     expect(fs.existsSync(path.dirname(pipe))).toBe(false)
