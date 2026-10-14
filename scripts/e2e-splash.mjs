@@ -1,4 +1,4 @@
-// The logo at the start of the application: in the middle of the window for two seconds, then it fades out and the application is there; a
+// The logo at the start of the application: in the middle of the window as a video (about five seconds), then it fades out and the application is there; a
 // click or a key skips it; scripts that drive the window do not get it unless they ask. Needs the built app (npm run build); no THOR, no scan.
 import { assertClean, launch, makeSandbox, sleep, waitFor } from './e2e-lib.mjs'
 
@@ -37,7 +37,7 @@ try {
   await watch(page)
   const first = await page.evaluate(() => {
     const splash = document.querySelector('.splash')
-    const img = splash?.querySelector('img')
+    const img = splash?.querySelector('video')
     if (!splash || !img) return { present: false }
     const r = img.getBoundingClientRect()
     const cx = r.left + r.width / 2
@@ -45,8 +45,8 @@ try {
     const top = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2)
     return {
       present: true,
-      loaded: img.complete && img.naturalWidth > 0,
-      naturalWidth: img.naturalWidth,
+      loaded: img.readyState >= 2,
+      naturalWidth: img.videoWidth,
       offX: Math.abs(cx - window.innerWidth / 2),
       offY: Math.abs(cy - window.innerHeight / 2),
       width: Math.round(r.width),
@@ -60,7 +60,7 @@ try {
     }
   })
   check(first.present, 'the logo is there when the application has loaded')
-  check(first.loaded && first.naturalWidth === 1680, `it is the logo picture (${first.naturalWidth} px wide) and it has loaded`)
+  check(first.loaded && first.naturalWidth === 928, `it is the logo video (${first.naturalWidth} px wide) and it has loaded`)
   check(first.offX < 2 && first.offY < 2, `it is in the middle of the window (off by ${first.offX.toFixed(1)} and ${first.offY.toFixed(1)} px, ${first.width} px wide)`)
   check(first.opacity === '1' && first.covers, 'it is fully visible and covers the application')
   check(first.background === 'rgb(8, 15, 20)', 'on the background of the application, so the picture has no frame around it')
@@ -71,7 +71,7 @@ try {
 
   const t = await gone(page)
   // The two seconds count from the first screen of the application, which the page clock starts before; allow for a throttled hidden window.
-  check(t.fadeAt >= 2000 && t.fadeAt < 4000, `it stays for two seconds and then starts to fade (${Math.round(t.fadeAt)} ms after the page started)`)
+  check(t.fadeAt >= 4000 && t.fadeAt < 9000, `it plays and then starts to fade (${Math.round(t.fadeAt)} ms after the page started)`)
   check(t.goneAt - t.fadeAt >= 400 && t.goneAt - t.fadeAt < 1500, `and is gone after the fade (${Math.round(t.goneAt - t.fadeAt)} ms)`)
   const after = await page.evaluate(() => ({ splash: document.querySelectorAll('.splash').length, shell: !!document.querySelector('.shell') }))
   check(after.splash === 0 && after.shell, 'then only the application is left')

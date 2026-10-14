@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react'
 import logo from '../../../images/thor-ui-logo.png'
+import logoVideo from '../../../images/thor-ui-logo.mp4'
 import { useLab } from '../lib/store'
 
-/** How long the logo stays, and how long it then takes to fade out. */
-export const SPLASH_HOLD_MS = 2000
+/** The longest the logo stays (the animation is about five seconds; this only matters when the video cannot play), and how long it then takes to fade out. */
+export const SPLASH_HOLD_MS = 7000
 export const SPLASH_FADE_MS = 450
 
 /** The main process asks for the logo in the address of the page (src/main/splash.ts), so a script that drives the window is not held up by it. */
 const requested = () => new URLSearchParams(window.location.search).get('splash') === '1'
 
 /**
- * The logo in the middle of the window when the application starts: it stays for two seconds, fades out and the application is there. A click or
+ * The animated logo in the middle of the window when the application starts: it plays once, fades out and the application is there. A click or
  * a key skips the wait. It does not fade before the application has loaded, so it never uncovers an empty window.
  */
 export function Splash() {
@@ -18,6 +19,7 @@ export function Splash() {
   const [shown] = useState(requested)
   const [held, setHeld] = useState(false)
   const [gone, setGone] = useState(!shown)
+  const [videoFailed, setVideoFailed] = useState(false)
   const fading = shown && held && loaded
 
   useEffect(() => {
@@ -42,7 +44,20 @@ export function Splash() {
   if (gone) return null
   return (
     <div className={`splash${fading ? ' splash--fade' : ''}`} style={{ ['--splash-fade' as string]: `${SPLASH_FADE_MS}ms` }} aria-hidden="true">
-      <img className="splash__logo" src={logo} alt="" draggable={false} />
+      {videoFailed ? (
+        <img className="splash__logo" src={logo} alt="" draggable={false} />
+      ) : (
+        <video
+          className="splash__logo"
+          src={logoVideo}
+          autoPlay
+          muted
+          playsInline
+          disablePictureInPicture
+          onEnded={() => setHeld(true)}
+          onError={() => setVideoFailed(true)}
+        />
+      )}
     </div>
   )
 }
