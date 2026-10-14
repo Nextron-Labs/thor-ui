@@ -1,0 +1,245 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>THOR UI explainer</title>
+<style>
+:root{--bg:#080f14;--surface:#101d23;--raised:#16282f;--tint:#0b262d;--line:#1d313a;--line2:#2b434e;--muted:#9fb4bd;--text:#f7fafa;--accent:#13d1d6;--accentbg:rgba(19,209,214,.14);--alert:#ff8a8a;--alertbg:rgba(255,92,92,.16);--warn:#f3bc52;--warnbg:rgba(243,188,82,.14);--ok:#5fd38d;--notice:#8fb8ff}
+*{box-sizing:border-box;margin:0}
+html,body{width:1920px;height:1080px;overflow:hidden;background:var(--bg)}
+body{font-family:'Roboto','Helvetica Neue',system-ui,sans-serif;color:var(--text)}
+#stage{position:relative;width:1920px;height:1080px;overflow:hidden;background:radial-gradient(1200px 700px at 50% 40%,#0d1c24 0%,#080f14 70%)}
+#stage:before{content:"";position:absolute;inset:0;background-image:linear-gradient(rgba(19,209,214,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(19,209,214,.04) 1px,transparent 1px);background-size:60px 60px}
+.scene{position:absolute;inset:0;opacity:0}
+.a{position:absolute}
+.card{position:absolute;background:var(--surface);border:2px solid var(--line2);border-radius:18px}
+.mono{font-family:'Roboto Mono',ui-monospace,Menlo,Consolas,monospace}
+.h{font-family:'Roboto Condensed','Roboto','Helvetica Neue',sans-serif;font-weight:700}
+.muted{color:var(--muted)}
+.bar{position:absolute;height:14px;border-radius:7px;background:#0b171c;border:1px solid var(--line2);overflow:hidden}
+.bar i{display:block;height:100%;width:0;background:var(--accent)}
+.sq{display:inline-block;width:20px;height:20px;border-radius:4px;background:var(--accent);margin-right:8px}
+.pill{position:absolute;border-radius:999px;padding:6px 18px;font-weight:700;white-space:nowrap}
+#cap-title{left:96px;top:44px;font-size:62px;letter-spacing:.5px}
+#cap-title small{color:var(--accent);font-size:30px;margin-right:18px;vertical-align:middle;border:2px solid var(--accent);border-radius:999px;padding:2px 16px}
+#cap-sub{left:96px;width:1728px;bottom:52px;font-size:38px;color:var(--text);line-height:1.3;text-shadow:0 2px 12px #000}
+#steps{right:96px;top:62px}
+#steps b{display:inline-block;width:14px;height:14px;border-radius:50%;background:var(--line2);margin-left:12px}
+.lock{color:var(--warn);font-weight:700}
+.row{position:absolute;left:0;right:0;display:flex;align-items:center;gap:14px;padding:0 18px}
+.lvl{border-radius:6px;padding:2px 10px;font-weight:700;font-size:20px}
+.lvl.A{background:var(--alertbg);color:var(--alert);border:1px solid rgba(255,138,138,.45)}
+.lvl.W{background:var(--warnbg);color:var(--warn);border:1px solid rgba(243,188,82,.45)}
+.dot{position:absolute;width:14px;height:14px;border-radius:50%;background:var(--accent);box-shadow:0 0 14px var(--accent);opacity:0}
+</style></head><body>
+<div id="stage">
+  <div id="cap-title" class="a h"></div>
+  <div id="steps" class="a"></div>
+  <div id="cap-sub" class="a"></div>
+</div>
+<script>
+const S = document.getElementById('stage');
+const clamp=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+const P=(t,a,b)=>clamp((t-a)/(b-a));
+const E=x=>1-Math.pow(1-x,3);
+const EIO=x=>x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2;
+const L=(a,b,x)=>a+(b-a)*x;
+function el(parent,cls,css,html){const d=document.createElement('div');d.className=cls;if(css)d.style.cssText=css;if(html!=null)d.innerHTML=html;parent.appendChild(d);return d}
+// fade + rise in at time a
+function appear(d,t,a,dur=.7,dy=26,out){let p=E(P(t,a,a+dur));if(out!=null)p*=1-E(P(t,out,out+.5));d.style.opacity=p;d.style.transform=`translateY(${(1-E(P(t,a,a+dur)))*dy}px)`}
+function line(parent,x1,y1,x2,y2,color='#2b434e',w=4,dash){const len=Math.hypot(x2-x1,y2-y1),ang=Math.atan2(y2-y1,x2-x1)*180/Math.PI;const d=el(parent,'a',`left:${x1}px;top:${y1-w/2}px;width:${len}px;height:${w}px;transform-origin:0 50%;transform:rotate(${ang}deg);background:${dash?`repeating-linear-gradient(90deg,${color} 0 14px,transparent 14px 24px)`:color};border-radius:2px;opacity:0`);d._len=len;return d}
+// flowing dots along a segment
+function flow(parent,x1,y1,x2,y2,n,color){const ds=[];for(let i=0;i<n;i++){const d=el(parent,'dot','');if(color){d.style.background=color;d.style.boxShadow='0 0 14px '+color}ds.push(d)}return{ds,x1,y1,x2,y2}}
+function runFlow(f,t,on,speed=.5){f.ds.forEach((d,i)=>{const u=((t*speed+i/f.ds.length)%1);d.style.left=(L(f.x1,f.x2,u)-7)+'px';d.style.top=(L(f.y1,f.y2,u)-7)+'px';d.style.opacity=on*Math.sin(u*Math.PI)})}
+function diskIcon(parent,x,y){const d=el(parent,'a',`left:${x}px;top:${y}px;width:84px;height:84px`);el(d,'a','inset:0;border-radius:50%;border:5px solid var(--accent);background:radial-gradient(circle,var(--bg) 0 14px,var(--tint) 15px)');el(d,'a','left:36px;top:36px;width:12px;height:12px;border-radius:50%;background:var(--accent)');return d}
+
+const scenes=[];
+function scene(start,end,title,step,build){const root=el(S,'scene','');const o={start,end,root,title,step};build(root,o);scenes.push(o)}
+
+/* ---------- 1 title ---------- */
+scene(0,6,null,0,(r,o)=>{
+  const logo=el(r,'a','left:420px;top:200px;width:1080px;height:463px;background:url(../../images/thor-ui-logo.png) center/contain no-repeat;mix-blend-mode:screen;-webkit-mask-image:radial-gradient(ellipse 50% 50% at center,#000 62%,transparent 100%)');
+  const sub=el(r,'a h','left:0;right:0;top:720px;text-align:center;font-size:54px','Scan mounted evidence images in a lab');
+  const sub2=el(r,'a','left:0;right:0;top:800px;text-align:center;font-size:34px;color:var(--muted)','How <b style="color:var(--accent)">THOR UI</b>, <b style="color:var(--text)">THOR</b> and <b style="color:var(--text)">THOR Lite</b> work together');
+  o.up=t=>{appear(logo,t,.2,1.2,0);appear(sub,t,1.5,.8);appear(sub2,t,2.4,.8);logo.style.transform=`scale(${L(.94,1,E(P(t,.2,3)))})`}
+});
+
+/* ---------- 2 evidence ---------- */
+scene(6,18,'Mount the evidence',1,(r,o)=>{
+  const imgs=[['WKS-0412.E01','Windows 11 workstation','wks0412'],['SRV-DC01.vmdk','domain controller (VM)','srvdc01'],['LAPTOP-77.raw','laptop, acquired by the field team','laptop77']];
+  o.cards=imgs.map((m,i)=>{const y=250+i*215;const c=el(r,'card',`left:110px;top:${y}px;width:640px;height:170px`);diskIcon(c,34,43);
+    el(c,'a','left:150px;top:36px;font-size:38px;font-weight:700',m[0]).className+=' mono';el(c,'a','left:150px;top:92px;font-size:28px;color:var(--muted)',m[1]);return c});
+  o.folders=imgs.map((m,i)=>{const y=250+i*215;const c=el(r,'card',`left:1130px;top:${y}px;width:680px;height:170px;border-color:var(--accent);background:var(--tint)`);
+    el(c,'a mono','left:34px;top:30px;font-size:38px;font-weight:700','/mnt/'+m[2]);
+    el(c,'a','left:34px;top:88px;font-size:28px;color:var(--muted)','shown to THOR as <b style="color:var(--text)">C:\\</b> of '+m[0].split('.')[0]);
+    el(c,'pill lock',`right:26px;top:30px;background:var(--warnbg);border:2px solid rgba(243,188,82,.5);font-size:24px`,'READ-ONLY');return c});
+  o.arrows=imgs.map((m,i)=>{const y=335+i*215;const l=line(r,770,y,1110,y,'#13d1d6',5,true);const f=flow(r,770,y,1110,y,4);return{l,f}});
+  o.lab=el(r,'a','left:850px;top:150px;width:180px;text-align:center;font-size:26px;color:var(--accent)','mount');
+  o.up=t=>{o.cards.forEach((c,i)=>appear(c,t,.3+i*.4));
+    o.arrows.forEach((a,i)=>{const p=E(P(t,3+i*.4,3.8+i*.4));a.l.style.opacity=p*.9;runFlow(a.f,t,p,.6)});
+    o.folders.forEach((c,i)=>appear(c,t,4.2+i*.5));
+    appear(o.lab,t,3.2);o.lab.style.top='215px';o.lab.style.left='830px';o.lab.innerHTML='mount<br>read-only'}
+});
+
+/* ---------- 3 three players ---------- */
+scene(18,30,'Who does what',2,(r,o)=>{
+  const ui=el(r,'card','left:360px;top:190px;width:1200px;height:280px;border-color:var(--accent);background:var(--tint)');
+  el(ui,'a h','left:40px;top:28px;font-size:56px;color:var(--accent)','THOR UI');
+  el(ui,'a','left:40px;top:108px;font-size:32px;line-height:1.35;width:1120px','The cockpit. Builds the scan, then shows findings, progress, CPU, memory and what every thread is doing.<br><span class="muted">It does no scanning itself.</span>');
+  const mk=(x,title,sub,lines,col)=>{const c=el(r,'card',`left:${x}px;top:600px;width:690px;height:290px`);
+    el(c,'a h',`left:36px;top:26px;font-size:54px;color:${col}`,title);el(c,'a','left:36px;top:96px;font-size:28px;color:var(--muted)',sub);
+    el(c,'a','left:36px;top:150px;font-size:30px;line-height:1.5;width:620px',lines);return c};
+  o.thor=mk(220,'THOR 11','the scanner · Forensic Lab license','&bull; several scans at the same time<br>&bull; original host name and paths (<span class="mono">--lab</span>)','#f7fafa');
+  o.lite=mk(1010,'THOR Lite','the scanner · free license','&bull; file scan mode, one scan at a time<br>&bull; same findings, progress and reports','#f7fafa');
+  o.l1=line(r,780,470,565,600,'#13d1d6',4);o.l2=line(r,1140,470,1355,600,'#13d1d6',4);
+  o.f1=flow(r,780,470,565,600,3);o.f2=flow(r,1140,470,1355,600,3);
+  o.or=el(r,'a h','left:880px;top:700px;width:160px;text-align:center;font-size:40px;color:var(--muted)','or');
+  o.ui=ui;
+  o.up=t=>{appear(ui,t,.3);appear(o.thor,t,3);appear(o.lite,t,4.2);appear(o.or,t,5);
+    [[o.l1,o.f1,3.5],[o.l2,o.f2,4.7]].forEach(([l,f,a])=>{const p=E(P(t,a,a+.8));l.style.opacity=p;runFlow(f,t,p,.5)})}
+});
+
+/* ---------- 4 lab flow ---------- */
+scene(30,54,'Scan with a Forensic Lab license',3,(r,o)=>{
+  const names=['wks0412','srvdc01','laptop77'];
+  const ys=[300,490,680];
+  o.fol=names.map((n,i)=>{const c=el(r,'card',`left:90px;top:${ys[i]}px;width:370px;height:130px;border-color:var(--accent);background:var(--tint)`);
+    el(c,'a mono','left:26px;top:22px;font-size:30px;font-weight:700','/mnt/'+n);el(c,'a','left:26px;top:72px;font-size:24px;color:var(--muted)','read-only · is <b style="color:var(--text)">C:\\</b>');return c});
+  o.thor=names.map((n,i)=>{const c=el(r,'card',`left:640px;top:${ys[i]-10}px;width:400px;height:150px`);
+    el(c,'a mono','left:24px;top:18px;font-size:30px;font-weight:700','THOR --lab');
+    el(c,'a','left:24px;top:62px;font-size:24px;color:var(--muted)','scan of '+n.toUpperCase().replace(/(\D+)(\d+)/,'$1-$2'));
+    const th=el(c,'a','left:24px;top:104px','');c.sq=[];for(let k=0;k<8;k++){const s=el(th,'sq','');c.sq.push(s)}
+    c.st=el(c,'a','right:22px;top:20px;font-size:24px;color:var(--ok);font-weight:700','');return c});
+  o.pill=el(r,'card mono','left:90px;top:172px;width:1030px;height:80px;border-radius:14px;background:var(--raised)');
+  o.pillt=el(o.pill,'a','left:22px;top:22px;font-size:25px;white-space:nowrap;color:var(--accent)','');
+  o.cmd='thor --lab -p /mnt/wks0412 --path-remap /mnt/wks0412:C -j WKS-0412';
+  // UI window
+  const w=o.win=el(r,'card','left:1190px;top:190px;width:650px;height:730px;overflow:hidden;border-color:var(--accent)');
+  el(w,'a','left:0;right:0;top:0;height:64px;background:var(--tint);border-bottom:2px solid var(--line2)');
+  el(w,'a h','left:26px;top:12px;font-size:38px;color:var(--accent)','THOR UI');
+  o.rows=names.map((n,i)=>{const y=88+i*78;el(w,'a mono',`left:26px;top:${y}px;font-size:24px;font-weight:700`,n.toUpperCase().replace(/(\D+)(\d+)/,'$1-$2'));
+    const b=el(w,'bar',`left:26px;top:${y+40}px;width:420px`,'<i></i>');
+    const f=el(w,'a',`right:26px;top:${y+4}px;font-size:24px;font-weight:700;color:var(--muted)`,'0 findings');return{b:b.firstChild,f}});
+  el(w,'a muted','left:26px;top:338px;font-size:22px','CPU BUDGET  (shared by all scans)');
+  o.sl=el(w,'bar','left:26px;top:380px;width:370px;height:12px');o.slf=el(o.sl,'a','left:0;top:0;bottom:0;width:100%;background:var(--accent)');
+  o.cpu=el(w,'a mono','right:26px;top:360px;font-size:34px;font-weight:700;color:var(--accent)','12 cores');
+  el(w,'a muted','left:26px;top:430px;font-size:22px','FINDINGS');
+  o.fr=[['A','87','C:\\Users\\Public\\update.ps1'],['A','84','C:\\ProgramData\\svc\\beacon.bin'],['W','68','C:\\Windows\\Temp\\dump.tmp'],['A','81','D:\\share\\invoice.docm']];
+  o.frs=o.fr.map((x,i)=>{const d=el(w,'row mono',`top:${466+i*52}px;height:46px;font-size:21px;background:${i%2?'transparent':'rgba(255,255,255,.03)'}`,`<span class="lvl ${x[0]}">${x[1]}</span><span>${x[2]}</span>`);return d});
+  o.iss=el(w,'a','left:26px;top:690px;width:600px;font-size:22px;color:var(--warn)','');
+  // flows
+  o.f1=names.map((n,i)=>flow(r,460,ys[i]+65,640,ys[i]+65,3));
+  o.f2=names.map((n,i)=>flow(r,1040,ys[i]+65,1190,ys[i]+65,4));
+  o.back=line(r,1115,260,1115,850,'#f3bc52',4,true);o.backf=flow(r,1115,830,1115,280,4,'#f3bc52');
+  o.backl=el(r,'a','left:850px;top:866px;width:300px;text-align:center;font-size:22px;color:var(--warn)','command channel:<br>CPU limit · skip');
+  // skip popover
+  o.stuck=el(r,'card','left:640px;top:432px;width:400px;height:0;opacity:0;border-color:var(--alert);background:#2a1519;overflow:hidden');
+  o.skip=el(r,'pill','left:880px;top:547px;font-size:24px;background:var(--accent);color:#031519;opacity:0','Skip');
+  o.up=t=>{
+    o.fol.forEach((c,i)=>appear(c,t,.2+i*.3));appear(o.win,t,.6);appear(o.pill,t,1.4);
+    const n=Math.floor(P(t,2,5.5)*o.cmd.length);o.pillt.textContent=o.cmd.slice(0,n)+(n<o.cmd.length&&t>2?'▌':'');
+    o.thor.forEach((c,i)=>appear(c,t,5.4+i*.4));
+    // activity
+    const run=P(t,6.5,6.6);
+    const rates=[.92,.66,1.0];const prog=i=>E(P(t,6.5,23))*rates[i]*(i==1&&t>16&&t<19.5?.97:1);
+    o.rows.forEach((r_,i)=>{const p=prog(i);r_.b.style.width=(p*100)+'%';
+      const done=p>=.995;r_.f.textContent=Math.round(p*[7,5,9][i]*(t>8?1:0))+' findings';r_.f.style.opacity=run});
+    o.f1.forEach((f,i)=>runFlow(f,t,P(t,5.8+i*.4,6.4+i*.4),.9));
+    o.f2.forEach((f,i)=>runFlow(f,t,P(t,6.5+i*.4,7.2+i*.4)*(1),.8));
+    o.frs.forEach((d,i)=>appear(d,t,[8.5,11,14,17][i],.5,14));
+    // CPU slider 12 -> 6 between 12 and 15
+    const cp=EIO(P(t,12.5,15));const cores=Math.round(L(12,6,cp));
+    o.slf.style.width=(cores/12*100)+'%';o.cpu.textContent=cores+' cores';
+    const active=Math.round(cores/12*8);
+    o.thor.forEach((c,i)=>{c.sq.forEach((s,k)=>{const on=k<active;const st=(i==1&&t>16&&t<19.6&&k==2);s.style.opacity=on?(1):.18;s.style.background=st?'var(--alert)':'var(--accent)'});
+      c.st.textContent=t>6.8?(i==2&&t>20?'Filescan 100%':'Filescan'):''});
+    const back=P(t,12,12.5)*(1-P(t,15.3,15.8))+P(t,17.8,18.2)*(1-P(t,19.3,19.7));
+    o.back.style.opacity=back*.9;runFlow(o.backf,t,back,.8);appear(o.backl,t,12.2,.5,0,15.8);
+    if(t>17.7&&t<19.7)o.backl.style.opacity=P(t,17.8,18.2)*(1-P(t,19.3,19.7));
+    // stuck panel
+    const sp=E(P(t,16.2,16.8))*(1-E(P(t,19.7,20.2)));o.stuck.style.opacity=sp;o.stuck.style.height=(sp>0?150:0)+'px';
+    o.stuck.innerHTML=`<div style="padding:18px 24px;font-size:24px;line-height:1.45;color:var(--alert)"><b>1 thread stuck</b> for 4 min<br><span class="mono" style="color:var(--text);font-size:21px">…\\backup\\big-disk.vhdx</span></div>`;
+    const sk=P(t,17.6,17.9)*(1-P(t,19.4,19.7));o.skip.style.opacity=sk;o.skip.style.top='452px';o.skip.style.left='952px';
+    o.skip.style.transform=(t>18.6&&t<19.1)?'scale(.92)':'scale(1)';o.skip.style.background=(t>18.6&&t<19.1)?'#fff':'var(--accent)';
+    o.iss.textContent=t>19.2?'Scan issue: 1 element skipped (recorded)':'';
+  };
+  o.subs=[[0,'THOR UI builds the THOR call: mounted folder, original path, host name'],[5.4,'Every image is its own THOR process, running side by side'],[8.5,'Findings arrive live, with the original Windows paths'],[12.2,'One shared CPU budget: change it while the scans run'],[16.2,'A thread stuck on a huge file? Skip just that element, not the whole scan']];
+});
+
+/* ---------- 5 THOR Lite ---------- */
+scene(54,68,'No lab license? THOR Lite works too',4,(r,o)=>{
+  const ui=el(r,'card','left:110px;top:200px;width:560px;height:260px;border-color:var(--accent);background:var(--tint)');
+  el(ui,'a h','left:34px;top:26px;font-size:52px;color:var(--accent)','THOR UI');el(ui,'a','left:34px;top:104px;font-size:28px;color:var(--muted);line-height:1.4','asks THOR itself what the<br>license allows');
+  const li=el(r,'card','left:1250px;top:200px;width:560px;height:260px');
+  el(li,'a h','left:34px;top:26px;font-size:52px','THOR Lite');el(li,'a','left:34px;top:104px;font-size:28px;color:var(--muted);line-height:1.4','free license<br>no lab mode');
+  o.ask=flow(r,670,290,1250,290,3);o.ans=flow(r,1250,370,670,370,3,'#f3bc52');
+  o.l1=line(r,670,290,1250,290,'#13d1d6',4,true);o.l2=line(r,670,370,1250,370,'#f3bc52',4,true);
+  o.q=el(r,'a mono','left:690px;top:230px;width:540px;text-align:center;font-size:24px;color:var(--accent)','probe: --lab? --path-remap? …');
+  o.a=el(r,'a','left:690px;top:392px;width:540px;text-align:center;font-size:24px;color:var(--warn)','"not covered by this license"');
+  o.ui=ui;o.li=li;
+  const opts=[['Several scans at once',0],['Original paths (path remap)',0],['Host name of the source',0],['Audit trail',0],['Findings, progress, activity',1],['CPU and memory graphs',1],['CSV / HTML / text report',1]];
+  o.opts=opts.map((x,i)=>{const d=el(r,'row',`left:110px;width:700px;top:${520+i*54}px;height:46px;font-size:29px`,'');
+    d.innerHTML=`<span class="mk" style="width:34px;text-align:center;font-weight:700"></span><span class="tx">${x[0]}</span><span class="why muted" style="font-size:22px;margin-left:auto"></span>`;d.ok=x[1];return d});
+  // queue
+  o.qh=el(r,'a muted','left:1000px;top:520px;font-size:24px;letter-spacing:2px','QUEUE · ONE AT A TIME');
+  o.qs=['WKS-0412','SRV-DC01','LAPTOP-77'].map((n,i)=>{const c=el(r,'card',`left:1000px;top:${565+i*110}px;width:810px;height:92px`);
+    el(c,'a mono','left:26px;top:24px;font-size:30px;font-weight:700',n);c.b=el(c,'bar','left:260px;top:39px;width:340px','<i></i>');c.s=el(c,'a','right:26px;top:26px;font-size:26px;font-weight:700','');return c});
+  o.up=t=>{appear(ui,t,.2);appear(li,t,.5);
+    const a=P(t,1.3,2),b=P(t,2.6,3.2);
+    o.l1.style.opacity=a;o.l2.style.opacity=b;runFlow(o.ask,t,a*(1-b),.8);runFlow(o.ans,t,b,.8);appear(o.q,t,1.3,.5,0);appear(o.a,t,2.8,.5,0);
+    o.opts.forEach((d,i)=>{appear(d,t,3.6+i*.25,.5,14);
+      const sw=P(t,4.8+i*.3,5.2+i*.3);if(!d.ok){d.querySelector('.mk').textContent=sw>.5?'✕':'○';d.querySelector('.mk').style.color=sw>.5?'var(--alert)':'var(--muted)';
+        d.querySelector('.tx').style.color=sw>.5?'#6d818a':'var(--text)';d.querySelector('.why').textContent=sw>.5?'needs Forensic Lab':''}
+      else{d.querySelector('.mk').textContent='✓';d.querySelector('.mk').style.color='var(--ok)'}});
+    appear(o.qh,t,6.5);
+    // queue: run each 2.4 s
+    o.qs.forEach((c,i)=>{appear(c,t,6.6+i*.3);const s=7.6+i*2.0;const p=P(t,s,s+1.8);c.b.firstChild.style.width=(E(p)*100)+'%';
+      const st=p>=1?'done':(t>=s?'running':'queued');c.s.textContent=st;c.s.style.color=st=='done'?'var(--ok)':st=='running'?'var(--accent)':'var(--muted)';
+      c.style.borderColor=st=='running'?'var(--accent)':'var(--line2)'})};
+  o.subs=[[0,'THOR UI asks THOR itself which options the license allows'],[3.6,'Options THOR Lite does not have are shown switched off, with the reason'],[6.8,'Scans wait in the queue and run one after another']];
+});
+
+/* ---------- 6 results ---------- */
+scene(68,78,'Results for the analyst',5,(r,o)=>{
+  const t1=el(r,'card','left:110px;top:210px;width:1700px;height:420px;overflow:hidden');
+  el(t1,'a muted','left:30px;top:20px;font-size:22px;letter-spacing:2px','FINDINGS · ORIGINAL PATHS · LIVE AND AFTER THE SCAN');
+  const rows=[['A','87','WKS-0412','C:\\Users\\Public\\update.ps1'],['A','84','SRV-DC01','C:\\ProgramData\\svc\\beacon.bin'],['A','81','WKS-0412','D:\\share\\invoice.docm'],['W','68','LAPTOP-77','C:\\Windows\\Temp\\dump.tmp'],['W','62','SRV-DC01','C:\\Windows\\System32\\Tasks\\Update']];
+  o.rows=rows.map((x,i)=>el(t1,'row mono',`top:${68+i*68}px;height:60px;font-size:28px;background:${i%2?'transparent':'rgba(255,255,255,.03)'}`,`<span class="lvl ${x[0]}" style="font-size:24px">${x[1]}</span><span style="width:240px;color:var(--muted)">${x[2]}</span><span>${x[3]}</span>`));
+  const files=['log of findings (JSONL)','HTML, CSV and text report','THOR console output','the exact THOR command','scan configuration and manifest'];
+  const t2=el(r,'card','left:110px;top:670px;width:1700px;height:230px');
+  el(t2,'a muted','left:30px;top:18px;font-size:22px;letter-spacing:2px','ONE RESULTS FOLDER PER SCAN · KEPT AFTER A RESTART');
+  o.files=files.map((f,i)=>{const d=el(t2,'a',`left:${30+i*335}px;top:74px;width:310px;height:130px;border:2px solid var(--line2);border-radius:12px;background:var(--raised);padding:16px 18px;font-size:25px;line-height:1.35`,f);return d});
+  o.t1=t1;o.t2=t2;
+  o.up=t=>{appear(t1,t,.2);o.rows.forEach((d,i)=>appear(d,t,.9+i*.4,.5,12));appear(t2,t,3.8);o.files.forEach((d,i)=>appear(d,t,4.3+i*.3,.5,12))};
+});
+
+/* ---------- 7 outro ---------- */
+scene(78,86,null,0,(r,o)=>{
+  const logo=el(r,'a','left:560px;top:130px;width:800px;height:343px;background:url(../../images/thor-ui-logo.png) center/contain no-repeat;mix-blend-mode:screen;-webkit-mask-image:radial-gradient(ellipse 50% 50% at center,#000 62%,transparent 100%)');
+  const l=['Mount the image read-only','Run it with <b>THOR</b> (Forensic Lab) or <b>THOR Lite</b>','Watch, steer and review it in <b style="color:var(--accent)">THOR UI</b>'];
+  o.ls=l.map((s,i)=>el(r,'a h',`left:0;right:0;top:${540+i*90}px;text-align:center;font-size:52px;font-weight:500`,s));
+  o.logo=logo;
+  o.up=t=>{appear(logo,t,.2,1,0);o.ls.forEach((d,i)=>appear(d,t,1.2+i*.9))};
+});
+
+// steps indicator
+const steps=document.getElementById('steps');['Mount','Roles','Lab','Lite','Results'].forEach(()=>steps.appendChild(document.createElement('b')));
+function seek(t){
+  let cur=null;
+  for(const s of scenes){
+    const inn=P(t,s.start,s.start+.5),out=1-P(t,s.end-.5,s.end);
+    s.root.style.opacity=(t>=s.start&&t<s.end)?Math.min(inn,out):0;
+    if(t>=s.start&&t<s.end){cur=s;s.up(t-s.start)}
+  }
+  const ct=document.getElementById('cap-title'),cs=document.getElementById('cap-sub');
+  if(cur&&cur.title){ct.innerHTML=`<small>${cur.step}</small>${cur.title}`;ct.style.opacity=Math.min(P(t,cur.start,cur.start+.5),1-P(t,cur.end-.4,cur.end))}else ct.style.opacity=0;
+  let sub='';
+  const lt=cur?t-cur.start:0;
+  if(cur&&cur.subs){for(const [a,x] of cur.subs)if(lt>=a)sub=x}
+  else if(cur&&cur.title==='Mount the evidence')sub=lt<3?'Evidence images from the field, acquired as disk images':'Mounted read-only on the analysis workstation: the evidence is never changed';
+  else if(cur&&cur.title==='Who does what')sub=lt<3?'THOR UI is where you work':lt<7?'The scanning is done by THOR 11, with a Forensic Lab license…':'…or by THOR Lite, the free edition';
+  else if(cur&&cur.title==='Results for the analyst')sub=lt<3.6?'Findings show the paths as they were on the source system':'Everything stays with the scan: reproducible, and ready to hand over';
+  cs.textContent=sub;cs.style.opacity=cur&&sub&&cur.title?Math.min(1,P(t,cur.start+.3,cur.start+.8))*(1-P(t,cur.end-.4,cur.end)):0;
+  document.querySelectorAll('#steps b').forEach((b,i)=>b.style.background=(cur&&cur.step===i+1)?'var(--accent)':(cur&&cur.step>i+1?'#2b6a70':'var(--line2)'));
+  steps.style.opacity=cur&&cur.title?1:0;
+}
+window.seek=seek;window.TOTAL=86;
+const q=new URLSearchParams(location.search);if(q.has('t'))seek(parseFloat(q.get('t')));
+</script></body></html>
