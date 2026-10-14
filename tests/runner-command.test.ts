@@ -342,6 +342,39 @@ describe.skipIf(process.platform === 'win32')('Skipping an element a worker is s
     expect(rec.container).toBeUndefined()
   })
 
+  it('does not list THOR’s own work as something to skip, names it from the progress file, and refuses to cancel it', async () => {
+    // Measured: with Skip on the walk (shown as "Unknown element") THOR queued 108,476 of 201,941 files and the scan ended as completed
+    // with issues at 79 %; nothing in the app said that more than 40 % of the tree had never been looked at.
+    process.env.FAKE_MS = '9000'
+    process.env.FAKE_TASKS = JSON.stringify([
+      [
+        { id: 'walk-0', start: now - 30, element: null, text: 'Walking files under /ev' },
+        { id: 'walk-1', start: now - 30, element: null, text: '/ev' },
+        { id: 'walk-2', start: now - 2, element: null, text: '/ev/Windows' }
+      ],
+      [{ id: 'info-0', start: now - 1, element: null, text: 'gathering information on /ev/a.exe' }],
+      [{ id: 'fresh-0', start: now - 3, element: file('/ev/fine.exe') }]
+    ])
+    const { dir, mgr } = setup()
+    mgr.enqueue(cfg(dir, 'a'))
+    await until(() => mgr.get('a')!.resources?.control === 'connected')
+    await until(() => mgr.progressDetail('a') !== undefined, 10000) // the words of THOR's own work are in its progress file
+    const snap = (await mgr.workers('a'))!
+    const rows = snap.workers.map((w) => w.levels.map((l) => ({ element: l.element, taskId: l.taskId, internal: l.internal })))
+    expect(rows).toEqual([
+      [{ element: 'Walking files under /ev', taskId: undefined, internal: true }], // the walk, one row however deep it is
+      [{ element: '/ev/fine.exe', taskId: 'fresh-0', internal: undefined }],
+      [{ element: 'Gathering information on /ev/a.exe', taskId: undefined, internal: true }]
+    ])
+    expect(JSON.stringify(snap)).not.toMatch(/unknown element/i)
+    // the same rule for anyone who asks THOR to cancel one: the walk, a directory in it, and a task collecting information
+    for (const id of ['walk-0', 'walk-1', 'walk-2', 'info-0']) expect((await mgr.skipElement('a', id)).error).toMatch(/task of THOR’s own.*not an element/)
+    expect(calls(dir, 'a').filter((c) => c.method === 'CancelTask')).toHaveLength(0) // nothing reached THOR
+    expect(mgr.issues('a').filter((i) => i.origin === 'user')).toHaveLength(0)
+    expect((await mgr.skipElement('a', 'fresh-0')).ok).toBe(true) // a file still can be skipped
+    expect(calls(dir, 'a').filter((c) => c.method === 'CancelTask')).toEqual([{ method: 'CancelTask', id: 'fresh-0' }])
+  }, 30000)
+
   it('refuses ids that are stale, steps rather than elements, and scans that are not running, without recording anything', async () => {
     process.env.FAKE_MS = '5000'
     process.env.FAKE_TASKS = JSON.stringify(tasks())

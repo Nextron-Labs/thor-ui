@@ -4,7 +4,8 @@
 // tests can check what the application asked for. Environment: FAKE_MS (how long the "scan" takes), FAKE_COMMAND_DELAY (ms until it
 // dials the command pipe, as THOR does after initializing), FAKE_NO_COMMAND (behave like a build that does not know --command-pipe),
 // FAKE_TASKS (JSON: stacks of tasks that Status reports as the workers' work; CancelTask flags a task and what depends on it, and
-// THOR drops the stack a moment later).
+// THOR drops the stack a moment later. A task with `element: null` is one of THOR's own, like "Walking files under /ev": the command
+// channel sends `null` for it and only the progress stream has its words, which are the task's `text`).
 const fs = require('node:fs')
 const path = require('node:path')
 const { startFakeThorCommand, startFakeThorServer } = require('./fake-command-server.cjs')
@@ -67,11 +68,16 @@ if (pipe && process.env.FAKE_PIPE_ERROR) {
 // the element, then "<element> (<step>)", then the entry inside it, and so on. Tasks about the same element come in pairs.
 const progressFile = val('--progress-output')
 if (progressFile) {
+  const line = (s, i) => {
+    const t = s[i]
+    if (!t.element) return t.text ?? '' // a task of THOR's own is written as its action
+    return i > 0 && s[i - 1].element?.path === t.element.path ? `${t.element.path} (${process.env.FAKE_STEP ?? 'scan with file YARA rules'})` : t.element.path
+  }
   const write = () => {
     const workers = stacks.map((s) => ({
-      Element: s[0].element.path,
+      Element: line(s, 0),
       Start: s[0].start,
-      StackTrace: s.map((t, i) => ({ Element: i > 0 && s[i - 1].element.path === t.element.path ? `${t.element.path} (${process.env.FAKE_STEP ?? 'scan with file YARA rules'})` : t.element.path, Start: t.start }))
+      StackTrace: s.map((t, i) => ({ Element: line(s, i), Start: t.start }))
     }))
     fs.appendFileSync(progressFile, JSON.stringify({ CurrentModuleIndex: 1, TotalModuleCount: 1, CurrentModuleName: 'Filescan', ModuleStart: 1791816456, ModuleProgressTotal: 1000, ModuleProgressCurrent: 100, WorkerTasks: workers, RecentCpuWaitPercentage: 0 }) + '\n\n')
   }

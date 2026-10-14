@@ -105,3 +105,26 @@ describe('arguments', () => {
     expect(a[a.indexOf('--progress-output') + 1]).toBe(path.join('/o', 'progress.jsonl'))
   })
 })
+
+describe('the lines of a worker\'s stack', () => {
+  it('are kept as THOR wrote them, in order and with their start, whatever they say, so tasks can be matched to the ones the command channel lists', () => {
+    const at = new Date('2026-10-14T12:00:09.000Z')
+    const d = parseProgress(
+      {
+        CurrentModuleName: 'Filescan',
+        WorkerTasks: [
+          { Element: 'Walking files under /ev', Start: 1791987476, StackTrace: [{ Element: 'Walking files under /ev', Start: 1791987476 }, { Element: '/ev/a', Start: 1791987477 }, { Element: '' }, { Start: 5 }] },
+          { Element: '/ev/x', Start: 1791987478 } // no stack at all: nothing to match against
+        ]
+      },
+      at
+    )!
+    expect(d.workers[0].lines).toEqual([
+      { text: 'Walking files under /ev', startedAt: new Date(1791987476 * 1000).toISOString() },
+      { text: '/ev/a', startedAt: new Date(1791987477 * 1000).toISOString() },
+      { text: '', startedAt: at.toISOString() }, // a line without a start takes the time of the record
+      { text: '', startedAt: new Date(5 * 1000).toISOString() }
+    ])
+    expect(d.workers[1].lines).toEqual([])
+  })
+})

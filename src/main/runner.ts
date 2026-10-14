@@ -33,7 +33,7 @@ import { applyProgress, idleProgress, markStale, ProgressReader } from './progre
 import { localPathFor } from './localpath'
 import { JsonlTailer } from './tailer'
 import { findBinary, supportsCommandPipe, supportsProgressOutput } from './thor'
-import { entryOf, snapshotFromProgress, snapshotFromStatus } from './workers'
+import { elementName, entriesOf, snapshotFromProgress, snapshotFromStatus } from './workers'
 import { cpuCores, formatUsageLine, loadUsage, platformSampler, sampleIntervalMs, UsageHistory, type ProcessUsage, type UsageSampler } from './usage'
 
 const ACTIVE: RunState[] = ['Starting', 'Running', 'Finalizing', 'Cancelling']
@@ -702,7 +702,13 @@ export class RunManager extends EventEmitter {
     // Look the task up again: a stale id must not skip something else, and the record needs what THOR knows right now.
     const stack = status.workerTasks.find((s) => s.some((t) => t.id === taskId))
     if (!stack) return { ok: false, error: 'THOR has already finished with this element.' }
-    const levels = toLevels(stack.map(entryOf))
+    // A task with no element is THOR's own work (the walk through the directory tree, collecting information on a file, checking a
+    // batch of files). Cancelling it does not skip a file: cancelling the walk, for instance, ends it, and the files it had not
+    // reached are never scanned. The panel does not offer it; this is the same rule for any other caller.
+    if (elementName(stack.find((t) => t.id === taskId)?.element) === undefined) {
+      return { ok: false, error: 'That is a task of THOR’s own (reading the directory tree, collecting information on files), not an element. Cancelling it could end the scan early, so it cannot be skipped.' }
+    }
+    const levels = toLevels(entriesOf(stack))
     const index = levels.findIndex((l) => l.taskId === taskId)
     if (index < 0) return { ok: false, error: 'That is a step on an element, not an element.' }
     if (levels.slice(0, index + 1).some((l) => l.taskId && h.skipRequested.has(l.taskId))) return { ok: false, error: 'This element is already being skipped.' }

@@ -309,12 +309,14 @@ async function sceneActivity(ctx) {
   const live = await waitFor(async () => (await page.locator('table.workers tbody tr').count()) > 0, { timeout: 60000, label: 'worker threads' }).catch(() => false)
   await d.wait(1500)
   const t1 = 'What each busy thread is working on right now, longest first, with the element, its size and how long THOR has been on it.'
+  // The list of threads is the last section of the tab, below the charts.
+  if (live) await page.locator('#workers-h').scrollIntoViewIfNeeded().catch(() => undefined)
   if (live) await d.point(page.locator('table.workers'), t1, { title: 'What the threads are doing', side: 'bottom', width: 420, hold: readTime(t1) })
 
-  // Prefer a thread whose element has a name: right after the start a thread can still be on an "Unknown element".
-  const skips = page.locator('table.workers').getByRole('button', { name: /^Skip / })
-  const labels = live ? await skips.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') || e.textContent || '')).catch(() => []) : []
-  const skip = skips.nth(Math.max(0, labels.findIndex((l) => !/Unknown element/i.test(l))))
+  // Only a thread on an element has a Skip button: right after the start the threads are on THOR's own work (reading the directory
+  // tree, collecting information on files), which cannot be skipped.
+  const skip = page.locator('table.workers').getByRole('button', { name: /^Skip / }).first()
+  if (live) await skip.waitFor({ timeout: 30000 }).catch(() => undefined)
   if (live && (await skip.isEnabled().catch(() => false))) {
     // The table redraws while THOR works; if the row is gone before the click lands, this part is left out rather than failing the video.
     try {
