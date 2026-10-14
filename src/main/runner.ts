@@ -372,6 +372,14 @@ export class RunManager extends EventEmitter {
     h.summary.resources = { control: channel ? 'connecting' : 'none', cpuLimit: launch.cpuLimit, ...(controlNote ? { controlNote } : {}) }
     const out = fs.createWriteStream(runPaths(cfg).stdout, { flags: 'a' })
     let child: ChildProcess
+    out.on('error', (e) => {
+      // A failed output file must not leave either pipe paused or turn a disk problem into an uncaught main-process error.
+      child?.stdout?.unpipe(out)
+      child?.stderr?.unpipe(out)
+      child?.stdout?.resume()
+      child?.stderr?.resume()
+      this.addIssue(h, { origin: 'launcher', level: 'Error', message: `Could not save THOR's process output: ${e.message}`, time: new Date().toISOString() })
+    })
     try {
       child = spawn(bin, buildArgs(cfg, { progressOutput: h.summary.progressFile, ...launch }), {
         cwd: thorDir,
