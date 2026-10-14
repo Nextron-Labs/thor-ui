@@ -122,6 +122,35 @@ describe.skipIf(process.platform === 'win32')('asking THOR what the license cove
     expect(r.messages.some((m) => m.level === 'Error' && (diagnostic as RegExp).test(m.message))).toBe(true)
   })
 
+  it.each([
+    ['startup-error', ['Signature database could not be opened']],
+    ['error-finish', ['Signature database could not be opened']],
+    ['crash', ["THOR's license check exited with code 3: Scanner initialization crashed"]],
+    ['unfinished', ["THOR's license check did not log successful scan completion."]]
+  ])('names what went wrong after %s, because the license is not the reason', async (kind, problems) => {
+    license(String(kind))
+    expect((await probeLicenses(folder())).problems).toEqual(problems)
+  })
+
+  it('lists a repeated error once, and at most five different ones', async () => {
+    license('many-errors')
+    expect((await probeLicenses(folder())).problems).toEqual(['Feature scanner has no corresponding YARA rule', 'Component 1 failed', 'Component 2 failed', 'Component 3 failed', 'Component 4 failed'])
+  })
+
+  it.each(['none', 'missing'])('names no problem with THOR when the license is the reason (%s)', async (kind) => {
+    license(kind)
+    const r = await probeLicenses(folder())
+    expect(r.usable).toBe(false)
+    expect(r.problems).toEqual([])
+  })
+
+  it.each(['lab', 'lite'])('has no problem to name when a scan can be started (%s)', async (kind) => {
+    license(kind)
+    const r = await probeLicenses(folder())
+    expect(r.usable).toBe(true)
+    expect(r.problems).toBeUndefined()
+  })
+
   it('a Forensic Lab license covers everything and takes a single start', async () => {
     license('lab')
     const r = await probeLicenses(folder())
@@ -228,6 +257,18 @@ describe.skipIf(process.platform === 'win32')('information about the THOR folder
     expect(info.capabilities?.lab).toBe(false)
     // later plain looks carry the answer along
     expect(await getThorInfo(dir, false)).toMatchObject({ scanMode: 'filescan', licenseUsable: true })
+  })
+
+  it('carries what THOR reported when it failed for another reason than the license', async () => {
+    license('startup-error')
+    const info = await getThorInfo(folder(), true)
+    expect(info).toMatchObject({ ok: true, licenseUsable: false, checkProblems: ['Signature database could not be opened'] })
+  })
+
+  it.each(['none', 'missing', 'lab'])('names no THOR problem when the license is the reason or nothing is wrong (%s)', async (kind) => {
+    license(kind)
+    const info = await getThorInfo(folder(), true)
+    expect(info.checkProblems).toBeUndefined()
   })
 
   it('does not call a license unusable when THOR could not be asked', async () => {

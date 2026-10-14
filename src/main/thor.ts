@@ -91,6 +91,11 @@ export interface ProbeResult {
   messages: { level: string; message: string }[]
   /** A scan can be started: lab mode or at least file scan mode works. */
   usable: boolean
+  /**
+   * Why THOR could not be used when the license is not what it complained about (a broken installation, a crash, a run that did not
+   * finish): its Error messages without repeats, or how the run ended. Empty when the license is the problem, absent when THOR is usable.
+   */
+  problems?: string[]
   capabilities?: LicenseCapabilities
   scanMode?: ScanMode
   /** Nothing could be concluded: another THOR instance holds the scan lock, so THOR stopped before it looked at the license. */
@@ -102,6 +107,8 @@ interface ProbeRun {
   ok: boolean
   /** THOR refused to start because another instance runs. */
   busy: boolean
+  /** THOR itself reported an error about the license (none found, none valid). The diagnostics this application adds do not count. */
+  licenseError: boolean
   licenses: LicenseInfo[]
   messages: { level: string; message: string }[]
   /** Features THOR turned off because the license edition does not include them (the audit trail in THOR Lite). */
@@ -150,6 +157,8 @@ async function probeRun(bin: string, thorDir: string, args: string[], extra: str
       messages.push({ level: 'Error', message: run.out.trim().split('\n')[0].slice(0, 300) })
     }
     const busy = messages.some((m) => m.level === 'Error' && ALREADY_RUNNING.test(m.message))
+    // Decided before this application adds its own explanation below: that one says "license check" without THOR having said anything about the license.
+    const licenseError = messages.some((m) => m.level === 'Error' && /licen/i.test(m.message))
     if (!busy && !messages.some((m) => m.level === 'Error') && (run.code !== 0 || !finished)) {
       messages.push({
         level: 'Error',
@@ -158,10 +167,18 @@ async function probeRun(bin: string, thorDir: string, args: string[], extra: str
           : "THOR's license check did not log successful scan completion."
       })
     }
-    return { ok: run.code === 0 && logged && finished && !busy && !messages.some((m) => m.level === 'Error'), busy, licenses, messages, unavailable }
+    return { ok: run.code === 0 && logged && finished && !busy && !messages.some((m) => m.level === 'Error'), busy, licenseError, licenses, messages, unavailable }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }
+}
+
+/** What went wrong with THOR itself, in its words, when a start failed and the license is not the reason (none rejected, none reported missing). */
+function problemsOf(r: ProbeRun): string[] {
+  if (r.licenseError || r.licenses.some((l) => !l.valid)) return []
+  const errors = r.messages.filter((m) => m.level === 'Error').map((m) => m.message.slice(0, 300))
+  // THOR logs the same error once per component, so it is listed once.
+  return [...new Set(errors)].slice(0, 5)
 }
 
 /** The first sentence of THOR's explanation: the rest points to the manual. */
@@ -203,6 +220,7 @@ export async function probeLicenses(thorDir: string): Promise<ProbeResult> {
     licenses: usable ? [] : plain.licenses.filter((l) => !l.valid),
     messages: plain.messages,
     usable,
+    ...(usable ? {} : { problems: problemsOf(plain) }),
     capabilities,
     scanMode: capabilities.lab ? 'lab' : capabilities.fileScan ? 'filescan' : undefined
   }
@@ -304,6 +322,7 @@ export async function getThorInfo(thorDir: string, withLicenses: boolean, force 
     licenses: probe?.licenses ?? [],
     // undefined: not known (not asked yet, or THOR could not be asked while another instance runs)
     licenseUsable: probe && !probe.busy ? probe.usable : undefined,
+    checkProblems: probe && !probe.busy && probe.problems?.length ? probe.problems : undefined,
     capabilities: probe?.capabilities,
     scanMode: probe?.scanMode,
     licenseFiles,

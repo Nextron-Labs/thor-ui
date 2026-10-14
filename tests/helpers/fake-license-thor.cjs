@@ -6,7 +6,9 @@
 //   lite  refuses --lab, --overwrite-hostname and --path-remap; the audit trail is not part of the edition
 //   hostname  refuses only --lab and --path-remap (a made-up license that allows the host name rewrite)
 //   none  refuses every start (an expired license)
+//   missing  no license file at all: THOR only says that none is valid
 //   busy  another THOR instance holds the scan lock
+//   startup-error, error-finish, crash, unfinished, many-errors  THOR itself is broken, the license is not the reason
 // Every start is appended to FAKE_CALLS_FILE (one JSON array of arguments per line), so tests can count how often THOR was asked.
 const fs = require('node:fs')
 
@@ -39,6 +41,16 @@ if (license === 'crash' || license === 'unfinished') {
   message('Info', 'Init', 'Starting up')
   if (license === 'crash') console.error('Scanner initialization crashed')
   process.exit(license === 'crash' ? 3 : 0)
+}
+if (license === 'missing') {
+  message('Error', 'Init', 'No valid license file found', { hostname: 'test-host' })
+  process.exit(1)
+}
+if (license === 'many-errors') {
+  // As a THOR without its signatures: the same error once per component, then more of them.
+  for (let i = 0; i < 14; i++) message('Error', 'Init', 'Feature scanner has no corresponding YARA rule')
+  for (let i = 1; i <= 7; i++) message('Error', 'Init', `Component ${i} failed`)
+  process.exit(1)
 }
 if (license === 'busy') {
   message('Error', 'Init', 'THOR already running', {})

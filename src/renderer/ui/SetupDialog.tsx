@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, ExternalLink, FolderOpen, LoaderCircle, Upload } from 'lucide-react'
+import { CircleAlert, CircleCheck, ExternalLink, FolderOpen, LoaderCircle, RotateCcw, Upload } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { versionWarning } from '../../shared/version'
 import { cleanError } from '../lib/hooks'
@@ -163,6 +163,18 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
                 <LicenseOriginNote />
                 {view.mode === 'lab' && <p className="meta">It includes Forensic Lab mode.</p>}
                 {view.mode === 'filescan' && <p className="meta">{view.lite ? 'THOR Lite' : 'This license'} does not include Forensic Lab mode: scans run in file scan mode, one at a time.</p>}
+              </>
+            ) : license.problems.length > 0 ? (
+              <>
+                <p>THOR could not complete its license check, so the license could not be confirmed. It reported the following, none of it about the license:</p>
+                <ul className="meta setupstep__list">
+                  {license.problems.map((p) => (
+                    <li key={p}>{p}</li>
+                  ))}
+                </ul>
+                <Button ref={primary} variant="primary" size="sm" icon={RotateCcw} disabled={busy} onClick={() => lab.ensureLicense(true)}>
+                  Check again
+                </Button>
               </>
             ) : (
               <>
