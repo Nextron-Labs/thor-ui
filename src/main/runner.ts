@@ -379,6 +379,9 @@ export class RunManager extends EventEmitter {
       child?.stdout?.resume()
       child?.stderr?.resume()
       this.addIssue(h, { origin: 'launcher', level: 'Error', message: `Could not save THOR's process output: ${e.message}`, time: new Date().toISOString() })
+      // The last buffered write can fail after the process and log have already been finalized.
+      if (h.summary.state === 'Completed') this.setState(h, 'Completed with issues')
+      else this.persist(h)
     })
     try {
       child = spawn(bin, buildArgs(cfg, { progressOutput: h.summary.progressFile, ...launch }), {

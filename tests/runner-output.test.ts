@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Writable } from 'node:stream'
 import { RunManager } from '../src/main/runner'
 import type { RunConfig, Settings } from '../src/shared/types'
 
@@ -79,5 +80,24 @@ describe.skipIf(process.platform === 'win32')('process output failures', () => {
     await until(() => manager.activeCount() === 0)
     expect(manager.get('midway')?.state).toBe('Completed with issues')
     expect(manager.issues('midway')[0].message).toContain('disk full')
+  })
+
+  it('persists an output error that arrives while final writes are being flushed', async () => {
+    const { dir, manager, config } = fixture()
+    const create = fs.createWriteStream
+    vi.spyOn(fs, 'createWriteStream').mockImplementation((...args) => {
+      if (!String(args[0]).endsWith('process-output.txt')) return create(...args)
+      return new Writable({
+        write(_chunk, _encoding, callback) { callback() },
+        final(callback) { setTimeout(() => callback(new Error('final flush failed')), 200) }
+      }) as fs.WriteStream
+    })
+    manager.enqueue(config('flush'))
+    await until(() => manager.get('flush')?.state === 'Completed')
+    await until(() => manager.get('flush')?.state === 'Completed with issues')
+    const restored = new RunManager(() => ({ thorDir: dir, resultsDir: dir, maxConcurrent: 1, threadBudget: 1, auditTrail: false }))
+    await restored.restore([path.join(dir, 'flush')])
+    expect(restored.get('flush')?.state).toBe('Completed with issues')
+    expect(restored.issues('flush')[0].message).toContain('final flush failed')
   })
 })
