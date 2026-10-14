@@ -1,6 +1,5 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
 import type { SetupPick, SetupProgress, SetupResult } from '../shared/types'
 import { downloadLicense, issueLicense, SetupError, type PortalClient } from './portal'
@@ -20,16 +19,27 @@ interface Where {
   signal?: AbortSignal
 }
 
-/** Saves the license in the THOR folder, then gets THOR from the update server with the license's MD5 hash and unpacks it there. */
+/** Downloads and unpacks into a sibling staging folder; the selected folder changes only after setup succeeds. */
 async function placeLicenseAndProgram(o: Where, lic: { name: string; data: Buffer }, withProgram: boolean): Promise<SetupResult> {
-  fs.mkdirSync(o.thorDir, { recursive: true })
+  o.signal?.throwIfAborted()
   const licenseFile = path.join(o.thorDir, lic.name)
-  fs.writeFileSync(licenseFile, lic.data)
-  if (!withProgram) return { thorDir: o.thorDir, licenseFile }
+  if (!withProgram) {
+    fs.mkdirSync(o.thorDir, { recursive: true })
+    fs.writeFileSync(licenseFile, lic.data)
+    return { thorDir: o.thorDir, licenseFile }
+  }
 
   const products = thorProducts(o.platform, o.arch)
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-setup-'))
+  const dest = fs.existsSync(o.thorDir) ? fs.realpathSync(o.thorDir) : path.resolve(o.thorDir)
+  fs.mkdirSync(path.dirname(dest), { recursive: true })
+  // A sibling can be renamed into place even when THOR is kept on a different drive from the system's temp folder.
+  const tmp = fs.mkdtempSync(path.join(path.dirname(dest), '.thorlab-setup-'))
+  const staged = path.join(tmp, 'program')
+  const backup = path.join(tmp, 'previous')
+  let backupHeld = false
   try {
+    fs.mkdirSync(staged)
+    fs.writeFileSync(path.join(staged, lic.name), lic.data)
     const zip = path.join(tmp, 'thor.zip')
     const program = await downloadProgram({
       base: o.updateBase,
@@ -41,13 +51,32 @@ async function placeLicenseAndProgram(o: Where, lic: { name: string; data: Buffe
       onProgress: (done, total) => o.onProgress?.({ phase: 'download', done, total })
     })
     o.onProgress?.({ phase: 'extract', done: 0 })
-    await extractZip(zip, o.thorDir, (done, total) => o.onProgress?.({ phase: 'extract', done, total }))
-    if (!findBinary(o.thorDir)) throw new SetupError(`The download holds no THOR program for ${o.platform} (${program.product}).`)
+    await extractZip(zip, staged, (done, total) => o.onProgress?.({ phase: 'extract', done, total }), o.signal)
+    o.signal?.throwIfAborted()
+    if (!findBinary(staged)) throw new SetupError(`The download holds no THOR program for ${o.platform} (${program.product}).`)
     const record = { ...program, at: new Date().toISOString() }
-    writeDownloadRecord(o.thorDir, record)
+    writeDownloadRecord(staged, record)
+    // Preserve extra files from a previous setup attempt without letting them replace the freshly downloaded package or license.
+    if (fs.existsSync(dest)) fs.cpSync(dest, staged, { recursive: true, force: false })
+    o.signal?.throwIfAborted()
+    if (fs.existsSync(dest)) {
+      fs.renameSync(dest, backup)
+      backupHeld = true
+    }
+    try {
+      fs.renameSync(staged, dest)
+      backupHeld = false
+    } catch (e) {
+      if (backupHeld) {
+        fs.renameSync(backup, dest)
+        backupHeld = false
+      }
+      throw e
+    }
     return { thorDir: o.thorDir, licenseFile, program: record }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true })
+    // If rolling back failed, leave the previous folder recoverable instead of removing the only copy.
+    if (!backupHeld) fs.rmSync(tmp, { recursive: true, force: true })
   }
 }
 
