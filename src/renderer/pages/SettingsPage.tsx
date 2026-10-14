@@ -1,6 +1,6 @@
-import { CircleAlert, CircleCheck, ChevronDown, ChevronRight, ExternalLink, FolderOpen, LoaderCircle, RotateCcw, Upload } from 'lucide-react'
+import { CircleAlert, CircleArrowUp, CircleCheck, ChevronDown, ChevronRight, ExternalLink, FolderOpen, LoaderCircle, RefreshCw, RotateCcw, Upload } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import type { LicenseCapabilities, Settings } from '../../shared/types'
+import type { LicenseCapabilities, Settings, UtilAction } from '../../shared/types'
 import { cleanError } from '../lib/hooks'
 import { useLab, useLicenseView } from '../lib/store'
 import { Banner } from '../ui/Banner'
@@ -9,16 +9,109 @@ import { Checkbox, Field } from '../ui/Field'
 import { BreakablePath } from '../ui/BreakablePath'
 import { Ic } from '../ui/Ic'
 import { LicenseFirst } from '../ui/LicenseFirst'
-import { DownloadedLine, DownloadOptions, LicenseOriginNote, PortalSetup } from '../ui/PortalSetup'
+import { DevelopmentOption, DownloadedLine, DownloadOptions, LicenseOriginNote, PortalSetup } from '../ui/PortalSetup'
 import { cpuCeiling } from '../../shared/resources'
 import { versionWarning } from '../../shared/version'
 import { formatBytes } from '../../shared/format'
 import { useAsync } from '../lib/useAsync'
+import { ageText, signatureInfo } from '../lib/signatures'
+import { isActive } from '../lib/runs'
+
 
 /** Worst case the THOR manual gives for one scanned system. */
 const AUDIT_MAX_BYTES = 8 * 1024 ** 3
 
 const isPositiveInt = (v: string) => /^\d+$/.test(v) && Number(v) >= 1
+
+/** The age of the signature set, and the two ways to refresh it: thor-util update (signatures) and thor-util upgrade (program and signatures). */
+function SignatureUpdate() {
+  const { scanner, runs, util, runUtil } = useLab()
+  const sig = signatureInfo(scanner)
+  const [output, setOutput] = useState(false)
+  const scanning = runs.some((r) => isActive(r.state))
+  const missing = scanner?.utilAvailable === false
+  const off = !!util.busy || scanning || missing
+  const stale = sig?.days !== undefined && sig.days > 14
+  const go = (action: UtilAction) => {
+    setOutput(false)
+    void runUtil(action)
+  }
+  return (
+    <div className="utilbox">
+      {sig && (
+        <dl className="kv">
+          <dt>Signature set</dt>
+          <dd>
+            <span className="mono">{sig.version}</span>
+            {sig.days !== undefined && (
+              <>
+                {' – '}
+                {stale ? (
+                  <span className="status status--warn">
+                    <Ic as={CircleAlert} />
+                    {ageText(sig.days)}
+                  </span>
+                ) : (
+                  ageText(sig.days)
+                )}
+              </>
+            )}
+          </dd>
+        </dl>
+      )}
+      <div className="input-row" style={{ justifyContent: 'flex-start' }}>
+        <Button variant={stale ? 'primary' : 'secondary'} icon={RefreshCw} disabled={off} onClick={() => go('update')}>
+          Update signatures
+        </Button>
+        <Button icon={CircleArrowUp} disabled={off} onClick={() => go('upgrade')}>
+          Upgrade THOR and signatures
+        </Button>
+        {util.busy && (
+          <Button variant="ghost" onClick={() => void window.lab.utilCancel()}>
+            Stop
+          </Button>
+        )}
+      </div>
+      <p className="meta">
+        {missing ? (
+          'thor-util was not found in the THOR folder, so the signatures cannot be updated from here.'
+        ) : (
+          <>
+            <span className="mono">thor-util update</span> fetches the newest signatures. <span className="mono">thor-util upgrade</span> also replaces the THOR program with the newest THOR 11; your configuration is kept.
+            {scanning ? ' Neither can run while a scan is running.' : ''}
+          </>
+        )}
+      </p>
+      {!missing && <DevelopmentOption />}
+      {util.busy && (
+        <p className="status status--busy" aria-live="polite" style={{ whiteSpace: 'pre-wrap' }}>
+          <Ic as={LoaderCircle} className="spinner" />
+          {util.busy === 'upgrade' ? 'Upgrading' : 'Updating'}… {util.lines.length ? util.lines[util.lines.length - 1] : ''}
+        </p>
+      )}
+      {util.result && (
+        <>
+          <Banner tone={util.result.tone}>
+            <span style={{ whiteSpace: 'pre-wrap' }}>{util.result.text}</span>
+          </Banner>
+          {util.result.output && (
+            <div>
+              <button className="disclosure" aria-expanded={output} onClick={() => setOutput(!output)}>
+                <Ic as={output ? ChevronDown : ChevronRight} />
+                Output of thor-util
+              </button>
+              {output && (
+                <pre className="mono meta" style={{ margin: 'var(--s-1) 0 0 var(--s-5)', whiteSpace: 'pre-wrap' }}>
+                  {util.result.output}
+                </pre>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -194,6 +287,7 @@ export function SettingsPage() {
                 </Banner>
               </div>
             )}
+            <SignatureUpdate />
             <div>
               <button className="disclosure" aria-expanded={details} onClick={() => setDetails(!details)}>
                 <Ic as={details ? ChevronDown : ChevronRight} />
@@ -216,10 +310,13 @@ export function SettingsPage() {
             </div>
           </div>
         ) : settings.thorDir ? (
-          <span className="status status--err">
-            <Ic as={CircleAlert} />
-            {scanner?.error ?? 'THOR is not ready.'}
-          </span>
+          <div className="utilbox">
+            <span className="status status--err">
+              <Ic as={CircleAlert} />
+              {scanner?.error ?? 'THOR is not ready.'}
+            </span>
+            {scanner?.utilAvailable && <SignatureUpdate />}
+          </div>
         ) : null}
         {thorDir === settings.thorDir && scanner?.download && <DownloadedLine download={scanner.download} />}
       </Section>

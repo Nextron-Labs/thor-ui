@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { signatureDate, splashLines } from '../src/renderer/lib/splashInfo'
+import { signatureDate } from '../src/renderer/lib/signatures'
+import { splashLines } from '../src/renderer/lib/splashInfo'
 import type { ThorInfo } from '../src/shared/types'
 
 const scanner = (over: Partial<ThorInfo> = {}): ThorInfo => ({

@@ -16,6 +16,8 @@ import type {
   SetupResult,
   SkipResult,
   ThorInfo,
+  UtilAction,
+  UtilResult,
   UsageSeries,
   ValidationIssue,
   WorkersSnapshot
@@ -37,6 +39,10 @@ export interface LabApi {
   /** Downloads THOR for a license file the user already has (no THOR folder yet). */
   setupLicenseFile(file: string, development: boolean): Promise<SetupResult>
   setupCancel(): Promise<void>
+  /** thor-util update (signatures) or upgrade (program and signatures) in the THOR folder. */
+  utilRun(action: UtilAction, development: boolean): Promise<UtilResult>
+  utilCancel(): Promise<void>
+  onUtilProgress(cb: (line: string) => void): () => void
   onSetupProgress(cb: (p: SetupProgress) => void): () => void
   validate(d: ScanDraft): Promise<ValidationIssue[]>
   start(d: ScanDraft): Promise<{ summary?: RunSummary; issues: ValidationIssue[] }>

@@ -1,12 +1,21 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { Capabilities, LicenseCapabilities, LicenseInfo, PortalLookup, RunSummary, ScanMode, Settings, SetupPick, SetupResult, ThorInfo } from '../../shared/types'
+import type { Capabilities, LicenseCapabilities, LicenseInfo, PortalLookup, RunSummary, ScanMode, Settings, SetupPick, SetupResult, ThorInfo, UtilAction, UtilResult } from '../../shared/types'
 import { cleanError } from './hooks'
+import { thorState, utilSummary } from './signatures'
 
 export type LicenseStatus = 'unknown' | 'checking' | 'ok' | 'invalid' | 'unavailable'
 export interface LicenseState {
   status: LicenseStatus
   /** Licenses THOR rejected, with its reason (THOR reports nothing for an accepted license). */
   rejected: LicenseInfo[]
+}
+
+/** thor-util at work in the THOR folder, kept here so it is still shown when the user comes back to Settings. */
+export interface UtilState {
+  busy?: UtilAction
+  /** The last lines thor-util printed while it works. */
+  lines: string[]
+  result?: { tone: 'success' | 'warning' | 'error'; text: string; output: string }
 }
 
 export interface LabStore {
@@ -19,7 +28,7 @@ export interface LabStore {
   saveSettings(s: Settings): Promise<void>
   /** Re-reads the run list from the main process. */
   reloadRuns(): Promise<void>
-  refreshScanner(): Promise<void>
+  refreshScanner(): Promise<ThorInfo>
   /** Checks the license once per session unless forced. */
   ensureLicense(force?: boolean): Promise<void>
   importLicense(): Promise<{ ok: boolean; cancelled?: boolean; error?: string }>
@@ -35,6 +44,9 @@ export interface LabStore {
   setDevelopmentRelease(v: boolean): void
   /** Downloads THOR for a license file the user chose. Rejects with a message for the user. */
   downloadForLicense(file: string): Promise<SetupResult>
+  util: UtilState
+  /** thor-util update (the signatures) or upgrade (THOR and the signatures) in the THOR folder; the outcome is in `util.result`. */
+  runUtil(action: UtilAction): Promise<void>
 }
 
 const EMPTY_SETTINGS: Settings = { thorDir: '', resultsDir: '', maxConcurrent: 2, threadBudget: 4, auditTrail: false }
@@ -86,12 +98,14 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const [capabilities, setCapabilities] = useState<Capabilities>({ defaultThorDir: '', settingsFile: '', cpuCores: 1, appVersion: '', electron: '', platform: '' })
   const [developmentRelease, setDevelopmentRelease] = useState(false)
   const [lastSetup, setLastSetup] = useState<SetupResult | null>(null)
+  const [util, setUtil] = useState<UtilState>({ lines: [] })
   const checking = useRef(false)
 
   const refreshScanner = useCallback(async () => {
     const info = await window.lab.thorInfo(false)
     setScanner(info)
     if (!info.ok) setLicense({ status: 'unavailable', rejected: [] })
+    return info
   }, [])
 
   const ensureLicense = useCallback(
@@ -183,9 +197,37 @@ export function LabProvider({ children }: { children: ReactNode }) {
 
   const downloadForLicense = useCallback(async (file: string) => afterSetup(await window.lab.setupLicenseFile(file, developmentRelease)), [afterSetup, developmentRelease])
 
+  useEffect(() => window.lab.onUtilProgress((line) => setUtil((u) => (u.busy ? { ...u, lines: [...u.lines.slice(-29), line] } : u))), [])
+
+  const runUtil = useCallback(
+    async (action: UtilAction) => {
+      const before = thorState(scanner)
+      setUtil({ busy: action, lines: [] })
+      let r: UtilResult
+      try {
+        r = await window.lab.utilRun(action, developmentRelease)
+      } catch (e) {
+        r = { ok: false, output: '', error: cleanError(e) }
+      }
+      const info = await refreshScanner()
+      // A new program is asked about the license again; the signatures do not change what it covers.
+      if (r.ok && action === 'upgrade' && info.ok) void ensureLicense(true)
+      const result: NonNullable<UtilState['result']> = !r.ok
+        ? { tone: 'error', text: r.error ?? 'thor-util failed.', output: r.output }
+        : info.ok
+          ? { tone: 'success', text: utilSummary(action, before, thorState(info)), output: r.output }
+          : action === 'update'
+            ? // The signatures are in place; the program was broken before and still is. Upgrade replaces it.
+              { tone: 'warning', text: `The signatures were updated. THOR itself does not start (${info.error ?? 'no reason given'}); Upgrade replaces the program.`, output: r.output }
+            : { tone: 'error', text: `thor-util finished, but THOR does not start: ${info.error ?? 'no reason given'}`, output: r.output }
+      setUtil({ lines: [], result })
+    },
+    [scanner, developmentRelease, refreshScanner, ensureLicense]
+  )
+
   const value = useMemo<LabStore>(
-    () => ({ loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, setDevelopmentRelease, lastSetup }),
-    [loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall]
+    () => ({ loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, setDevelopmentRelease, lastSetup, util, runUtil }),
+    [loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, lastSetup, util, runUtil]
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

@@ -1,14 +1,7 @@
 import type { ThorInfo } from '../../shared/types'
+import { ageText, signatureInfo } from './signatures'
 
 const DAY_MS = 86_400_000
-
-/** Signature Database "1.261012.161123" is version 1, then the date (yymmdd) and time of the set. */
-export function signatureDate(version: string): Date | undefined {
-  const m = /^\d+\.(\d{2})(\d{2})(\d{2})\./.exec(version)
-  if (!m) return undefined
-  const d = new Date(Date.UTC(2000 + Number(m[1]), Number(m[2]) - 1, Number(m[3])))
-  return Number.isNaN(d.getTime()) ? undefined : d
-}
 
 const LICENSE_TYPES: Record<string, string> = { lab: 'Forensic Lab', forensiclab: 'Forensic Lab', lite: 'Lite' }
 
@@ -27,16 +20,6 @@ export function licenseFromFileName(files: string[], now: number): { type: strin
     if (!best || until > best.until) best = { type: LICENSE_TYPES[m[1].toLowerCase()] ?? m[1], until }
   }
   return best
-}
-
-export const ageText = (days: number) => `${days} ${days === 1 ? 'day' : 'days'} old`
-
-/** The signature set THOR reports in `--version`, and how many days old it is. */
-export function signatureInfo(scanner: ThorInfo | null, now = Date.now()): { version: string; days?: number } | undefined {
-  const version = /^Signature Database\s+(\S+)/.exec((scanner?.versionLines ?? []).find((l) => l.startsWith('Signature Database')) ?? '')?.[1]
-  if (!version) return undefined
-  const date = signatureDate(version)
-  return { version, days: date ? Math.max(0, Math.floor((now - date.getTime()) / DAY_MS)) : undefined }
 }
 
 /** The lines under the logo at the start, from what `thor --version` and the license files say. Lines THOR gave nothing for are left out. */

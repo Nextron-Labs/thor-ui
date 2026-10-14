@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('lab', {
   setupLookup: (key: string) => call('setup:lookup', key),
   setupInstall: (key: string, pick: unknown, development: boolean) => call('setup:install', key, pick, development),
   setupLicenseFile: (file: string, development: boolean) => call('setup:licenseFile', file, development),
+  utilRun: (action: string, development: boolean) => call('util:run', action, development),
+  utilCancel: () => call('util:cancel'),
   setupCancel: () => call('setup:cancel'),
   validate: (d: unknown) => call('scan:validate', d),
   start: (d: unknown) => call('scan:start', d),
@@ -34,6 +36,11 @@ contextBridge.exposeInMainWorld('lab', {
   reveal: (what: 'settings') => call('app:reveal', what),
   freeSpace: (dir: string) => call('app:freeSpace', dir),
   open: (id: string, what: 'folder' | 'report') => call('run:open', id, what),
+  onUtilProgress: (cb: (line: string) => void) => {
+    const h = (_: unknown, l: string) => cb(l)
+    ipcRenderer.on('util:progress', h)
+    return () => ipcRenderer.removeListener('util:progress', h)
+  },
   onSetupProgress: (cb: (p: unknown) => void) => {
     const h = (_: unknown, p: unknown) => cb(p)
     ipcRenderer.on('setup:progress', h)
