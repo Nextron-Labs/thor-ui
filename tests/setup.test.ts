@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -197,6 +197,18 @@ describe('portal lookup', () => {
 })
 
 describe('extractZip', () => {
+  it('aborts an active entry and does not extract later entries', async () => {
+    const dir = tmp()
+    const zip = path.join(dir, 'cancel.zip')
+    fs.writeFileSync(zip, await zipOf([
+      { name: 'package/large.bin', data: 'x'.repeat(2 * 1024 * 1024) },
+      { name: 'package/later.txt', data: 'later' }
+    ]))
+    const abort = new AbortController()
+    await expect(extractZip(zip, path.join(dir, 'out'), () => abort.abort(), abort.signal)).rejects.toThrow(/abort/i)
+    expect(fs.existsSync(path.join(dir, 'out', 'later.txt'))).toBe(false)
+  })
+
   it('drops a single top-level folder and keeps the execute permission', async () => {
     const dir = tmp()
     const zip = path.join(dir, 'a.zip')
@@ -257,6 +269,75 @@ describe('install', () => {
     expect(q.get('product')).toBe('thor-macos')
     expect(q.get('with')).toBe('signatures-thor')
     expect(dl.auth).toBeUndefined()
+  })
+  it.each(['before-entry', 'during-entry'])('cancels unpacking %s without changing the destination', async (when) => {
+    offered = undefined
+    updateFails = 0
+    const dir = tmp()
+    const thorDir = path.join(dir, 'THOR')
+    fs.mkdirSync(thorDir)
+    fs.writeFileSync(path.join(thorDir, 'thor-lab-x.lic'), 'old license')
+    fs.writeFileSync(path.join(thorDir, 'custom-rule.yar'), 'custom rule')
+    const abort = new AbortController()
+    await expect(install(opts(thorDir, {
+      signal: abort.signal,
+      onProgress: (p) => {
+        if (p.phase === 'extract' && (when === 'before-entry' || (p.done ?? 0) > 0)) abort.abort()
+      }
+    }))).rejects.toThrow(/abort/i)
+    expect(fs.readFileSync(path.join(thorDir, 'thor-lab-x.lic'), 'utf8')).toBe('old license')
+    expect(fs.readdirSync(thorDir).sort()).toEqual(['custom-rule.yar', 'thor-lab-x.lic'])
+    expect(fs.readdirSync(dir)).toEqual(['THOR']) // no staged download, executable or success record survived
+  })
+
+  it('cancels a license-file setup before creating a usable destination', async () => {
+    offered = undefined
+    updateFails = 0
+    const dir = tmp()
+    const file = path.join(dir, 'mine.lic')
+    fs.writeFileSync(file, LIC)
+    const thorDir = path.join(dir, 'THOR')
+    const abort = new AbortController()
+    await expect(installForLicenseFile({ file, updateBase: base, thorDir, platform: 'darwin', arch: 'arm64', signal: abort.signal, onProgress: (p) => { if (p.phase === 'extract') abort.abort() } })).rejects.toThrow(/abort/i)
+    expect(fs.existsSync(thorDir)).toBe(false)
+    expect(fs.readdirSync(dir)).toEqual(['mine.lic'])
+  })
+
+  it('preserves extra files when committing a successful staged setup', async () => {
+    offered = undefined
+    updateFails = 0
+    const dir = tmp()
+    const thorDir = path.join(dir, 'THOR')
+    fs.mkdirSync(thorDir)
+    fs.writeFileSync(path.join(thorDir, 'custom-rule.yar'), 'custom rule')
+    fs.writeFileSync(path.join(thorDir, 'thor-lab-x.lic'), 'old license')
+    await install(opts(thorDir))
+    expect(fs.readFileSync(path.join(thorDir, 'custom-rule.yar'), 'utf8')).toBe('custom rule')
+    expect(fs.readFileSync(path.join(thorDir, 'thor-lab-x.lic'))).toEqual(LIC)
+    expect(fs.readdirSync(dir)).toEqual(['THOR'])
+  })
+
+  it('restores the previous folder if installing the staged folder fails', async () => {
+    offered = undefined
+    updateFails = 0
+    const dir = tmp()
+    const thorDir = path.join(dir, 'THOR')
+    fs.mkdirSync(thorDir)
+    fs.writeFileSync(path.join(thorDir, 'mine.lic'), 'old license')
+    const dest = fs.realpathSync(thorDir)
+    const rename = fs.renameSync
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (path.basename(String(from)) === 'program' && String(to) === dest) throw new Error('simulated commit failure')
+      rename(from, to)
+    })
+    try {
+      await expect(install(opts(thorDir))).rejects.toThrow('simulated commit failure')
+      expect(fs.readFileSync(path.join(thorDir, 'mine.lic'), 'utf8')).toBe('old license')
+      expect(fs.readdirSync(thorDir)).toEqual(['mine.lic'])
+      expect(fs.readdirSync(dir)).toEqual(['THOR'])
+    } finally {
+      spy.mockRestore()
+    }
   })
   it('takes THOR Lite when the license is not valid for THOR', async () => {
     offered = ['thor-lite-macos|techpreview']
