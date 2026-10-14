@@ -531,8 +531,8 @@ export interface ScanDraft {
 }
 
 export interface ValidationIssue {
-  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads' | 'license'
+  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads' | 'license' | 'excludes'
   message: string
-  /** Index of the affected evidence directory or mapping, when the issue concerns one entry. */
+  /** Index of the affected evidence directory, mapping or exclusion pattern, when the issue concerns one entry. */
   index?: number
 }

@@ -278,6 +278,7 @@ export class RunManager extends EventEmitter {
       }
     } else if (ev.kind === 'info') {
       if (ev.module === 'Report' && ev.message === 'Thor Scan finished') h.sawFinished = true
+      if (ev.module === 'Filescan' && ev.message === 'Finished module') this.checkScanned(h, ev.fields?.scanned_elements, String((obj as { meta?: { time?: unknown } })?.meta?.time ?? new Date().toISOString()))
       if (ev.versions?.thor) {
         s.thorVersion = ev.versions.thor
         s.thorBuild = ev.versions.build
@@ -290,6 +291,27 @@ export class RunManager extends EventEmitter {
       if (isScanModule(ev.module) && !s.progress.reporting) s.progress.phase = ev.module
     }
     this.markDirty(h)
+  }
+
+  /**
+   * A Filescan that looked at no more than the evidence directories themselves says nothing about the evidence, however empty the findings
+   * are. THOR does not complain: it logs "Finished module" with SCANNED_ELEMENTS 0 (or 1, the directory) and reports a clean end. The usual
+   * cause is an exclusion that matches the path of the evidence directory, because THOR matches exclusions against the whole path on this
+   * computer (src/shared/excludes.ts); an empty or unreadable directory does the same.
+   */
+  private checkScanned(h: Handle, scanned: unknown, time: string) {
+    const c = h.summary.config
+    if (typeof scanned !== 'number' || scanned > c.roots.length) return
+    const what = c.roots.length === 1 ? 'the evidence directory' : 'the evidence directories'
+    const patterns = c.excludePaths.length > 0 ? ` This scan had ${c.excludePaths.length === 1 ? 'an exclusion' : `${c.excludePaths.length} exclusions`}: ${c.excludePaths.join('  ')}.` : ''
+    this.addIssue(h, {
+      origin: 'thor',
+      level: 'Warning',
+      module: 'Filescan',
+      message: 'Nothing in the evidence was scanned',
+      detail: `THOR's file scan looked at ${scanned === 0 ? 'nothing' : `${scanned} ${scanned === 1 ? 'element' : 'elements'}`}, no more than ${what} itself. Having no findings then says nothing about the evidence. Usual causes: an exclusion that matches the path of ${what} (THOR matches exclusions against the whole path on this computer, not the original location), an empty directory, or missing access rights (on macOS, Full Disk Access).${patterns}`,
+      time
+    })
   }
 
   private addIssue(h: Handle, row: Omit<IssueRow, 'seq'>) {

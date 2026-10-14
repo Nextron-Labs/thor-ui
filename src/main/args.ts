@@ -54,23 +54,30 @@ export const FILESCAN_PRESETS = [
   '--match-limit', '0' // no limit on how often a rule or IOC can match
 ]
 
+/**
+ * THOR reads --path, --path-remap and --exclude-path as lists separated by commas (the manual's `<path1,path2,...>`), in CSV: a value that
+ * holds a comma or a quote has to be quoted, with the quotes inside doubled. Without that a folder called "Case 12, laptop" becomes two
+ * paths that do not exist, and the pattern Windo{1,3}ws is cut in two.
+ */
+export const listValue = (v: string) => (/[",]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v)
+
 /** Single place that turns a validated RunConfig into THOR arguments (argument array, never a shell string). */
 export function buildArgs(cfg: RunConfig, opts: LaunchOptions = {}): string[] {
   if (cfg.roots.length === 0) throw new Error('No scan roots')
   const p = runPaths(cfg)
   const mode = scanModeOf(cfg)
   const args = mode === 'lab' ? ['--lab'] : [...FILESCAN_PRESETS]
-  for (const r of cfg.roots) args.push('--path', r.path)
+  for (const r of cfg.roots) args.push('--path', listValue(r.path))
   const os = cfg.targetOs === 'auto' ? inferTargetOs(cfg.mappings) : cfg.targetOs
   if (os !== 'auto') args.push('--target-os', os)
-  for (const m of cfg.mappings) args.push('--path-remap', serializeMapping(m))
+  for (const m of cfg.mappings) args.push('--path-remap', listValue(serializeMapping(m)))
   if (rewritesHostname(cfg)) args.push('--overwrite-hostname', cfg.sourceHostname)
   args.push('--scan-id', `${mode === 'lab' ? 'lab' : 'scan'}-${cfg.id}`)
   args.push('--threads', String(Math.max(1, Math.floor(cfg.threads))))
   if (opts.cpuLimit) args.push('--cpu-limit', String(Math.round(opts.cpuLimit)))
   const sizeLimit = cfg.fileSizeLimit ?? (mode === 'filescan' ? DEEP_FILE_SIZE_LIMIT : undefined)
   if (sizeLimit) args.push('--file-size-limit', sizeLimit)
-  for (const e of cfg.excludePaths) args.push('--exclude-path', e)
+  for (const e of cfg.excludePaths) args.push('--exclude-path', listValue(e))
   args.push('--output-directory', cfg.outputDir)
   // Every output gets an explicit file name, so this application knows where each one is without guessing: THOR's own default
   // names contain the host name and a time stamp. (The CSV lists file hashes and scores.)
@@ -87,8 +94,32 @@ export function redactedCommand(binary: string, cfg: RunConfig, opts: LaunchOpti
   return formatCommand(binary, buildArgs(cfg, opts))
 }
 
+/**
+ * One argument the way the shell of this system reads it, so that the command can be pasted and hands THOR exactly these arguments.
+ * POSIX shells: single quotes, in which a backslash is just a backslash (a pattern such as \\Windows\\ stays as it was typed). Windows: double
+ * quotes, with the rules of CommandLineToArgvW (backslashes count only in front of a quote).
+ */
+export function shellQuote(arg: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') {
+    if (/^[\w@%+=:,./\\-]+$/.test(arg)) return arg
+    let out = '"'
+    let slashes = 0
+    for (const ch of arg) {
+      if (ch === '\\') slashes++
+      else if (ch === '"') {
+        out += `${'\\'.repeat(slashes * 2 + 1)}"`
+        slashes = 0
+      } else {
+        out += '\\'.repeat(slashes) + ch
+        slashes = 0
+      }
+    }
+    return `${out}${'\\'.repeat(slashes * 2)}"`
+  }
+  return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`
+}
+
 /** Format the recorded argument array without rebuilding it from a configuration that may since have moved. */
-export function formatCommand(binary: string, args: string[]): string {
-  const q = (s: string) => (/[\s"']/.test(s) ? JSON.stringify(s) : s)
-  return [binary, ...args].map(q).join(' ')
+export function formatCommand(binary: string, args: string[], platform: NodeJS.Platform = process.platform): string {
+  return [binary, ...args].map((a) => shellQuote(a, platform)).join(' ')
 }

@@ -30,7 +30,7 @@ const json = val('--json')
 const out = val('--output-directory')
 const pipe = val('--command-pipe')
 fs.writeFileSync(path.join(out, 'args.json'), JSON.stringify(args))
-const log = (level, module, message) => fs.appendFileSync(json, JSON.stringify({ type: 'THOR message', meta: { level, module, time: new Date().toISOString() }, message }) + '\n')
+const log = (level, module, message, fields) => fs.appendFileSync(json, JSON.stringify({ type: 'THOR message', meta: { level, module, time: new Date().toISOString() }, message, ...(fields ? { fields } : {}) }) + '\n')
 log('Info', 'Init', 'start')
 
 let stacks = process.env.FAKE_TASKS ? JSON.parse(process.env.FAKE_TASKS) : []
@@ -84,6 +84,8 @@ process.on('SIGINT', () => {
   process.exit(1)
 })
 setTimeout(() => {
+  // What THOR logs when the file scan is over: how many elements it looked at (FAKE_SCANNED).
+  if (process.env.FAKE_SCANNED !== undefined) log('Info', 'Filescan', 'Finished module', { scanned_elements: Number(process.env.FAKE_SCANNED) })
   log('Info', 'Report', 'Thor Scan finished')
   process.exit(Number(process.env.FAKE_EXIT ?? 0))
 }, Number(process.env.FAKE_MS ?? 1500))
