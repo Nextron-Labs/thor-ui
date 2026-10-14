@@ -53,7 +53,7 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
 2. **Put it in its own, writable folder.** Nothing is installed: the app keeps its settings and default results in a `ThorLabData` folder beside it. On macOS move the `.app` out of Downloads first (not into `/Applications`).
 3. **Start it.** The builds are not signed yet. On Windows, SmartScreen warns on the first start: *More info*, then *Run anyway*. On Linux, `chmod +x thor-ui.AppImage` first. On macOS, open the app with a right-click, or run `xattr -dr com.apple.quarantine "THOR UI.app"`; grant it Full Disk Access if it has to read protected locations.
 4. **Point it at THOR.** THOR is not included. You need **THOR 11** (earlier versions are not supported, see [THOR versions](#thor-versions)) and a license issued for this workstation's host name: a **Forensic Lab license** for lab mode, or THOR Lite's free license ([what changes without lab mode](#thor-lite-and-licenses-without-lab-mode)). The setup dialog asks for the THOR folder and, if it holds no license, for the license file ([details](#first-start)).
-5. **Start a scan.** Mount the evidence read-only, open **New scan**, choose the mounted folder, optionally map it to its original location (`C:\`, `/`), and start. Findings, progress and Activity fill in while it runs.
+5. **Start a scan.** Mount the evidence read-only, open **New scan**, choose the mounted folder, optionally map it to its original location (`C:\`, `/`), and start. Findings, progress and Activity fill in while it runs. The form keeps what you entered, so the next scan starts from the same values (**Clear form** empties it).
 
 Release notes for each version are in [docs/releases/](docs/releases/).
 
@@ -173,7 +173,9 @@ Each scan has its own folder under the results folder, with explicit file names 
 | Settings, `settings.json` | `ThorLabData/` beside the application | the user-data folder Electron names after the package: `~/Library/Application Support/thor-lab-ui` (macOS), `~/.config/thor-lab-ui` (Linux), `%APPDATA%\thor-lab-ui` (Windows). Every checkout of the repository shares it |
 | Results of the scans | `ThorLabData/results/` | `~/Documents/THOR Lab Results` |
 
-On every start the app lists the scans it finds in the results folder (each scan folder has a `run.json`), which is why earlier scans appear again. The results folder can be changed in Settings. Settings are never read from the current working directory: that would depend on how the app was started, and a `settings.json` found in whatever folder it was started from could name the THOR program to run.
+On every start the app lists the scans it finds in the results folder (each scan folder has a `run.json`), which is why earlier scans appear again. The results folder can be changed in Settings.
+
+The **New scan** page remembers what was entered last (host name or label, evidence directories, original locations, the Advanced options) and fills it in again the next time, also after a restart. That is not in `settings.json`: it is kept in the browser storage of the app's own profile (`Local Storage` in the user-data folder; a packaged build keeps its profile in `ThorLabData` as well, so nothing is left outside it). **Clear form** on the page deletes it. Removing `settings.json` does not, because it holds only the settings above. Settings are never read from the current working directory: that would depend on how the app was started, and a `settings.json` found in whatever folder it was started from could name the THOR program to run.
 
 ## Portable builds
 `electron-builder.yml` defines the release packages (Windows portable `.exe` and `.zip`, Linux AppImage and `.zip`, macOS `.zip`). Packaged builds run in strict portable mode: settings and results live in a `ThorLabData` folder beside the application and nothing is written to the user profile. GitHub Actions builds, launches and drafts releases (`.github/workflows/`). Everything is described in [docs/releasing.md](docs/releasing.md).
@@ -213,6 +215,8 @@ It also records layout measurements at 1366×768, 1280×800, 1440×900 and 1920�
 Two shorter scripts cover states that need no real scan: `scripts/capture-states.mjs` (the first-run setup dialog end to end, unavailable license, a clean Completed run, an Interrupted run; it uses small shell-script stand-ins for THOR, the license one emitting the log records the real THOR wrote for a mismatched host) and `scripts/capture-newscan.mjs` (the filled New scan form).
 
 The version warning: `scripts/capture-version.mjs` (a stand-in THOR that reports 10.7.32; no real THOR needed).
+
+The memory of the New scan form: `scripts/e2e-newscan.mjs` (the entries survive leaving the page and restarting the app, Clear form, damaged storage, and a license without lab mode that has no use for the mappings; THOR's answers are stand-ins, so no real THOR is needed and no scan is started).
 
 Against THOR Lite: `scripts/e2e-lite.mjs` (license check, forms, a long scan with a second one queued behind it, results; pointed at a full THOR folder it does the same in lab mode) and `scripts/capture-lite.mjs` (the Lite screenshots above).
 
