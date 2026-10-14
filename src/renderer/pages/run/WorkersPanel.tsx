@@ -2,7 +2,7 @@ import { Hourglass, SkipForward } from 'lucide-react'
 import { useState } from 'react'
 import { formatBytes, formatDuration } from '../../../shared/format'
 import type { RunSummary, WorkerLevel, WorkerSnapshot } from '../../../shared/types'
-import { currentAction, currentLevel, describeWorker, paceOf } from '../../../shared/workers'
+import { currentAction, currentLevel, describeWorker, isDirectoryWalk, paceOf, skipTarget } from '../../../shared/workers'
 import { useNow } from '../../lib/hooks'
 import { useAsync } from '../../lib/useAsync'
 import { HangingBadge } from '../../ui/Badges'
@@ -37,13 +37,15 @@ export function WorkersPanel({ run }: { run: RunSummary }) {
 
   const data = snap.data
   const workers = data?.workers ?? []
+  // The thread that walks the directory tree queues the files for the others; it is not one of the scan threads.
+  const walks = workers.filter(isDirectoryWalk).length
   const starting = run.progress.phase === 'Initializing' || !run.progress.reporting
   // THOR names the step a thread is on only while it is in the progress file, which most elements finish before; show the column when it helps.
   const anyAction = workers.some((w) => currentAction(w))
 
   const open = (w: WorkerSnapshot) => {
     setOutcome(undefined)
-    setTarget({ levels: w.levels, chosen: w.levels.length - 1 })
+    setTarget({ levels: w.levels, chosen: skipTarget(w) })
   }
   const skip = async () => {
     const level = target?.levels[target.chosen]
@@ -60,6 +62,8 @@ export function WorkersPanel({ run }: { run: RunSummary }) {
   }
   const chosen = target?.levels[target.chosen]
   const inside = target && chosen ? target.levels.length - 1 - target.chosen : 0
+  // Only elements can be skipped; THOR's own work that a thread is in the middle of (opening an archive) is inside the element, not a choice.
+  const choices = target ? target.levels.flatMap((l, i) => (l.taskId ? [i] : [])) : []
 
   return (
     <section aria-labelledby="workers-h">
@@ -69,7 +73,7 @@ export function WorkersPanel({ run }: { run: RunSummary }) {
         </h2>
         {data && workers.length > 0 && (
           <span className="meta num">
-            {workers.length} of {run.config.threads} threads busy
+            {workers.length - walks} of {run.config.threads} threads busy{walks > 0 ? ', and the directory walk' : ''}
           </span>
         )}
       </div>
@@ -103,15 +107,20 @@ export function WorkersPanel({ run }: { run: RunSummary }) {
               </tr>
             </thead>
             <tbody>
-              {workers.map((w) => {
+              {workers.map((w, n) => {
                 const cur = currentLevel(w)!
                 const d = describeWorker(w)
-                const pace = paceOf(cur.startedAt, now)
+                // THOR's own work is not slow or hanging because it goes on: the walk lasts as long as the directory tree is long.
+                const pace = cur.internal ? 'normal' : paceOf(cur.startedAt, now)
                 const age = Math.max(0, now - Date.parse(cur.startedAt))
                 const skipping = w.levels.some((l) => l.skipping)
-                const skippable = data!.canSkip && !!cur.taskId && !skipping
+                const skipAt = skipTarget(w)
+                const skippable = data!.canSkip && skipAt >= 0 && !skipping
+                // Without an element there is nothing to skip, and no button.
+                const nothingToSkip = data!.canSkip && skipAt < 0
+                const skipName = skipAt >= 0 ? w.levels[skipAt].element : d.title
                 return (
-                  <tr key={cur.taskId ?? `${cur.element}@${cur.startedAt}`} className={pace === 'hanging' ? 'row--hanging' : undefined}>
+                  <tr key={w.levels.find((l) => l.taskId)?.taskId ?? `${cur.element}@${cur.startedAt}#${n}`} className={pace === 'hanging' ? 'row--hanging' : undefined}>
                     <td>
                       <PathText value={d.title} />
                       {(d.context || cur.size !== undefined) && (
@@ -127,18 +136,22 @@ export function WorkersPanel({ run }: { run: RunSummary }) {
                       )}
                     </td>
                     {anyAction && <td className="muted">{currentAction(w) ?? '–'}</td>}
-                    <td>
-                      <Button
-                        size="sm"
-                        variant={pace === 'hanging' ? 'dangerOutline' : 'secondary'}
-                        icon={skipping ? Hourglass : SkipForward}
-                        disabled={!skippable}
-                        aria-label={skipping ? `Skipping ${d.title}` : `Skip ${d.title}`}
-                        title={skipping ? 'THOR is stopping its work on this element' : data!.canSkip ? 'Stop working on this element and carry on with the rest of the scan' : (data!.reason ?? 'Not available')}
-                        onClick={() => open(w)}
-                      >
-                        {skipping ? 'Skipping…' : 'Skip'}
-                      </Button>
+                    <td title={nothingToSkip ? 'THOR’s own work, not a file: there is nothing to skip' : undefined}>
+                      {nothingToSkip ? (
+                        <span className="sr-only">Cannot be skipped: this is THOR’s own work, not a file.</span>
+                      ) : (
+                        <Button
+                          size="sm"
+                          variant={pace === 'hanging' ? 'dangerOutline' : 'secondary'}
+                          icon={skipping ? Hourglass : SkipForward}
+                          disabled={!skippable}
+                          aria-label={skipping ? `Skipping ${skipName}` : `Skip ${skipName}`}
+                          title={skipping ? 'THOR is stopping its work on this element' : data!.canSkip ? 'Stop working on this element and carry on with the rest of the scan' : (data!.reason ?? 'Not available')}
+                          onClick={() => open(w)}
+                        >
+                          {skipping ? 'Skipping…' : 'Skip'}
+                        </Button>
+                      )}
                     </td>
                   </tr>
                 )
@@ -147,7 +160,8 @@ export function WorkersPanel({ run }: { run: RunSummary }) {
           </table>
           <p className="meta" style={{ marginTop: 'var(--s-2)' }}>
             {data!.canSkip
-              ? 'THOR has no time limit for a single element. If a thread has been on one element for a long time and nothing moves, skipping it lets the rest of the scan finish. A skipped element is not scanned, and is listed under Scan issues.'
+              ? 'THOR has no time limit for a single element. If a thread has been on one element for a long time and nothing moves, skipping it lets the rest of the scan finish. A skipped element is not scanned, and is listed under Scan issues.' +
+                (workers.some((w) => skipTarget(w) < 0) ? ' An internal task is THOR’s own work for the scan (reading the directory tree, collecting information on files), not a file, and cannot be skipped: ending the walk would leave the files it has not reached unscanned.' : '')
               : `Elements cannot be skipped for this scan: ${data!.reason}`}
           </p>
         </>
@@ -162,10 +176,10 @@ export function WorkersPanel({ run }: { run: RunSummary }) {
           onConfirm={() => void skip()}
         >
           <p style={{ marginBottom: 'var(--s-3)' }}>THOR stops working on it and carries on with the rest of the scan.</p>
-          {target.levels.length > 1 ? (
+          {choices.length > 1 ? (
             <fieldset className="skipscope">
               <legend className="overline">What to skip</legend>
-              {[...target.levels.keys()].reverse().map((i) => {
+              {[...choices].reverse().map((i) => {
                 const l = target.levels[i]
                 const last = i === target.levels.length - 1
                 return (

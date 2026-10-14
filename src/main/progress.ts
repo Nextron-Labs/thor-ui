@@ -53,7 +53,9 @@ export function parseProgress(obj: any, receivedAt = new Date()): ProgressDetail
       const levels = toLevels(stackEntries(lines, at))
       // A worker with no stack is working on its one element.
       if (levels.length === 0) levels.push({ element: w.Element, startedAt: iso(w.Start) ?? at })
-      return { element: w.Element, startedAt: iso(w.Start) ?? at, action: actionOfWorker(levels), stack, levels }
+      // Every line, in order: the command channel lists the same tasks in the same order, and names the ones it has no element for from these.
+      const raw = lines.map((l) => ({ text: typeof l?.Element === 'string' ? l.Element : '', startedAt: iso(l?.Start) ?? at }))
+      return { element: w.Element, startedAt: iso(w.Start) ?? at, action: actionOfWorker(levels), stack, levels, lines: raw }
     })
   return {
     updatedAt: receivedAt.toISOString(),

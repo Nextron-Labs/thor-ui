@@ -224,15 +224,26 @@ export interface WorkerLevel {
   startedAt: string
   /** What THOR is doing with it right now, e.g. "parse GZIP archive". */
   action?: string
-  /** Skips this element and everything inside it. Only known when it comes from THOR's command channel. */
+  /** Skips this element and everything inside it. Only known when it comes from THOR's command channel. Never set on THOR's own work. */
   taskId?: string
   /** A skip was requested; THOR stops as soon as it can. */
   skipping?: boolean
+  /**
+   * THOR's own work for the scan, with no element attached: reading the directory tree, collecting information on a file, checking a
+   * batch of files. Cancelling it does not skip a file: cancelling the walk ends the walk, so the files not yet reached are never scanned.
+   * `element` then holds what THOR calls the task, or a generic name when that is not known.
+   */
+  internal?: boolean
 }
 
 /** What one worker thread is doing: the outermost container first, the element it is on now last. */
 export interface WorkerSnapshot {
   levels: WorkerLevel[]
+  /**
+   * This thread walks the directory tree (or counts the files first): it queues the files for the others and is not one of the scan
+   * threads. THOR does not say so; it is a stack of tasks of THOR's own that goes down the directories, or says "Walking files under".
+   */
+  walk?: boolean
 }
 
 /** What all busy worker threads are doing right now. */
@@ -261,6 +272,11 @@ export interface WorkerTask {
   stack: string[]
   /** The same as levels of work, from the outermost container to the element being worked on. */
   levels: WorkerLevel[]
+  /**
+   * The lines of the stack as THOR wrote them, one per task, with when each started. The command channel lists the same tasks in the
+   * same order, so a task with no element there can be named by the line at its place whose start is the same.
+   */
+  lines?: { text: string; startedAt: string }[]
 }
 
 /** The latest complete progress record, for the Diagnostics view. */
@@ -324,6 +340,10 @@ export interface RunResources {
 
 /** Launch options that are not part of the scan configuration. */
 export interface LaunchInfo {
+  /** Exact executable, arguments and working directory used at launch. Absent in older manifests. */
+  binary?: string
+  args?: string[]
+  cwd?: string
   /** Socket or pipe THOR was told to connect back to (--command-pipe). */
   commandPipe?: string
   /** CPU limit THOR was started with (--cpu-limit), percent of the whole computer. */
@@ -540,8 +560,8 @@ export interface ScanDraft {
 }
 
 export interface ValidationIssue {
-  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads' | 'license'
+  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads' | 'license' | 'excludes'
   message: string
-  /** Index of the affected evidence directory or mapping, when the issue concerns one entry. */
+  /** Index of the affected evidence directory, mapping or exclusion pattern, when the issue concerns one entry. */
   index?: number
 }

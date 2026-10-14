@@ -23,7 +23,7 @@ import type {
   UsageSeries,
   WorkersSnapshot
 } from '../shared/types'
-import { buildArgs, redactedCommand, runPaths } from './args'
+import { buildArgs, formatCommand, redactedCommand, runPaths } from './args'
 import { CommandChannel } from './command/channel'
 import { detectProtocol } from './command/protocol'
 import { buildDetail, buildReasons, RecordCache } from './detail'
@@ -33,7 +33,7 @@ import { applyProgress, idleProgress, markStale, ProgressReader } from './progre
 import { localPathFor } from './localpath'
 import { JsonlTailer } from './tailer'
 import { findBinary, supportsCommandPipe, supportsProgressOutput } from './thor'
-import { entryOf, snapshotFromProgress, snapshotFromStatus } from './workers'
+import { elementName, entriesOf, snapshotFromProgress, snapshotFromStatus } from './workers'
 import { cpuCores, formatUsageLine, loadUsage, platformSampler, sampleIntervalMs, UsageHistory, type ProcessUsage, type UsageSampler } from './usage'
 
 const ACTIVE: RunState[] = ['Starting', 'Running', 'Finalizing', 'Cancelling']
@@ -113,7 +113,11 @@ export class RunManager extends EventEmitter {
   command(id: string): string | undefined {
     const h = this.runs.get(id)
     if (!h) return
-    return redactedCommand(findBinary(this.getSettings().thorDir) ?? 'thor', h.summary.config, { progressOutput: h.summary.progressFile, ...h.summary.launch })
+    const launch = h.summary.launch
+    if (launch?.binary && launch.args) return formatCommand(launch.binary, launch.args)
+    // A queued scan has only a preview. Older manifests did not save their executable, so do not claim they ran today's THOR.
+    const binary = h.summary.state === 'Queued' ? findBinary(this.getSettings().thorDir) ?? 'thor' : 'thor'
+    return redactedCommand(binary, h.summary.config, { progressOutput: h.summary.progressFile, ...launch })
   }
 
   activeCount() {
@@ -153,7 +157,7 @@ export class RunManager extends EventEmitter {
         // closed, the manifest may predate its peak, so that is read back from the samples.
         if (s.resources) s.resources = { control: 'none', cpuLimit: s.resources.cpuLimit, peakMemoryMiB: s.resources.peakMemoryMiB, sampledAt: s.resources.sampledAt }
         if (wasActive) {
-          const peak = Math.max(0, ...loadUsage(runPaths(s.config).usage).map((p) => p.mem))
+          const peak = loadUsage(runPaths(s.config).usage).reduce((max, p) => Math.max(max, p.mem), s.resources?.peakMemoryMiB ?? 0)
           if (peak > 0) s.resources = { ...(s.resources ?? { control: 'none' }), peakMemoryMiB: peak }
         }
         const h = this.newHandle(s)
@@ -274,6 +278,7 @@ export class RunManager extends EventEmitter {
       }
     } else if (ev.kind === 'info') {
       if (ev.module === 'Report' && ev.message === 'Thor Scan finished') h.sawFinished = true
+      if (ev.module === 'Filescan' && ev.message === 'Finished module') this.checkScanned(h, ev.fields?.scanned_elements, String((obj as { meta?: { time?: unknown } })?.meta?.time ?? new Date().toISOString()))
       if (ev.versions?.thor) {
         s.thorVersion = ev.versions.thor
         s.thorBuild = ev.versions.build
@@ -286,6 +291,27 @@ export class RunManager extends EventEmitter {
       if (isScanModule(ev.module) && !s.progress.reporting) s.progress.phase = ev.module
     }
     this.markDirty(h)
+  }
+
+  /**
+   * A Filescan that looked at no more than the evidence directories themselves says nothing about the evidence, however empty the findings
+   * are. THOR does not complain: it logs "Finished module" with SCANNED_ELEMENTS 0 (or 1, the directory) and reports a clean end. The usual
+   * cause is an exclusion that matches the path of the evidence directory, because THOR matches exclusions against the whole path on this
+   * computer (src/shared/excludes.ts); an empty or unreadable directory does the same.
+   */
+  private checkScanned(h: Handle, scanned: unknown, time: string) {
+    const c = h.summary.config
+    if (typeof scanned !== 'number' || scanned > c.roots.length) return
+    const what = c.roots.length === 1 ? 'the evidence directory' : 'the evidence directories'
+    const patterns = c.excludePaths.length > 0 ? ` This scan had ${c.excludePaths.length === 1 ? 'an exclusion' : `${c.excludePaths.length} exclusions`}: ${c.excludePaths.join('  ')}.` : ''
+    this.addIssue(h, {
+      origin: 'thor',
+      level: 'Warning',
+      module: 'Filescan',
+      message: 'Nothing in the evidence was scanned',
+      detail: `THOR's file scan looked at ${scanned === 0 ? 'nothing' : `${scanned} ${scanned === 1 ? 'element' : 'elements'}`}, no more than ${what} itself. Having no findings then says nothing about the evidence. Usual causes: an exclusion that matches the path of ${what} (THOR matches exclusions against the whole path on this computer, not the original location), an empty directory, or missing access rights (on macOS, Full Disk Access).${patterns}`,
+      time
+    })
   }
 
   private addIssue(h: Handle, row: Omit<IssueRow, 'seq'>) {
@@ -368,12 +394,25 @@ export class RunManager extends EventEmitter {
     h.summary.progressFile = useProgress ? runPaths(cfg).progress : undefined
     // THOR starts with the CPU limit the budget stands for, so it is right from the first second; the channel changes it later.
     const launch = { commandPipe: channel?.path, cpuLimit: this.ceiling() }
-    h.summary.launch = launch
+    const args = buildArgs(cfg, { progressOutput: h.summary.progressFile, ...launch })
+    h.summary.launch = { ...launch, binary: bin, args, cwd: thorDir }
     h.summary.resources = { control: channel ? 'connecting' : 'none', cpuLimit: launch.cpuLimit, ...(controlNote ? { controlNote } : {}) }
+    this.persist(h)
     const out = fs.createWriteStream(runPaths(cfg).stdout, { flags: 'a' })
     let child: ChildProcess
+    out.on('error', (e) => {
+      // A failed output file must not leave either pipe paused or turn a disk problem into an uncaught main-process error.
+      child?.stdout?.unpipe(out)
+      child?.stderr?.unpipe(out)
+      child?.stdout?.resume()
+      child?.stderr?.resume()
+      this.addIssue(h, { origin: 'launcher', level: 'Error', message: `Could not save THOR's process output: ${e.message}`, time: new Date().toISOString() })
+      // The last buffered write can fail after the process and log have already been finalized.
+      if (h.summary.state === 'Completed') this.setState(h, 'Completed with issues')
+      else this.persist(h)
+    })
     try {
-      child = spawn(bin, buildArgs(cfg, { progressOutput: h.summary.progressFile, ...launch }), {
+      child = spawn(bin, args, {
         cwd: thorDir,
         stdio: ['ignore', 'pipe', 'pipe'],
         // The key and certificate for the command channel go to THOR in its environment, as the ThorCommand library does.
@@ -663,7 +702,13 @@ export class RunManager extends EventEmitter {
     // Look the task up again: a stale id must not skip something else, and the record needs what THOR knows right now.
     const stack = status.workerTasks.find((s) => s.some((t) => t.id === taskId))
     if (!stack) return { ok: false, error: 'THOR has already finished with this element.' }
-    const levels = toLevels(stack.map(entryOf))
+    // A task with no element is THOR's own work (the walk through the directory tree, collecting information on a file, checking a
+    // batch of files). Cancelling it does not skip a file: cancelling the walk, for instance, ends it, and the files it had not
+    // reached are never scanned. The panel does not offer it; this is the same rule for any other caller.
+    if (elementName(stack.find((t) => t.id === taskId)?.element) === undefined) {
+      return { ok: false, error: 'That is a task of THOR’s own (reading the directory tree, collecting information on files), not an element. Cancelling it could end the scan early, so it cannot be skipped.' }
+    }
+    const levels = toLevels(entriesOf(stack))
     const index = levels.findIndex((l) => l.taskId === taskId)
     if (index < 0) return { ok: false, error: 'That is a step on an element, not an element.' }
     if (levels.slice(0, index + 1).some((l) => l.taskId && h.skipRequested.has(l.taskId))) return { ok: false, error: 'This element is already being skipped.' }
@@ -747,7 +792,16 @@ export class RunManager extends EventEmitter {
         if (!stopping) child.kill()
       })
     } else child.kill(process.platform === 'win32' ? undefined : 'SIGINT')
-    h.killTimer = setTimeout(() => h.child?.kill('SIGTERM'), 15_000)
+    const stillRunning = () => h.child === child && child.exitCode === null && child.signalCode === null
+    h.killTimer = setTimeout(() => {
+      if (!stillRunning()) return
+      child.kill('SIGTERM')
+      h.killTimer = setTimeout(() => {
+        if (!stillRunning()) return
+        this.addIssue(h, { origin: 'process', level: 'Warning', message: 'THOR did not respond to cancellation and had to be force-terminated. Partial results may be incomplete.', time: new Date().toISOString() })
+        child.kill('SIGKILL')
+      }, 5000)
+    }, 15_000)
   }
 
   cancelAll() {

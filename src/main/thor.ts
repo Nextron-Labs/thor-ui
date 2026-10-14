@@ -136,12 +136,14 @@ async function probeRun(bin: string, thorDir: string, args: string[], extra: str
     const licenses: LicenseInfo[] = []
     const messages: { level: string; message: string }[] = []
     const unavailable: string[] = []
+    let finished = false
     const logged = fs.existsSync(json)
     if (logged) {
       for (const line of fs.readFileSync(json, 'utf8').split('\n')) {
         if (!line.trim()) continue
         try {
           const o = JSON.parse(line)
+          if (o.type === 'THOR message' && o.meta?.module === 'Report' && o.message === 'Thor Scan finished') finished = true
           const f = o.fields?.file
           if (o.message === 'License file found' && f) {
             licenses.push({ path: f.path, type: f.type, owner: f.owner, expires: f.expires, valid: !!f.valid, reason: f.reason })
@@ -159,7 +161,15 @@ async function probeRun(bin: string, thorDir: string, args: string[], extra: str
       messages.push({ level: 'Error', message: run.out.trim().split('\n')[0].slice(0, 300) })
     }
     const busy = messages.some((m) => m.level === 'Error' && ALREADY_RUNNING.test(m.message))
-    return { ok: logged && !busy && !messages.some((m) => m.level === 'Error' && /licen/i.test(m.message)), busy, licenses, messages, unavailable }
+    if (!busy && !messages.some((m) => m.level === 'Error') && (run.code !== 0 || !finished)) {
+      messages.push({
+        level: 'Error',
+        message: run.code !== 0
+          ? `THOR's license check exited with ${run.code === null ? 'a signal or process error' : `code ${run.code}`}${run.out.trim() ? `: ${run.out.trim().split('\n')[0].slice(0, 300)}` : '.'}`
+          : "THOR's license check did not log successful scan completion."
+      })
+    }
+    return { ok: run.code === 0 && logged && finished && !busy && !messages.some((m) => m.level === 'Error'), busy, licenses, messages, unavailable }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

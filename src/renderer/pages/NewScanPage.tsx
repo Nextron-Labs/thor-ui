@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { hasAdvancedValues, isEmptyForm, type ScanForm } from '../../shared/scanForm'
 import { DEEP_FILE_SIZE_LIMIT, SIZE_LIMIT_HELP } from '../../shared/sizelimit'
 import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
+import { unavailableReason } from '../../shared/mode'
 import { versionWarning } from '../../shared/version'
 import { hrefFor, navigate } from '../lib/router'
 import { readScanForm, writeScanForm } from '../lib/scanForm'
@@ -11,6 +12,7 @@ import { Banner } from '../ui/Banner'
 import { Button, LinkButton } from '../ui/Button'
 import { Checkbox, Field } from '../ui/Field'
 import { Ic } from '../ui/Ic'
+import { Unavailable } from '../ui/Unavailable'
 
 const trimSep = (p: string) => p.replace(/[\\/]+$/, '').toLowerCase()
 /** Display hint only; the real checks run in the main process. */
@@ -25,17 +27,11 @@ const isScanned = (current: string, roots: string[]) => {
 /** Explains why this form lacks the lab features, and what the scan does instead. */
 function FileScanNotice() {
   const { scanner } = useLab()
-  const caps = scanner?.capabilities
-  const missing = [
-    caps && !caps.pathRemap && 'the original locations of the evidence',
-    caps && !caps.hostname && 'the host name of the source system in the results',
-    caps && !caps.auditTrail && 'the audit trail'
-  ].filter(Boolean)
   return (
     <div style={{ marginBottom: 'var(--s-4)' }}>
       <Banner tone="info" title="File scan mode" actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>About this license</LinkButton>}>
         {scanner?.lite ? 'THOR Lite does' : 'The license in the THOR folder does'} not include Forensic Lab mode. THOR scans the evidence directories as ordinary folders, with the settings lab mode uses, and the scans
-        run one at a time. {missing.length > 0 ? `Not available: ${missing.join(', ')}.` : ''}
+        run one at a time. What that leaves out is shown switched off below, with what it needs.
       </Banner>
     </div>
   )
@@ -45,6 +41,9 @@ export function NewScanPage() {
   const lab = useLab()
   const { settings, scanner, license, capabilities, runs } = lab
   const view = useLicenseView()
+  const hostnameOff = unavailableReason('hostname', scanner)
+  const mappingOff = unavailableReason('pathRemap', scanner)
+  const auditOff = unavailableReason('auditTrail', scanner)
   const vwarn = scanner?.ok ? versionWarning(scanner.version, scanner.lite ? 'THOR Lite' : 'THOR') : undefined
   const cores = capabilities.cpuCores
   // Without lab mode scans run one at a time: this one waits for those that are running or already waiting.
@@ -140,8 +139,14 @@ export function NewScanPage() {
     else {
       setIssues(r.issues)
       if (r.issues.some((i) => i.field === 'sourceHostname')) hostRef.current?.focus()
+      // The exclusions are in the Advanced section, which would otherwise hide what is wrong.
+      if (r.issues.some((i) => i.field === 'excludes')) setAdvanced(true)
     }
   }
+
+  // Every pattern that would make THOR skip the evidence directory has its own issue; the field shows the first and counts the others.
+  const excludeIssues = issues.filter((i) => i.field === 'excludes')
+  const excludeError = excludeIssues.length === 0 ? undefined : excludeIssues.length === 1 ? excludeIssues[0].message : `${excludeIssues[0].message} ${excludeIssues.length - 1} more of the patterns have the same problem.`
 
   const problemCount = issues.length + (threadsOk ? 0 : 1)
   const rootsForMap = roots.map((r) => r.trim()).filter(Boolean)
@@ -183,7 +188,7 @@ export function NewScanPage() {
           </Banner>
         </div>
       )}
-      {view.mode === 'filescan' && !blocked && <FileScanNotice />}
+      {(view.mode === 'filescan' || (view.mode === undefined && view.lite)) && !blocked && <FileScanNotice />}
 
       <section className="section" aria-labelledby="sec-source">
         <div className="section__head">
@@ -194,9 +199,14 @@ export function NewScanPage() {
         <Field
           label={view.hostname ? 'Source host name or evidence label' : 'Name for this scan'}
           help={
-            view.hostname
-              ? 'Written into this scan’s results, for example WKS001. Your workstation’s own name is never used.'
-              : `Shown in this application only, for example WKS001. With this license THOR cannot write it into the results, which carry the name of this computer (${scanner?.workstationHostname ?? 'this workstation'}).`
+            hostnameOff ? (
+              <>
+                <span>Shown in this application only, for example WKS001. The results carry the name of this computer ({scanner?.workstationHostname ?? 'this workstation'}).</span>
+                <Unavailable>{hostnameOff}</Unavailable>
+              </>
+            ) : (
+              'Written into this scan’s results, for example WKS001. Your workstation’s own name is never used.'
+            )
           }
           error={issues.find((i) => i.field === 'sourceHostname')?.message}
         >
@@ -240,7 +250,6 @@ export function NewScanPage() {
         </div>
       </section>
 
-      {view.pathRemap && (
       <section className="section" aria-labelledby="sec-map">
         <div className="section__head">
           <h2 className="h2" id="sec-map">
@@ -248,8 +257,14 @@ export function NewScanPage() {
           </h2>
           <p className="meta">Tells THOR where a directory was on the source system, so findings show paths like C:\Windows instead of the mount path. A mapping never adds a directory to the scan.</p>
         </div>
-        {mappings.length === 0 && <p className="muted">No mapping. Findings show paths as they appear on this workstation.</p>}
-        {mappings.map((m, i) => {
+        {mappingOff && (
+          <p className="muted">
+            <Unavailable>{mappingOff}</Unavailable>
+          </p>
+        )}
+        {view.pathRemap && mappings.length === 0 && <p className="muted">No mapping. Findings show paths as they appear on this workstation.</p>}
+        {/* Mappings kept from an earlier scan are not shown, and not sent, while the license cannot use them. */}
+        {(view.pathRemap ? mappings : []).map((m, i) => {
           const scanned = isScanned(m.current, rootsForMap)
           const e = err('mappings', i)
           return (
@@ -287,19 +302,21 @@ export function NewScanPage() {
             <option key={r} value={r} />
           ))}
         </datalist>
-        {groupErr('mappings').map((i, k) => (
+        {view.pathRemap && groupErr('mappings').map((i, k) => (
           <div className="field__error" key={k} role="alert">
             <Ic as={CircleAlert} size={14} />
             {i.message}
           </div>
         ))}
         <div>
-          <Button size="sm" icon={Plus} onClick={() => setMappings([...mappings, { current: rootsForMap.length === 1 ? rootsForMap[0] : '', original: '' }])}>
-            Add original location
-          </Button>
+          {/* The tooltip sits on the wrapper: a switched-off button gets no pointer events. */}
+          <span title={mappingOff} style={{ display: 'inline-block' }}>
+            <Button size="sm" icon={Plus} disabled={!view.pathRemap} onClick={() => setMappings([...mappings, { current: rootsForMap.length === 1 ? rootsForMap[0] : '', original: '' }])}>
+              Add original location
+            </Button>
+          </span>
         </div>
       </section>
-      )}
 
       <section className="section" aria-labelledby="sec-results">
         <div className="section__head">
@@ -360,17 +377,22 @@ export function NewScanPage() {
             <Field label="File size limit" optional help={SIZE_LIMIT_HELP}>
               {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder={`${DEEP_FILE_SIZE_LIMIT} (default)`} />}
             </Field>
-            <Field label="Exclude paths" optional help="Regular expressions matched against the original path, one per line. Exclusions reduce coverage and are recorded with the scan.">
+            <Field
+              label="Exclude paths"
+              optional
+              help="Regular expressions, one per line, matched without regard to case against the whole path of every file and directory as it is on this computer (not the original location), with / or \ as the separator: \\Windows\\ finds /Windows/ too. A pattern that also matches the evidence directory itself excludes everything. Exclusions reduce coverage and are recorded with the scan."
+              error={excludeError}
+            >
               {(p) => <textarea {...p} className="textarea" rows={3} value={excludes} onChange={(e) => setExcludes(e.target.value)} spellCheck={false} />}
             </Field>
-            {view.auditTrail && (
-              <Checkbox
-                checked={audit}
-                onChange={setAudit}
-                label="Write an audit trail"
-                help="Records every assessment, including clean files. Needs roughly 400 MB to 8 GB of disk space per scanned system. The default comes from Settings."
-              />
-            )}
+            <Checkbox
+              checked={view.auditTrail && audit}
+              onChange={setAudit}
+              disabled={!view.auditTrail}
+              title={auditOff}
+              label="Write an audit trail"
+              help={auditOff ? <Unavailable>{auditOff}</Unavailable> : 'Records every assessment, including clean files. Needs roughly 400 MB to 8 GB of disk space per scanned system. The default comes from Settings.'}
+            />
           </div>
         )}
       </section>

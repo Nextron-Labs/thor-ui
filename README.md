@@ -12,6 +12,10 @@ https://github.com/user-attachments/assets/c2771cc7-400c-45b5-8f4c-e29f140583c3
 
 A five-minute tour (no sound): a Windows 11 disk image is mounted read-only and scanned with real THOR through the app. Nothing is mocked.
 
+How THOR UI, THOR and THOR Lite play together (an 84-second animation, no sound; the data in it is illustrative):
+
+https://github.com/user-attachments/assets/3b411505-d6d8-4e44-9d2b-2e448443963d
+
 ## Why use it instead of the command line?
 
 THOR on the command line is powerful, but a forensic lab run is long, and while it runs the console tells you little: lines scroll past, the findings are in a log you have to open or grep, and you cannot tell what the scanner is busy with or whether it is stuck. Running several images in parallel means several terminals competing for the same CPU. This app keeps THOR doing the scanning and adds what the console cannot give you:
@@ -122,7 +126,7 @@ Upgrade always passes `--version ^11.0.0-0`. Without it thor-util takes the newe
 Both buttons are off while a scan runs, and the app refuses to start a scan while thor-util works, because it replaces files a scan uses. *Stop* ends thor-util; run it again to finish. The buttons are also there when THOR in the folder does not start, since an upgrade is then the repair. In a THOR Lite folder the program is `thor-lite-util`; the app finds it through the package manifest. The owner of the license, which thor-util names in its output, is not shown.
 
 ## THOR Lite and licenses without lab mode
-What the license covers decides how the app starts THOR. THOR checks its license against the flags it is started with and refuses a flag the license does not include ("The current license type doesn't allow lab mode scans. Only the Forensic Lab license supports this feature."), so the app asks THOR itself, once per THOR folder and set of license files, with small probe scans of an empty folder. A Forensic Lab license accepts `--lab`, `--overwrite-hostname` and `--path-remap` together, which takes one start. When THOR refuses, each flag is tried on its own, and a plain file scan shows that scanning works at all; refusals cost nothing, so checking THOR Lite takes one start (about 8 seconds). **Settings → License** lists the result with THOR's own reasons.
+What the license covers decides how the app starts THOR. THOR checks its license against the flags it is started with and refuses a flag the license does not include ("The current license type doesn't allow lab mode scans. Only the Forensic Lab license supports this feature."), so the app asks THOR itself, once per THOR folder and set of license files, with small probe scans of an empty folder. A Forensic Lab license accepts `--lab`, `--overwrite-hostname` and `--path-remap` together, which takes one start. When THOR refuses, each flag is tried on its own, and a plain file scan shows that scanning works at all; refusals cost nothing, so checking THOR Lite takes one start (about 8 seconds). **Settings → License** lists the result with THOR's own reasons. Until THOR has answered (those first seconds, or while another THOR scan holds its lock), THOR Lite is already treated as what it is, without the options below; THOR's answer replaces that assumption as soon as it is there.
 
 | | Forensic Lab license | THOR Lite, or any license without lab mode |
 | --- | --- | --- |
@@ -132,6 +136,8 @@ What the license covers decides how the app starts THOR. THOR checks its license
 | Original locations of a mounted image | yes (`--path-remap`) | no. Findings show the paths as they are on this computer; *Source operating system* (`--target-os`) still applies the path style and excludes of Windows or Linux |
 | Audit trail | yes (Settings) | not part of THOR Lite |
 | Findings, progress, activity, CPU and memory, CSV, HTML and text report | yes | yes |
+
+What the license lacks is not hidden. New scan and Settings show those options switched off, each with a line saying what it needs (for THOR Lite: the full THOR with a Forensic Lab license, and for the audit trail the full THOR) and the same text as a tooltip. Each ends with a *Get started* link to [nextron-systems.com/get-started](https://www.nextron-systems.com/get-started/) (a contact form; it also points to the free products), which opens in your browser. It is the only address the app opens: the window refuses to open or visit any other (`src/shared/links.ts`). A mapping or an audit trail choice kept from an earlier scan is not sent while it is switched off, and comes back with a license that allows it.
 
 Without a Forensic Lab license the app therefore scans folders the way the manual describes for that case, and a scan shows its mode under *Configuration*. THOR Lite is recognized from the `docs/manifest.yml` of its package (`lite: true`, which also names the executable) or, without one, from an executable called `thor-lite-…`. Checked with THOR Lite and the full build, 11.0.0-rc.1 and 11.0.0-dev.261013080655, on macOS (Apple silicon); the Lite packages for Windows and Linux have not been tried yet. The measurements are in [docs/integration-note.md](docs/integration-note.md).
 
@@ -230,6 +236,10 @@ The version warning: `scripts/capture-version.mjs` (a stand-in THOR that reports
 The memory of the New scan form: `scripts/e2e-newscan.mjs` (the entries survive leaving the page and restarting the app, Clear form, damaged storage, and a license without lab mode that has no use for the mappings; THOR's answers are stand-ins, so no real THOR is needed and no scan is started).
 
 The logo at the start: `scripts/e2e-splash.mjs` (it is in the middle of the window, plays the logo video once, about five seconds, fades out; a click or a key skips it; scripts that drive the window do not get it; no real THOR is needed).
+
+Exclusions and evidence paths: `scripts/e2e-excludes.mjs` (a pattern that matches the evidence directory is refused before the start, the command shows the patterns as typed, a folder name with a comma reaches THOR quoted, a file scan that looked at nothing is a scan issue; a stand-in scanner, no real THOR needed). What THOR does with these flags was measured with the real thing and is in [docs/integration-note.md](docs/integration-note.md).
+
+The Activity tab: `scripts/e2e-activity.mjs` (the list of threads is the last section, below the charts; THOR's own work such as reading the directory tree is called an internal task, has no Skip and is not counted as a scan thread; a thread opening an archive skips the archive; a stand-in scanner, no real THOR needed).
 
 Against THOR Lite: `scripts/e2e-lite.mjs` (license check, forms, a long scan with a second one queued behind it, results; pointed at a full THOR folder it does the same in lab mode) and `scripts/capture-lite.mjs` (the Lite screenshots above).
 

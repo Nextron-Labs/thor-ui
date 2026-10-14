@@ -3,6 +3,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { excludeIssues } from '../shared/excludes'
+import { isOpenableLink } from '../shared/links'
 import { clampThreads } from '../shared/resources'
 import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
@@ -125,6 +127,8 @@ async function prepare(draft: ScanDraft) {
       issues.push({ field: 'roots', message: `Not readable: ${r.path}` })
     }
   }
+  // An exclusion that matches the evidence directory itself leaves THOR nothing to scan, and it says nothing about that.
+  issues.push(...excludeIssues(draft.excludePaths, roots.map((r) => ({ path: r.path, real: real(r.path) }))))
   // A thread count chosen for this scan is used as given; without one, the scan gets the CPU budget. More threads than cores can
   // help on slow storage, so this only guards against nonsense.
   const manual = draft.threads
@@ -200,7 +204,11 @@ async function createWindow() {
       sandbox: true
     }
   })
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  // A link opens in the person's browser only when it is one this application offers (shared/links.ts); a page never gets a window of its own.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isOpenableLink(url)) shell.openExternal(url).catch(() => undefined)
+    return { action: 'deny' }
+  })
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   // The page shows the logo at the start when its address says so (ui/Splash.tsx).
   const splash = splashEnabled(process.env, !!smoke)

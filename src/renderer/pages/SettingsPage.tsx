@@ -16,7 +16,8 @@ import { formatBytes } from '../../shared/format'
 import { useAsync } from '../lib/useAsync'
 import { ageText, signatureInfo } from '../lib/signatures'
 import { isActive } from '../lib/runs'
-
+import { unavailableReason } from '../../shared/mode'
+import { Unavailable } from '../ui/Unavailable'
 
 /** Worst case the THOR manual gives for one scanned system. */
 const AUDIT_MAX_BYTES = 8 * 1024 ** 3
@@ -166,6 +167,8 @@ export function SettingsPage() {
   const lab = useLab()
   const { settings, scanner, license, capabilities } = lab
   const view = useLicenseView()
+  const auditOff = unavailableReason('auditTrail', scanner)
+  const concurrencyOff = unavailableReason('concurrency', scanner)
   const [thorDir, setThorDir] = useState(settings.thorDir)
   const [resultsDir, setResultsDir] = useState(settings.resultsDir)
   const [maxConcurrent, setMaxConcurrent] = useState(String(settings.maxConcurrent))
@@ -342,29 +345,31 @@ export function SettingsPage() {
       </Section>
 
       <Section title="Audit trail" hint="A very detailed record of everything THOR assessed. Off unless you turn it on.">
-        {!view.auditTrail ? (
-          <Banner tone="info" title="Not part of this license">
-            {scanner?.lite ? 'THOR Lite' : 'The license in the THOR folder'} does not write an audit trail, so there is nothing to switch on. Scans still produce the JSON log, the HTML report and the CSV of file hashes.
-          </Banner>
-        ) : (
-        <>
         <Checkbox
-          checked={auditTrail}
+          checked={view.auditTrail && auditTrail}
           onChange={setAuditTrail}
+          disabled={!view.auditTrail}
+          title={auditOff}
           label={<strong>Write an audit trail for every scan</strong>}
-          help="Records every assessment THOR makes, including files and objects without any finding, and how they relate to each other, for example which archive a file was unpacked from. A scan can still be started with or without it from the New scan page."
+          help={
+            auditOff ? (
+              <Unavailable>{auditOff} Scans still produce the JSON log, the HTML report and the CSV of file hashes.</Unavailable>
+            ) : (
+              'Records every assessment THOR makes, including files and objects without any finding, and how they relate to each other, for example which archive a file was unpacked from. A scan can still be started with or without it from the New scan page.'
+            )
+          }
         />
-        <Banner tone={auditTrail ? 'warning' : 'info'} title="It needs a lot of disk space">
-          Expect roughly 400 MB to 8 GB for each scanned system, in addition to the other results. It is saved as audit.jsonl.gz in the scan’s results folder.
-          {free.data !== undefined && (
-            <>
-              {' '}
-              The results folder has <strong>{formatBytes(free.data)}</strong> free
-              {auditTrail && lowSpace ? `, less than ${formatBytes(AUDIT_MAX_BYTES * together)}, which is what ${together > 1 ? 'the largest scans running together' : 'the largest scan'} can need.` : '.'}
-            </>
-          )}
-        </Banner>
-        </>
+        {view.auditTrail && (
+          <Banner tone={auditTrail ? 'warning' : 'info'} title="It needs a lot of disk space">
+            Expect roughly 400 MB to 8 GB for each scanned system, in addition to the other results. It is saved as audit.jsonl.gz in the scan’s results folder.
+            {free.data !== undefined && (
+              <>
+                {' '}
+                The results folder has <strong>{formatBytes(free.data)}</strong> free
+                {auditTrail && lowSpace ? `, less than ${formatBytes(AUDIT_MAX_BYTES * together)}, which is what ${together > 1 ? 'the largest scans running together' : 'the largest scan'} can need.` : '.'}
+              </>
+            )}
+          </Banner>
         )}
       </Section>
 
@@ -378,7 +383,7 @@ export function SettingsPage() {
             {(p) => <input {...p} className="input input--num" inputMode="numeric" value={threadBudget} onChange={(e) => setThreadBudget(e.target.value)} />}
           </Field>
           {view.oneAtATime ? (
-            <Field label="Maximum concurrent scans" help="Without a Forensic Lab license THOR runs one scan at a time. Further scans wait in the queue.">
+            <Field label="Maximum concurrent scans" title={concurrencyOff} help={<Unavailable>{concurrencyOff} Further scans wait in the queue.</Unavailable>}>
               {(p) => <input {...p} className="input input--num" inputMode="numeric" value="1" disabled readOnly />}
             </Field>
           ) : (

@@ -71,7 +71,6 @@ export function ActivityTab({ run }: { run: RunSummary }) {
   return (
     <div className="tabscroll">
       <div className="tabcols">
-        {live && <WorkersPanel run={run} />}
         <section>
           <h2 className="h2" style={{ marginBottom: 8 }}>
             Threads and CPU
@@ -256,6 +255,9 @@ export function ActivityTab({ run }: { run: RunSummary }) {
             </>
           )}
         </section>
+
+        {/* Last: this list changes its length all the time, and everything below it would move with it, while the charts keep their height. */}
+        {live && <WorkersPanel run={run} />}
       </div>
     </div>
   )
