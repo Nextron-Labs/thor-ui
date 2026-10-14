@@ -62,9 +62,11 @@ describe('thor-util', () => {
     expect(findThorUtil(dir)).toBe(path.join(dir, 'thor-lite-util'))
   })
   it('is found by its usual names when there is no manifest, and missing when the folder has none', () => {
-    const dir = withFiles(['thor-util'])
-    expect(findThorUtil(dir)).toBe(path.join(dir, 'thor-util'))
-    expect(findThorUtil(withFiles(['thor-lite-util']))).toMatch(/thor-lite-util$/)
+    // The Windows packages carry .exe files.
+    const exe = (n: string) => (process.platform === 'win32' ? `${n}.exe` : n)
+    const dir = withFiles([exe('thor-util')])
+    expect(findThorUtil(dir)).toBe(path.join(dir, exe('thor-util')))
+    expect(findThorUtil(withFiles([exe('thor-lite-util')]))).toMatch(/thor-lite-util(\.exe)?$/)
     expect(findThorUtil(withFiles(['thor-macosx']))).toBeUndefined()
   })
 })
