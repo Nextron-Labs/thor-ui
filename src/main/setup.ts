@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import type { SetupPick, SetupProgress, SetupResult } from '../shared/types'
 import { downloadLicense, issueLicense, SetupError, type PortalClient } from './portal'
 import { findBinary, writeDownloadRecord } from './thor'
@@ -17,6 +18,48 @@ interface Where {
   development?: boolean
   onProgress?: (p: SetupProgress) => void
   signal?: AbortSignal
+  /** How often and how far apart a folder that Windows will not move is tried again. A hook for tests; the defaults suit the application. */
+  moveRetry?: { attempts?: number; pauseMs?: number }
+}
+
+/** What Windows answers when it cannot move a folder at the moment. */
+const FOLDER_LOCKED = new Set(['EPERM', 'EBUSY', 'EACCES'])
+
+interface MoveOptions {
+  platform: NodeJS.Platform
+  signal?: AbortSignal
+  /** Said to the user when the folder stays locked. */
+  locked: string
+  attempts?: number
+  pauseMs?: number
+}
+
+/**
+ * Moves a folder. Windows refuses while something still holds a file inside it (antivirus scanning what was just written, the
+ * search indexer, a window open in the folder) and lets go within seconds, which is why npm and Vite try again. So there the move is
+ * retried for about fifteen seconds before it counts as failed. Elsewhere these errors are real and the first one is final.
+ */
+export async function moveFolder(from: string, to: string, o: MoveOptions): Promise<void> {
+  const { platform, signal, locked, attempts = 12, pauseMs = 250 } = o
+  for (let attempt = 1; ; attempt++) {
+    try {
+      fs.renameSync(from, to)
+      return
+    } catch (e: any) {
+      if (platform !== 'win32' || !FOLDER_LOCKED.has(e?.code)) throw e
+      if (attempt >= attempts) throw new SetupError(`${locked} (${e.code})`)
+      await delay(Math.min(pauseMs * attempt, 2000), undefined, { signal })
+    }
+  }
+}
+
+/** Housekeeping: a file that antivirus still holds must neither fail a setup that worked nor hide why one failed. */
+function removeQuietly(dir: string) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  } catch {
+    /* it stays behind, hidden, in the application's data folder */
+  }
 }
 
 /** Downloads and unpacks into a sibling staging folder; the selected folder changes only after setup succeeds. */
@@ -59,24 +102,30 @@ async function placeLicenseAndProgram(o: Where, lic: { name: string; data: Buffe
     // Preserve extra files from a previous setup attempt without letting them replace the freshly downloaded package or license.
     if (fs.existsSync(dest)) fs.cpSync(dest, staged, { recursive: true, force: false })
     o.signal?.throwIfAborted()
+    const move = { platform: o.platform, ...o.moveRetry }
     if (fs.existsSync(dest)) {
-      fs.renameSync(dest, backup)
+      await moveFolder(dest, backup, { ...move, signal: o.signal, locked: `Windows would not replace the existing THOR folder ${dest}: something still holds a file in it (THOR itself, antivirus, the search indexer or an open window). Close it and try again.` })
       backupHeld = true
     }
     try {
-      fs.renameSync(staged, dest)
+      await moveFolder(staged, dest, { ...move, signal: o.signal, locked: `Windows would not put the new THOR folder in place at ${dest}: something still holds files in it (antivirus or the search indexer). Try again in a moment.` })
       backupHeld = false
-    } catch (e) {
+    } catch (e: any) {
       if (backupHeld) {
-        fs.renameSync(backup, dest)
-        backupHeld = false
+        try {
+          // Not cancellable: the previous folder goes back whatever happens.
+          await moveFolder(backup, dest, { ...move, locked: 'Windows would not give the previous THOR folder back' })
+          backupHeld = false
+        } catch {
+          throw new SetupError(`THOR could not be installed (${e?.message ?? e}), and the previous THOR folder could not be put back. It is kept in ${backup}.`)
+        }
       }
       throw e
     }
     return { thorDir: o.thorDir, licenseFile, program: record }
   } finally {
     // If rolling back failed, leave the previous folder recoverable instead of removing the only copy.
-    if (!backupHeld) fs.rmSync(tmp, { recursive: true, force: true })
+    if (!backupHeld) removeQuietly(tmp)
   }
 }
 
