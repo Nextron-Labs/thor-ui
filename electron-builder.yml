@@ -15,7 +15,7 @@ compression: maximum
 electronLanguages: [en-US] # the UI is English; drops ~55 locale packs
 publish: null # CI uploads the artifacts itself; electron-builder never publishes
 
-# ZIP archives: thor-ui-<version>-<os>-<arch>.zip. The single executables below carry no version or platform in their names.
+# A release carries ZIP archives only: thor-ui-<version>-<os>-<arch>.zip (docs/releasing.md says why there is no single file).
 artifactName: thor-ui-${version}-${os}-${arch}.${ext}
 
 extraResources:
@@ -33,22 +33,16 @@ electronFuses:
   onlyLoadAppFromAsar: true
   resetAdHocDarwinSignature: true # keeps unsigned arm64 builds launchable after the fuses are flipped
 
-# ---- Windows: a single portable .exe (self-extracting) and a zip of the unpacked folder
+# ---- Windows: a zip of the unpacked folder
 win:
-  executableName: thor-ui # thor-ui.exe in the zip, and the program the portable exe starts
+  executableName: thor-ui # thor-ui.exe in the zip
   target:
-    - { target: portable, arch: [x64] }
     - { target: zip, arch: [x64] }
-portable:
-  artifactName: thor-ui.exe
 
-# ---- Linux: AppImage (single file) and a zip of the unpacked folder
-appImage:
-  artifactName: thor-ui.AppImage
+# ---- Linux: a zip of the unpacked folder
 linux:
-  executableName: thor-ui # also the program inside the AppImage and the zip
+  executableName: thor-ui # the program in the zip
   target:
-    - { target: AppImage, arch: [x64] }
     - { target: zip, arch: [x64] }
   category: Utility
 

@@ -8,10 +8,15 @@ before a draft release is published.
 
 | Platform | Artifacts | Notes |
 | --- | --- | --- |
-| Windows x64 | `thor-ui.exe`, `thor-ui-<v>-win-x64.zip` | The `.exe` is one self-extracting file that unpacks to a temp folder on every start (a few seconds slower; some antivirus products flag it). The `.zip` is the unpacked app: extract it into its own folder. |
-| Linux x64 | `thor-ui.AppImage`, `thor-ui-<v>-linux-x64.zip` | The AppImage is one file: `chmod +x` and run (FUSE 2, or `APPIMAGE_EXTRACT_AND_RUN=1`). The `.zip` is the unpacked app: extract it into its own folder and run `thor-ui`. |
+| Windows x64 | `thor-ui-<v>-win-x64.zip` | The unpacked app: extract it into its own folder and run `thor-ui.exe`. |
+| Linux x64 | `thor-ui-<v>-linux-x64.zip` | The unpacked app: extract it into its own folder and run `thor-ui`. |
 | macOS arm64 | `thor-ui-<v>-mac-arm64.zip` | Contains `THOR UI.app`. |
 | all | `SHA256SUMS.txt`, build-provenance attestation | Verify downloads before use. |
+
+Releases up to 0.3.2 also carried two single files, `thor-ui.exe` (a self-extracting portable executable that unpacks to a temp folder
+on every start, a few seconds slower, and that some antivirus products flag) and `thor-ui.AppImage` (needs FUSE 2). They were dropped so
+that every system has one kind of download. `src/main/paths.ts` still finds the data folder when the app is started from either, so a
+target for them can be added back in `electron-builder.yml` and in `release.yml` (the smoke test takes the path of any executable).
 
 THOR itself is not bundled: the analyst points the app at their own THOR folder in Settings. Adding more targets (Windows/Linux
 arm64, macOS x64) is a one-line change in `electron-builder.yml` and the matrix in `release.yml`; THOR's binary names are the
@@ -27,8 +32,9 @@ A packaged build keeps **everything beside the application**, in a `ThorLabData`
   the whole folder can be copied to another drive or get a new drive letter and everything still resolves; earlier runs are
   restored from wherever their folder now lives
 
-"Beside the application" means: the folder of the portable `.exe` (Windows), of the `.AppImage` file or unpacked executable
-(Linux), or of the `.app` bundle (macOS). Consequences:
+"Beside the application" means: the folder of the unpacked executable (Windows, Linux) or of the `.app` bundle (macOS). Someone who
+used a single file of an earlier release moves the `ThorLabData` folder that was beside it into the folder of the unpacked app.
+Consequences:
 
 - The location must be writable. If it is not, the app says so and quits instead of silently writing to the profile.
 - macOS: do not run the app straight from the download. Gatekeeper runs quarantined apps from a read-only temporary copy; move
@@ -49,8 +55,7 @@ restoring a run, a read-only location, and no files left in `~/Library`. Not yet
    the same path as a tag build, signing included when the secrets exist, and releases nothing. Wait for it to pass. Its last job (checksums,
    attestation, draft release) runs only for a tag, so the tag itself is the first run of that job.
 3. Tag the commit on `main` and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
-4. `release.yml` builds each platform on its own OS, runs the tests, **launches every package** (`scripts/smoke-test.mjs`, including the shipped single
-   files), uploads the artifacts and drafts a GitHub Release with the notes, the assets and `SHA256SUMS.txt`.
+4. `release.yml` builds each platform on its own OS, runs the tests, **launches every package** (`scripts/smoke-test.mjs`), uploads the artifacts and drafts a GitHub Release with the notes, the assets and `SHA256SUMS.txt`.
 5. Do the validation below on real machines. Publish the draft only afterwards (mark it a pre-release if it should not become "latest").
 
 `workflow_dispatch` builds the same artifacts without creating a release (download them from the run).
@@ -97,23 +102,21 @@ npx electron-builder --dir -c.electronFuses.enableNodeCliInspectArguments=true -
 node scripts/portable-check.mjs "/tmp/unfused/mac-arm64/THOR UI.app/Contents/MacOS/THOR UI"
 ```
 
-Cross-building from macOS works for the Linux `zip` and the Windows `zip`; the AppImage and the Windows portable `.exe` need their
-own OS (or an x86 Mac).
+Cross-building from macOS works for the Linux `zip` and the Windows `zip`.
 
 ## App icons
 
-electron-builder takes the icons from `build/` as they are: `icon.icns` (macOS), `icon.ico` (Windows: the exe and the portable exe) and
-`icons/<size>x<size>.png` (Linux: they go into the AppImage). The app also shows `icons/512x512.png` as its window icon on Linux and
-Windows. All of them are generated from `build/icon-source.png` by `node scripts/make-icons.mjs` (ImageMagick 7 and, for the `.icns`,
+electron-builder takes the icons from `build/` as they are: `icon.icns` (macOS), `icon.ico` (Windows: the exe) and
+`icons/<size>x<size>.png` (Linux). The app also shows `icons/512x512.png` as its window icon on Linux and Windows. All of them are generated from `build/icon-source.png` by `node scripts/make-icons.mjs` (ImageMagick 7 and, for the `.icns`,
 macOS's `iconutil`). Run it only when the artwork changes and commit the results. macOS gets a rounded shape with margin and shadow
 (its icon grid); Windows and Linux fill their canvas.
 
-A Linux executable cannot carry an icon the way a Windows `.exe` does. The AppImage holds its icon (`.DirIcon`) for the launchers and
-file managers that read it, and the unpacked Linux `.zip` has none.
+A Linux executable cannot carry an icon the way a Windows `.exe` does, and the unpacked Linux `.zip` has no launcher entry, so there the
+window shows `icons/512x512.png`, which the app loads.
 
 ## Validation before publishing a draft (real hardware, real THOR)
 
-Windows (portable `.exe` and `.zip`):
+Windows (`.zip`):
 
 - [ ] Starts from a USB drive and from a folder with spaces; `ThorLabData` appears beside it; nothing in `%AppData%`.
 - [ ] Settings → THOR folder → license check accepts a license for that host.
@@ -123,9 +126,8 @@ Windows (portable `.exe` and `.zip`):
 - [ ] Cancel: THOR is terminated (no graceful signal on Windows), the run shows Cancelled with partial results.
 - [ ] Copy the folder to another drive letter: settings and earlier runs still resolve.
 
-Linux (AppImage and `zip`) on Ubuntu 22.04 and 24.04 and the distribution the lab uses:
+Linux (`zip`) on Ubuntu 22.04 and 24.04 and the distribution the lab uses:
 
-- [ ] AppImage starts (needs FUSE 2; otherwise `APPIMAGE_EXTRACT_AND_RUN=1`).
 - [ ] Ubuntu 24.04+ restricts the Chromium sandbox for unpackaged apps. If the window does not open, use the `zip`, run
       `sudo chown root chrome-sandbox && sudo chmod 4755 chrome-sandbox` once, or start with `--no-sandbox` (acceptable here because the app
       only loads its own local UI).

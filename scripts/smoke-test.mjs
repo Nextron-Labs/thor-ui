@@ -28,10 +28,9 @@ if (!exe || !fs.existsSync(exe)) {
 const report = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-smoke-')), 'report.json')
 // GitHub's Ubuntu runners restrict unprivileged user namespaces, which Chromium's sandbox needs.
 const args = [`--smoke-test=${report}`, ...(process.platform === 'linux' && process.env.CI ? ['--no-sandbox'] : [])]
-const env = { ...process.env, APPIMAGE_EXTRACT_AND_RUN: '1' } // lets an AppImage run on a runner without FUSE
 
 console.log(`Launching ${exe}`)
-const child = spawn(exe, args, { env, stdio: 'inherit' })
+const child = spawn(exe, args, { stdio: 'inherit' })
 const timer = setTimeout(() => {
   console.error('Timed out after 90 s')
   child.kill('SIGKILL')

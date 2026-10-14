@@ -45,17 +45,19 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
 
 ## Getting started
 
-1. **Download** the build for your system from the [**Releases page**](https://github.com/Nextron-Labs/thor-ui/releases) (take the latest release). Pick one file:
+1. **Download** the build for your system from the [**Releases page**](https://github.com/Nextron-Labs/thor-ui/releases) (take the latest release). Take the archive for your system:
 
    | System | File |
    | --- | --- |
-   | Windows x64 | `thor-ui.exe` (single executable) or `thor-ui-<version>-win-x64.zip` (unpacked) |
-   | Linux x64 | `thor-ui.AppImage` (single executable) or `thor-ui-<version>-linux-x64.zip` (unpacked) |
+   | Windows x64 | `thor-ui-<version>-win-x64.zip` (contains `thor-ui.exe`) |
+   | Linux x64 | `thor-ui-<version>-linux-x64.zip` (contains `thor-ui`) |
    | macOS (Apple silicon) | `thor-ui-<version>-mac-arm64.zip` (contains `THOR UI.app`) |
 
+   Releases up to 0.3.2 also had a single file, `thor-ui.exe` and `thor-ui.AppImage`; they are gone, every system has the ZIP archive only.
+
    Check it against `SHA256SUMS.txt` from the same release (`sha256sum -c SHA256SUMS.txt`, on macOS `shasum -a 256 -c SHA256SUMS.txt`).
-2. **Put it in its own, writable folder.** Nothing is installed: the app keeps its settings and default results in a `ThorLabData` folder beside it. On macOS move the `.app` out of Downloads first (not into `/Applications`).
-3. **Start it.** The builds are not signed yet. On Windows, SmartScreen warns on the first start: *More info*, then *Run anyway*. On Linux, `chmod +x thor-ui.AppImage` first. On macOS, open the app with a right-click, or run `xattr -dr com.apple.quarantine "THOR UI.app"`; grant it Full Disk Access if it has to read protected locations.
+2. **Extract it into its own, writable folder.** Nothing is installed: the app keeps its settings and default results in a `ThorLabData` folder beside it. On macOS move the `.app` out of Downloads first (not into `/Applications`). If you used the single file of an earlier release, move the `ThorLabData` folder that was beside it into the folder you extracted, and the settings and earlier scans are found again.
+3. **Start it.** The builds are not signed yet. On Windows, SmartScreen warns on the first start: *More info*, then *Run anyway*. On Linux, start `thor-ui` in the extracted folder (`chmod +x thor-ui` first if your archive tool dropped the permission). On macOS, open the app with a right-click, or run `xattr -dr com.apple.quarantine "THOR UI.app"`; grant it Full Disk Access if it has to read protected locations.
 4. **Point it at THOR.** THOR is not included. You need **THOR 11** (earlier versions are not supported, see [THOR versions](#thor-versions)) and a license issued for this workstation's host name: a **Forensic Lab license** for lab mode, or THOR Lite's free license ([what changes without lab mode](#thor-lite-and-licenses-without-lab-mode)). The setup dialog asks for the THOR folder and, if it holds no license, for the license file ([details](#first-start)).
 5. **Start a scan.** Mount the evidence read-only, open **New scan**, choose the mounted folder, optionally map it to its original location (`C:\`, `/`), and start. Findings, progress and Activity fill in while it runs. The form keeps what you entered, so the next scan starts from the same values (**Clear form** empties it).
 
@@ -185,7 +187,7 @@ Each scan has its own folder under the results folder, with explicit file names 
 ## Where the app keeps its data
 **Settings → the line under the title** shows the exact settings file and has a button that opens its folder. The file holds the THOR folder, the results folder, the CPU budget and the concurrency limit; it holds no secrets, and it is read when the app starts.
 
-| | Packaged build (`.exe`, AppImage, `.zip`, `.app`) | `npm start`, `npm run dev` |
+| | Packaged build (from the `.zip` archives) | `npm start`, `npm run dev` |
 | --- | --- | --- |
 | Settings, `settings.json` | `ThorLabData/` beside the application | the user-data folder Electron names after the package: `~/Library/Application Support/thor-lab-ui` (macOS), `~/.config/thor-lab-ui` (Linux), `%APPDATA%\thor-lab-ui` (Windows). Every checkout of the repository shares it |
 | Results of the scans | `ThorLabData/results/` | `~/Documents/THOR Lab Results` |
@@ -195,7 +197,7 @@ On every start the app lists the scans it finds in the results folder (each scan
 The **New scan** page remembers what was entered last (host name or label, evidence directories, original locations, the Advanced options) and fills it in again the next time, also after a restart. That is not in `settings.json`: it is kept in the browser storage of the app's own profile (`Local Storage` in the user-data folder; a packaged build keeps its profile in `ThorLabData` as well, so nothing is left outside it). **Clear form** on the page deletes it. Removing `settings.json` does not, because it holds only the settings above. Settings are never read from the current working directory: that would depend on how the app was started, and a `settings.json` found in whatever folder it was started from could name the THOR program to run.
 
 ## Portable builds
-`electron-builder.yml` defines the release packages (Windows portable `.exe` and `.zip`, Linux AppImage and `.zip`, macOS `.zip`). Packaged builds run in strict portable mode: settings and results live in a `ThorLabData` folder beside the application and nothing is written to the user profile. GitHub Actions builds, launches and drafts releases (`.github/workflows/`). Everything is described in [docs/releasing.md](docs/releasing.md).
+`electron-builder.yml` defines the release packages (`.zip` archives for Windows, Linux and macOS). Packaged builds run in strict portable mode: settings and results live in a `ThorLabData` folder beside the application and nothing is written to the user profile. GitHub Actions builds, launches and drafts releases (`.github/workflows/`). Everything is described in [docs/releasing.md](docs/releasing.md).
 
 ```bash
 npm run pack        # unpacked app for this OS in dist/
