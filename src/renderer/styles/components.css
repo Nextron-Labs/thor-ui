@@ -1095,6 +1095,20 @@ input[list]::-webkit-calendar-picker-indicator {
   mix-blend-mode: lighten;
   user-select: none;
 }
+/* Under the logo, which stays in the middle of the window: the video is 928 x 400, so half its height is 21.55 % of its width. */
+.splash__info {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(50% + min(640px, 80vw) * 0.2155 + 16px);
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-3);
+}
+.splash__thor {
+  margin-top: 12px;
+}
 @media (prefers-reduced-motion: reduce) {
   .splash {
     transition: none;

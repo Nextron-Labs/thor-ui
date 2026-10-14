@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import logo from '../../../images/thor-ui-logo.png'
 import logoVideo from '../../../images/thor-ui-logo.mp4'
 import { useLab } from '../lib/store'
+import { splashLines } from '../lib/splashInfo'
 
 /** The longest the logo stays (the animation is about five seconds; this only matters when the video cannot play), and how long it then takes to fade out. */
 export const SPLASH_HOLD_MS = 7000
@@ -15,7 +16,8 @@ const requested = () => new URLSearchParams(window.location.search).get('splash'
  * a key skips the wait. It does not fade before the application has loaded, so it never uncovers an empty window.
  */
 export function Splash() {
-  const { loaded } = useLab()
+  const { loaded, scanner, capabilities } = useLab()
+  const info = splashLines(scanner)
   const [shown] = useState(requested)
   const [held, setHeld] = useState(false)
   const [gone, setGone] = useState(!shown)
@@ -58,6 +60,19 @@ export function Splash() {
           onError={() => setVideoFailed(true)}
         />
       )}
+      <div className="splash__info">
+        <div>
+          {capabilities.appVersion ? `v${capabilities.appVersion} ` : ''}by Florian Roth
+        </div>
+        <div>Interface for THOR lab scanning</div>
+        {info.length > 0 && (
+          <div className="splash__thor">
+            {info.map((l) => (
+              <div key={l}>{l}</div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   )
 }
