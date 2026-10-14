@@ -219,7 +219,7 @@ export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; o
         </>
       ) : (
         <>
-          <label htmlFor={keyId}>Customer Portal API key</label>
+          <label htmlFor={keyId} className="field__label">Customer Portal API key</label>
           <div className="portalsetup__row">
             <input
               id={keyId}

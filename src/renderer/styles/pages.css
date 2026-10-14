@@ -83,7 +83,7 @@
   padding: var(--s-6);
 }
 .page--form {
-  max-width: 800px;
+  max-width: 960px;
   margin: 0 auto;
 }
 .page-head {
@@ -782,7 +782,7 @@
 }
 .row2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   gap: var(--s-4);
 }
 .pair {
