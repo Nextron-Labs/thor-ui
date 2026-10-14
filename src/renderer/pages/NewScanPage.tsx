@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, Eraser, FolderOpen, Plus, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { hasAdvancedValues, isEmptyForm, type ScanForm } from '../../shared/scanForm'
+import { DEEP_FILE_SIZE_LIMIT, SIZE_LIMIT_HELP } from '../../shared/sizelimit'
 import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
 import { versionWarning } from '../../shared/version'
 import { hrefFor, navigate } from '../lib/router'
@@ -356,8 +357,8 @@ export function NewScanPage() {
             >
               {(p) => <input {...p} className="input input--num" inputMode="numeric" value={threads} onChange={(e) => setThreads(e.target.value)} placeholder={`Automatic (${settings.threadBudget})`} />}
             </Field>
-            <Field label="File size limit" optional help="Files larger than this are skipped. That reduces coverage; the limit is recorded with the scan.">
-              {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder="200MB (default)" />}
+            <Field label="File size limit" optional help={SIZE_LIMIT_HELP}>
+              {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder={`${DEEP_FILE_SIZE_LIMIT} (default)`} />}
             </Field>
             <Field label="Exclude paths" optional help="Regular expressions matched against the original path, one per line. Exclusions reduce coverage and are recorded with the scan.">
               {(p) => <textarea {...p} className="textarea" rows={3} value={excludes} onChange={(e) => setExcludes(e.target.value)} spellCheck={false} />}
