@@ -37,12 +37,12 @@ export function parseArgs(argv, spec) {
   return out
 }
 
-/** Starts the built app with its own settings and results folders. The window stays hidden unless asked otherwise. */
+/** Starts the built app with its own settings and results folders. The window stays hidden unless asked otherwise. The logo at the start is off: the recording's clicks would hit it. */
 export async function launchApp({ userData, hidden = true, env = {} }) {
   const app = await electron.launch({
     args: [root],
     cwd: root,
-    env: { ...process.env, THORLAB_USER_DATA: userData, ...(hidden ? { THORLAB_E2E_HIDDEN: '1' } : {}), ...env }
+    env: { ...process.env, THORLAB_USER_DATA: userData, THORLAB_SPLASH: '0', ...(hidden ? { THORLAB_E2E_HIDDEN: '1' } : {}), ...env }
   })
   const page = await app.firstWindow()
   page.errors = []
