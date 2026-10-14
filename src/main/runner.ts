@@ -23,7 +23,7 @@ import type {
   UsageSeries,
   WorkersSnapshot
 } from '../shared/types'
-import { buildArgs, redactedCommand, runPaths } from './args'
+import { buildArgs, formatCommand, redactedCommand, runPaths } from './args'
 import { CommandChannel } from './command/channel'
 import { detectProtocol } from './command/protocol'
 import { buildDetail, buildReasons, RecordCache } from './detail'
@@ -113,7 +113,11 @@ export class RunManager extends EventEmitter {
   command(id: string): string | undefined {
     const h = this.runs.get(id)
     if (!h) return
-    return redactedCommand(findBinary(this.getSettings().thorDir) ?? 'thor', h.summary.config, { progressOutput: h.summary.progressFile, ...h.summary.launch })
+    const launch = h.summary.launch
+    if (launch?.binary && launch.args) return formatCommand(launch.binary, launch.args)
+    // A queued scan has only a preview. Older manifests did not save their executable, so do not claim they ran today's THOR.
+    const binary = h.summary.state === 'Queued' ? findBinary(this.getSettings().thorDir) ?? 'thor' : 'thor'
+    return redactedCommand(binary, h.summary.config, { progressOutput: h.summary.progressFile, ...launch })
   }
 
   activeCount() {
@@ -368,8 +372,10 @@ export class RunManager extends EventEmitter {
     h.summary.progressFile = useProgress ? runPaths(cfg).progress : undefined
     // THOR starts with the CPU limit the budget stands for, so it is right from the first second; the channel changes it later.
     const launch = { commandPipe: channel?.path, cpuLimit: this.ceiling() }
-    h.summary.launch = launch
+    const args = buildArgs(cfg, { progressOutput: h.summary.progressFile, ...launch })
+    h.summary.launch = { ...launch, binary: bin, args, cwd: thorDir }
     h.summary.resources = { control: channel ? 'connecting' : 'none', cpuLimit: launch.cpuLimit, ...(controlNote ? { controlNote } : {}) }
+    this.persist(h)
     const out = fs.createWriteStream(runPaths(cfg).stdout, { flags: 'a' })
     let child: ChildProcess
     out.on('error', (e) => {
@@ -384,7 +390,7 @@ export class RunManager extends EventEmitter {
       else this.persist(h)
     })
     try {
-      child = spawn(bin, buildArgs(cfg, { progressOutput: h.summary.progressFile, ...launch }), {
+      child = spawn(bin, args, {
         cwd: thorDir,
         stdio: ['ignore', 'pipe', 'pipe'],
         // The key and certificate for the command channel go to THOR in its environment, as the ThorCommand library does.

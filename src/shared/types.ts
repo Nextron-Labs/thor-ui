@@ -324,6 +324,10 @@ export interface RunResources {
 
 /** Launch options that are not part of the scan configuration. */
 export interface LaunchInfo {
+  /** Exact executable, arguments and working directory used at launch. Absent in older manifests. */
+  binary?: string
+  args?: string[]
+  cwd?: string
   /** Socket or pipe THOR was told to connect back to (--command-pipe). */
   commandPipe?: string
   /** CPU limit THOR was started with (--cpu-limit), percent of the whole computer. */
