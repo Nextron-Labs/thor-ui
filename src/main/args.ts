@@ -84,6 +84,11 @@ export function buildArgs(cfg: RunConfig, opts: LaunchOptions = {}): string[] {
 }
 
 export function redactedCommand(binary: string, cfg: RunConfig, opts: LaunchOptions = {}): string {
+  return formatCommand(binary, buildArgs(cfg, opts))
+}
+
+/** Format the recorded argument array without rebuilding it from a configuration that may since have moved. */
+export function formatCommand(binary: string, args: string[]): string {
   const q = (s: string) => (/[\s"']/.test(s) ? JSON.stringify(s) : s)
-  return [binary, ...buildArgs(cfg, opts)].map(q).join(' ')
+  return [binary, ...args].map(q).join(' ')
 }
