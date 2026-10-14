@@ -747,7 +747,16 @@ export class RunManager extends EventEmitter {
         if (!stopping) child.kill()
       })
     } else child.kill(process.platform === 'win32' ? undefined : 'SIGINT')
-    h.killTimer = setTimeout(() => h.child?.kill('SIGTERM'), 15_000)
+    const stillRunning = () => h.child === child && child.exitCode === null && child.signalCode === null
+    h.killTimer = setTimeout(() => {
+      if (!stillRunning()) return
+      child.kill('SIGTERM')
+      h.killTimer = setTimeout(() => {
+        if (!stillRunning()) return
+        this.addIssue(h, { origin: 'process', level: 'Warning', message: 'THOR did not respond to cancellation and had to be force-terminated. Partial results may be incomplete.', time: new Date().toISOString() })
+        child.kill('SIGKILL')
+      }, 5000)
+    }, 15_000)
   }
 
   cancelAll() {
