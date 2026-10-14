@@ -228,6 +228,8 @@ The logo at the start: `scripts/e2e-splash.mjs` (it is in the middle of the wind
 
 Exclusions and evidence paths: `scripts/e2e-excludes.mjs` (a pattern that matches the evidence directory is refused before the start, the command shows the patterns as typed, a folder name with a comma reaches THOR quoted, a file scan that looked at nothing is a scan issue; a stand-in scanner, no real THOR needed). What THOR does with these flags was measured with the real thing and is in [docs/integration-note.md](docs/integration-note.md).
 
+The Activity tab: `scripts/e2e-activity.mjs` (the list of threads is the last section, below the charts; THOR's own work such as reading the directory tree is called an internal task, has no Skip and is not counted as a scan thread; a thread opening an archive skips the archive; a stand-in scanner, no real THOR needed).
+
 Against THOR Lite: `scripts/e2e-lite.mjs` (license check, forms, a long scan with a second one queued behind it, results; pointed at a full THOR folder it does the same in lab mode) and `scripts/capture-lite.mjs` (the Lite screenshots above).
 
 Against real THOR: `scripts/capture-progress.mjs` (progress stream), `scripts/capture-resources.mjs` (two scans sharing a CPU budget, changing it live, the charts, and skipping a real element) and `scripts/e2e-outputs.mjs` (audit trail from Settings, CSV). `scripts/capture-workers.mjs` shows a stuck thread with a **simulated** scanner (`tests/helpers/fake-thor.cjs`), because real THOR does not hang on demand; its screenshots show the interface, not THOR results.
