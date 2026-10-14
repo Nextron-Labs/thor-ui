@@ -11,6 +11,7 @@ import { RunManager } from './runner'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
 import { lookup, PORTAL_URL, SetupError } from './portal'
 import { install, installForLicenseFile } from './setup'
+import { splashEnabled } from './splash'
 import { findBinary, getThorInfo, importLicenseFile, killHelpers, licenseProbe } from './thor'
 import { UPDATE_URL } from './update'
 import { cpuCores } from './usage'
@@ -196,8 +197,10 @@ async function createWindow() {
   })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (e) => e.preventDefault())
-  if (process.env.ELECTRON_RENDERER_URL) await win.loadURL(process.env.ELECTRON_RENDERER_URL)
-  else await win.loadFile(path.join(__dirname, '../renderer/index.html'))
+  // The page shows the logo at the start when its address says so (ui/Splash.tsx).
+  const splash = splashEnabled(process.env, !!smoke)
+  if (process.env.ELECTRON_RENDERER_URL) await win.loadURL(splash ? `${process.env.ELECTRON_RENDERER_URL}?splash=1` : process.env.ELECTRON_RENDERER_URL)
+  else await win.loadFile(path.join(__dirname, '../renderer/index.html'), splash ? { query: { splash: '1' } } : undefined)
 }
 
 function restoreRuns() {

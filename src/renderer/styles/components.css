@@ -1072,3 +1072,36 @@ input[list]::-webkit-calendar-picker-indicator {
 .nowrap {
   white-space: nowrap;
 }
+
+/* ---------- Logo at the start (ui/Splash.tsx) ---------- */
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  opacity: 1;
+  transition: opacity var(--splash-fade, 450ms) ease;
+}
+.splash--fade {
+  opacity: 0;
+  pointer-events: none;
+}
+/* The picture has its own near-black background (below the page's), which "lighten" lets disappear into the page. */
+.splash__logo {
+  width: min(640px, 80vw);
+  height: auto;
+  mix-blend-mode: lighten;
+  user-select: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .splash {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .splash {
+    display: none;
+  }
+}

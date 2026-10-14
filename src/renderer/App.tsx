@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { LinkButton } from './ui/Button'
 import { ErrorBoundary } from './ui/ErrorBoundary'
 import { SetupDialog } from './ui/SetupDialog'
+import { Splash } from './ui/Splash'
 import { hrefFor, useRoute } from './lib/router'
 import { LabProvider, useLab } from './lib/store'
 import { NewScanPage } from './pages/NewScanPage'
@@ -79,6 +80,7 @@ export function App() {
   return (
     <LabProvider>
       <Shell />
+      <Splash />
     </LabProvider>
   )
 }

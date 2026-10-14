@@ -218,6 +218,8 @@ The version warning: `scripts/capture-version.mjs` (a stand-in THOR that reports
 
 The memory of the New scan form: `scripts/e2e-newscan.mjs` (the entries survive leaving the page and restarting the app, Clear form, damaged storage, and a license without lab mode that has no use for the mappings; THOR's answers are stand-ins, so no real THOR is needed and no scan is started).
 
+The logo at the start: `scripts/e2e-splash.mjs` (it is in the middle of the window, stays two seconds, fades out; a click or a key skips it; scripts that drive the window do not get it; no real THOR is needed).
+
 Against THOR Lite: `scripts/e2e-lite.mjs` (license check, forms, a long scan with a second one queued behind it, results; pointed at a full THOR folder it does the same in lab mode) and `scripts/capture-lite.mjs` (the Lite screenshots above).
 
 Against real THOR: `scripts/capture-progress.mjs` (progress stream), `scripts/capture-resources.mjs` (two scans sharing a CPU budget, changing it live, the charts, and skipping a real element) and `scripts/e2e-outputs.mjs` (audit trail from Settings, CSV). `scripts/capture-workers.mjs` shows a stuck thread with a **simulated** scanner (`tests/helpers/fake-thor.cjs`), because real THOR does not hang on demand; its screenshots show the interface, not THOR results.
@@ -228,4 +230,5 @@ Against real THOR: `scripts/capture-progress.mjs` (progress stream), `scripts/ca
 - `THORLAB_PORTAL_URL`, `THORLAB_UPDATE_URL` – point the Customer Portal and update-server requests at stand-ins (`scripts/e2e-setup.mjs`). Ignored by packaged builds, so an API key can never be redirected.
 - `THORLAB_NO_COMMAND=1` – starts scans without the live command channel: the CPU limit is then fixed when a scan starts and elements cannot be skipped.
 - `THORLAB_USER_DATA=<absolute folder>` – keeps the settings and the browser profile in that folder instead of the default one above (the test harness uses it). The default results folder does not move with it: choose another in Settings, or name it in that folder's `settings.json`.
-- `THORLAB_E2E_HIDDEN` – used by the test harness only.
+- `THORLAB_E2E_HIDDEN` – used by the test harness only. It keeps the window hidden, and with it the logo at the start.
+- `THORLAB_SPLASH=0` or `1` – the logo that the application shows in the middle of the window for two seconds when it starts, before it fades out (a click or a key skips it). `0` starts without it. `1` shows it even where it is off by default: with the hidden window of the test harness (`scripts/e2e-splash.mjs` uses that) and with the smoke test.
