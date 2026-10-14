@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import yazl from 'yazl'
 import { issuableContracts, lookup, pickUsableLicense, SetupError, whyUnusable } from '../src/main/portal'
-import { install, installForLicenseFile } from '../src/main/setup'
+import { install, installForLicenseFile, moveFolder } from '../src/main/setup'
 import { getThorInfo, readDownloadRecord } from '../src/main/thor'
 import { extractZip } from '../src/main/unzip'
 import { thorProducts } from '../src/main/update'
@@ -231,6 +231,76 @@ describe('extractZip', () => {
   })
 })
 
+describe('moveFolder', () => {
+  const locked = (code = 'EPERM') => Object.assign(new Error(`${code}: operation not permitted, rename`), { code })
+  /** The folder `from` exists; renaming is refused with `refuse` for the first `times` calls (all calls when undefined). */
+  function refusing(refuse: Error, times?: number) {
+    const rename = fs.renameSync
+    let calls = 0
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (times === undefined || calls++ < times) throw refuse
+      rename(from, to)
+    })
+    return { spy, calls: () => spy.mock.calls.length }
+  }
+
+  it('on Windows, tries again while something holds a file in the folder, then moves it', async () => {
+    const dir = tmp()
+    fs.mkdirSync(path.join(dir, 'a'))
+    const { spy, calls } = refusing(locked('EBUSY'), 2)
+    try {
+      await moveFolder(path.join(dir, 'a'), path.join(dir, 'b'), { platform: 'win32', pauseMs: 1, locked: 'x' })
+      expect(calls()).toBe(3)
+      expect(fs.readdirSync(dir)).toEqual(['b'])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('on Windows, gives up after its attempts with the explanation meant for the user', async () => {
+    const dir = tmp()
+    fs.mkdirSync(path.join(dir, 'a'))
+    const { spy, calls } = refusing(locked('EPERM'))
+    try {
+      const failure = moveFolder(path.join(dir, 'a'), path.join(dir, 'b'), { platform: 'win32', attempts: 4, pauseMs: 1, locked: 'Windows would not move it' })
+      await expect(failure).rejects.toThrow(SetupError)
+      await expect(failure).rejects.toThrow('Windows would not move it (EPERM)')
+      expect(calls()).toBe(4)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it.each([
+    ['anywhere else, where the error is real', 'darwin', 'EPERM'],
+    ['for another error', 'win32', 'ENOENT']
+  ])('does not try again %s', async (_why, platform, code) => {
+    const dir = tmp()
+    fs.mkdirSync(path.join(dir, 'a'))
+    const { spy, calls } = refusing(locked(code))
+    try {
+      await expect(moveFolder(path.join(dir, 'a'), path.join(dir, 'b'), { platform: platform as NodeJS.Platform, pauseMs: 1, locked: 'x' })).rejects.toMatchObject({ code })
+      expect(calls()).toBe(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('stops waiting when the setup is cancelled', async () => {
+    const dir = tmp()
+    fs.mkdirSync(path.join(dir, 'a'))
+    const { spy, calls } = refusing(locked())
+    const abort = new AbortController()
+    try {
+      setTimeout(() => abort.abort(), 20)
+      await expect(moveFolder(path.join(dir, 'a'), path.join(dir, 'b'), { platform: 'win32', pauseMs: 5000, signal: abort.signal, locked: 'x' })).rejects.toThrow(/abort/i)
+      expect(calls()).toBe(1)
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})
+
 describe('install', () => {
   const opts = (thorDir: string, extra: Partial<Parameters<typeof install>[0]> = {}) => ({
     portal: { base: `${base}/portal`, key: KEY },
@@ -339,6 +409,103 @@ describe('install', () => {
       spy.mockRestore()
     }
   })
+  /** A THOR folder from an earlier setup, and a stand-in for the Windows lock: renaming into `dest` is refused as `refuse` says. */
+  function lockedFolder(refuse: (from: string, to: string, n: number) => boolean) {
+    const dir = tmp()
+    const thorDir = path.join(dir, 'THOR')
+    fs.mkdirSync(thorDir)
+    fs.writeFileSync(path.join(thorDir, 'mine.lic'), 'old license')
+    fs.writeFileSync(path.join(thorDir, 'custom-rule.yar'), 'custom rule')
+    const dest = fs.realpathSync(thorDir)
+    const rename = fs.renameSync
+    let n = 0
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (refuse(String(from), String(to).replace(dest, 'DEST'), n++)) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+      rename(from, to)
+    })
+    return { dir, thorDir, spy }
+  }
+  const leftovers = (dir: string) => fs.readdirSync(dir).filter((n) => n.startsWith('.thorlab-setup-'))
+
+  it('on Windows, tries again while something still holds the new folder, then finishes', async () => {
+    offered = undefined
+    updateFails = 0
+    let refused = 0
+    const { dir, thorDir, spy } = lockedFolder((from, to) => path.basename(from) === 'program' && to === 'DEST' && refused++ < 2)
+    try {
+      const r = await install(opts(thorDir, { platform: 'win32', moveRetry: { pauseMs: 1 } }))
+      expect(refused).toBe(3)
+      expect(r.program).toBeDefined()
+      expect(fs.existsSync(path.join(thorDir, 'thor-macosx'))).toBe(true)
+      expect(fs.readFileSync(path.join(thorDir, 'custom-rule.yar'), 'utf8')).toBe('custom rule')
+      expect(fs.readdirSync(dir)).toEqual(['THOR'])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('on Windows, puts the previous folder back and says what happened when the new one stays locked', async () => {
+    offered = undefined
+    updateFails = 0
+    const { dir, thorDir, spy } = lockedFolder((from, to) => path.basename(from) === 'program' && to === 'DEST')
+    try {
+      await expect(install(opts(thorDir, { platform: 'win32', moveRetry: { attempts: 3, pauseMs: 1 } }))).rejects.toThrow(/Windows would not put the new THOR folder in place at .*THOR.* \(EPERM\)/)
+      expect(fs.readdirSync(thorDir).sort()).toEqual(['custom-rule.yar', 'mine.lic'])
+      expect(fs.readdirSync(dir)).toEqual(['THOR'])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('on Windows, says which folder is in use when the existing one cannot be replaced', async () => {
+    offered = undefined
+    updateFails = 0
+    const { dir, thorDir, spy } = lockedFolder((from, to) => to.endsWith('previous'))
+    try {
+      await expect(install(opts(thorDir, { platform: 'win32', moveRetry: { attempts: 2, pauseMs: 1 } }))).rejects.toThrow(/Windows would not replace the existing THOR folder .*THOR: something still holds a file in it/)
+      expect(fs.readdirSync(thorDir).sort()).toEqual(['custom-rule.yar', 'mine.lic'])
+      expect(fs.readdirSync(dir)).toEqual(['THOR'])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('keeps the previous folder and says where it is when it cannot be put back', async () => {
+    offered = undefined
+    updateFails = 0
+    const { dir, thorDir, spy } = lockedFolder((from, to) => (path.basename(from) === 'program' && to === 'DEST') || (path.basename(from) === 'previous' && to === 'DEST'))
+    try {
+      await expect(install(opts(thorDir, { platform: 'win32', moveRetry: { attempts: 2, pauseMs: 1 } }))).rejects.toThrow(/could not be installed .* and the previous THOR folder could not be put back\. It is kept in .*previous/)
+      const [kept] = leftovers(dir)
+      expect(leftovers(dir)).toHaveLength(1)
+      expect(fs.readFileSync(path.join(dir, kept, 'previous', 'mine.lic'), 'utf8')).toBe('old license')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('a staging folder that cannot be removed does not fail a setup that worked, nor hide a cancelled one', async () => {
+    offered = undefined
+    updateFails = 0
+    const dir = tmp()
+    const rm = fs.rmSync
+    const spy = vi.spyOn(fs, 'rmSync').mockImplementation((p, o) => {
+      if (path.basename(String(p)).startsWith('.thorlab-setup-')) throw Object.assign(new Error('EBUSY: resource busy or locked, rmdir'), { code: 'EBUSY' })
+      rm(p, o)
+    })
+    try {
+      const r = await install(opts(path.join(dir, 'THOR')))
+      expect(r.program).toBeDefined()
+      expect(fs.existsSync(path.join(dir, 'THOR', 'thor-macosx'))).toBe(true)
+      const abort = new AbortController()
+      await expect(install(opts(path.join(dir, 'Cancelled'), { signal: abort.signal, onProgress: (p) => { if (p.phase === 'extract') abort.abort() } }))).rejects.toThrow(/abort/i)
+      expect(fs.existsSync(path.join(dir, 'Cancelled'))).toBe(false)
+    } finally {
+      spy.mockRestore()
+      for (const n of leftovers(dir)) fs.rmSync(path.join(dir, n), { recursive: true, force: true })
+    }
+  })
+
   it('takes THOR Lite when the license is not valid for THOR', async () => {
     offered = ['thor-lite-macos|techpreview']
     asked = []

@@ -174,7 +174,14 @@ export function NewScanPage() {
           </Banner>
         </div>
       )}
-      {blocked === 'license' && (
+      {blocked === 'license' && license.problems.length > 0 && (
+        <div style={{ marginBottom: 'var(--s-4)' }}>
+          <Banner tone="error" title="THOR could not complete its license check" actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>}>
+            THOR reported “{license.problems[0]}”{license.problems.length > 1 ? ` and ${license.problems.length - 1} more` : ''}. None of it is about the license; the THOR folder needs a look.
+          </Banner>
+        </div>
+      )}
+      {blocked === 'license' && license.problems.length === 0 && (
         <div style={{ marginBottom: 'var(--s-4)' }}>
           <Banner tone="error" title="No usable license for this workstation" actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>}>
             THOR can’t start a scan on {scanner?.workstationHostname} without a valid license. Import one in Settings.

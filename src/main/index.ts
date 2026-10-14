@@ -146,7 +146,14 @@ async function prepare(draft: ScanDraft) {
   } else if (!license || license.busy) {
     issues.push({ field: 'license', message: license?.busy ? 'Another THOR scan is running, so the license cannot be checked right now. Try again when it has finished.' : 'Choose the THOR folder in Settings first.' })
   } else if (!license.usable || !mode || !caps) {
-    issues.push({ field: 'license', message: 'THOR has no usable license on this computer. Import one in Settings.' })
+    // THOR can fail for a reason that is not the license (a broken installation): then its own words say what, not "import a license".
+    const [first, ...more] = license.problems ?? []
+    issues.push({
+      field: 'license',
+      message: first
+        ? `THOR could not complete its license check. It reported “${first}”${more.length ? ` and ${more.length} more` : ''}. See Settings.`
+        : 'THOR has no usable license on this computer. Import one in Settings.'
+    })
   } else if (draft.mappings.length > 0 && !caps.pathRemap) {
     issues.push({ field: 'mappings', message: `Original locations need a Forensic Lab license. ${caps.reasons.pathRemap ?? ''}`.trim() })
   }

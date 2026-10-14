@@ -455,6 +455,8 @@ export interface ThorInfo {
   licenses: LicenseInfo[]
   /** A scan can be started: the license covers lab mode or at least file scan mode. */
   licenseUsable?: boolean
+  /** THOR is not usable and the license is not what it complained about (a broken installation, a crash): what it reported, in its words. */
+  checkProblems?: string[]
   /** What the license covers. Known once THOR has been asked (it takes a few seconds the first time). */
   capabilities?: LicenseCapabilities
   /** The mode new scans use: lab when the license covers it, otherwise file scan. */

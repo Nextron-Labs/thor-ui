@@ -416,12 +416,22 @@ export function SettingsPage() {
           {license.status === 'invalid' && (
             <span className="status status--err">
               <Ic as={CircleAlert} />
-              No usable license for this workstation
+              {license.problems.length > 0 ? 'THOR could not complete its license check' : 'No usable license for this workstation'}
             </span>
           )}
           {license.status === 'unavailable' && <span className="muted">Choose a working THOR folder to check the license.</span>}
           {license.status === 'unknown' && !scannerReady && <span className="muted">Choose a THOR folder first.</span>}
         </div>
+        {license.status === 'invalid' && license.problems.length > 0 && (
+          <div>
+            <p className="meta">THOR reported the following, none of it about the license. Look at the THOR folder (its signatures, version, permissions), then check again.</p>
+            <ul className="meta" style={{ margin: 'var(--s-1) 0 0 var(--s-5)', paddingLeft: 'var(--s-4)' }}>
+              {license.problems.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         {license.status === 'invalid' && license.rejected.length > 0 && (
           <div>
             <button className="disclosure" aria-expanded={licDetails} onClick={() => setLicDetails(!licDetails)}>
@@ -443,7 +453,7 @@ export function SettingsPage() {
         {license.status === 'ok' && view.caps && <LicenseCovers caps={view.caps} />}
         {license.status === 'ok' && <LicenseOriginNote />}
         <div className="input-row" style={{ justifyContent: 'flex-start' }}>
-          <Button variant={license.status === 'invalid' ? 'primary' : 'secondary'} icon={Upload} disabled={!scannerReady} onClick={doImport}>
+          <Button variant={license.status === 'invalid' && license.problems.length === 0 ? 'primary' : 'secondary'} icon={Upload} disabled={!scannerReady} onClick={doImport}>
             Import license…
           </Button>
           <Button variant="ghost" icon={RotateCcw} disabled={!scannerReady || license.status === 'checking'} onClick={() => lab.ensureLicense(true)}>
