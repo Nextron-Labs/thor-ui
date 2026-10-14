@@ -6,7 +6,7 @@ import path from 'node:path'
 import { excludeIssues } from '../shared/excludes'
 import { isOpenableLink } from '../shared/links'
 import { clampThreads } from '../shared/resources'
-import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult } from '../shared/types'
+import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { inferTargetOs, validateScope } from './pathmap'
 import { RunManager } from './runner'
@@ -16,6 +16,7 @@ import { install, installForLicenseFile } from './setup'
 import { splashEnabled } from './splash'
 import { findBinary, getThorInfo, importLicenseFile, killHelpers, licenseProbe } from './thor'
 import { UPDATE_URL } from './update'
+import { cancelUtil, runThorUtil, utilRunning } from './util'
 import { cpuCores } from './usage'
 import windowIconFile from '../../build/icons/512x512.png?asset'
 
@@ -135,10 +136,14 @@ async function prepare(draft: ScanDraft) {
     issues.push({ field: 'threads', message: 'Use a whole number from 1 to 256, or leave it empty to use the CPU budget' })
   }
   // What the license covers decides how THOR is started. The answer is cached, so only the first scan after a new license waits for it.
-  const license = settings.thorDir ? await licenseProbe(settings.thorDir) : undefined
+  // While thor-util replaces the program and the signatures THOR is not started at all.
+  const updating = utilRunning()
+  const license = settings.thorDir && !updating ? await licenseProbe(settings.thorDir) : undefined
   const caps = license?.capabilities
   const mode = license?.scanMode
-  if (!license || license.busy) {
+  if (updating) {
+    issues.push({ field: 'license', message: 'thor-util is updating THOR. Start the scan when it has finished.' })
+  } else if (!license || license.busy) {
     issues.push({ field: 'license', message: license?.busy ? 'Another THOR scan is running, so the license cannot be checked right now. Try again when it has finished.' : 'Choose the THOR folder in Settings first.' })
   } else if (!license.usable || !mode || !caps) {
     // THOR can fail for a reason that is not the license (a broken installation): then its own words say what, not "import a license".
@@ -254,7 +259,8 @@ app.whenReady().then(async () => {
     runs.applyBudget()
     return settings
   })
-  ipcMain.handle('thor:info', (_e, withLicenses: boolean, force?: boolean) => getThorInfo(settings.thorDir, withLicenses, !!force))
+  // THOR is not started for the license while thor-util replaces its files.
+  ipcMain.handle('thor:info', (_e, withLicenses: boolean, force?: boolean) => getThorInfo(settings.thorDir, withLicenses && !utilRunning(), !!force))
   ipcMain.handle('thor:openFolder', () => (settings.thorDir ? shell.openPath(settings.thorDir) : undefined))
   ipcMain.handle('dialog:folder', async (_e, title: string) => {
     const r = await dialog.showOpenDialog(win!, { title, properties: ['openDirectory', 'createDirectory'] })
@@ -309,6 +315,13 @@ app.whenReady().then(async () => {
       return installForLicenseFile({ file: String(file), updateBase: endpoints().update, thorDir: w.thorDir, platform: process.platform, arch: process.arch, development: !!development, onProgress: w.onProgress, signal: w.signal })
     })
   )
+  ipcMain.handle('util:run', (_e, action: UtilAction, development: boolean) => {
+    if (action !== 'update' && action !== 'upgrade') return { ok: false, output: '', error: 'Unknown action.' }
+    // The program and the signatures are in use while a scan runs.
+    if (runs.activeCount() > 0) return { ok: false, output: '', error: 'A scan is running. Wait until it has finished.' }
+    return runThorUtil(settings.thorDir, action, !!development, (line) => win?.webContents.send('util:progress', line))
+  })
+  ipcMain.handle('util:cancel', () => cancelUtil())
   ipcMain.handle('setup:cancel', () => setupRun?.abort())
   ipcMain.handle('scan:validate', async (_e, d: ScanDraft) => (await prepare(d)).issues)
   ipcMain.handle('scan:start', async (_e, d: ScanDraft) => {

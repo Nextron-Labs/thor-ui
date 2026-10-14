@@ -114,6 +114,17 @@ If a working THOR folder is already set, only the license is fetched. The key is
 
 "Set up later" closes it for this session; Settings has the same controls. The dialog stays until it is closed, so a license THOR does not accept is explained rather than silently dropped.
 
+## Keeping THOR and its signatures current
+
+**Settings → Scanner** shows the age of the signature set in days (the screen at the start shows it too, under the logo; in Settings it turns amber after 14 days) and has two buttons that run `thor-util` in the THOR folder, with its last line shown while it works and its whole output afterwards:
+
+- **Update signatures** runs `thor-util update`: the newest signatures only.
+- **Upgrade THOR and signatures** runs `thor-util upgrade`: the THOR program files and the signatures; your configuration is kept. The result says what changed ("THOR: 11.0.0-dev.260527143559 → 11.0.0-rc.2. Signatures: 1.260531.53229 → 1.261012.161123."), and the license is checked again with the new program.
+
+Upgrade always passes `--version ^11.0.0-0`. Without it thor-util takes the newest stable release, which is THOR 10 today and would replace THOR 11. With a version constraint thor-util looks in the stable channel, so while THOR 11 is only in the development release, tick *Development release* (the same choice as for the first download, `--dev`); without it the update server answers "No matching version found" and the app says what to do. Nothing falls back from one channel to the other on its own.
+
+Both buttons are off while a scan runs, and the app refuses to start a scan while thor-util works, because it replaces files a scan uses. *Stop* ends thor-util; run it again to finish. The buttons are also there when THOR in the folder does not start, since an upgrade is then the repair. In a THOR Lite folder the program is `thor-lite-util`; the app finds it through the package manifest. The owner of the license, which thor-util names in its output, is not shown.
+
 ## THOR Lite and licenses without lab mode
 What the license covers decides how the app starts THOR. THOR checks its license against the flags it is started with and refuses a flag the license does not include ("The current license type doesn't allow lab mode scans. Only the Forensic Lab license supports this feature."), so the app asks THOR itself, once per THOR folder and set of license files, with small probe scans of an empty folder. A Forensic Lab license accepts `--lab`, `--overwrite-hostname` and `--path-remap` together, which takes one start. When THOR refuses, each flag is tried on its own, and a plain file scan shows that scanning works at all; refusals cost nothing, so checking THOR Lite takes one start (about 8 seconds). **Settings → License** lists the result with THOR's own reasons. Until THOR has answered (those first seconds, or while another THOR scan holds its lock), THOR Lite is already treated as what it is, without the options below; THOR's answer replaces that assumption as soon as it is there.
 

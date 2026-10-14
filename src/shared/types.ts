@@ -427,6 +427,17 @@ export interface LicenseCapabilities {
   reasons: { lab?: string; hostname?: string; pathRemap?: string }
 }
 
+/** What thor-util can do for the THOR folder: fetch the signatures only, or the program and the signatures. */
+export type UtilAction = 'update' | 'upgrade'
+
+export interface UtilResult {
+  ok: boolean
+  /** The tail of what thor-util printed, without its log prefixes. */
+  output: string
+  /** Why it failed: thor-util's own last error, and what to do about it when that is known. */
+  error?: string
+}
+
 export interface ThorInfo {
   ok: boolean
   /** e.g. "11.0.0-dev.260609154301" */
@@ -454,6 +465,8 @@ export interface ThorInfo {
   licenseFiles?: string[]
   /** Set when this folder was filled by the app's own download. */
   download?: DownloadRecord
+  /** The folder holds thor-util, which updates the signatures and upgrades THOR. */
+  utilAvailable?: boolean
   workstationHostname: string
 }
 

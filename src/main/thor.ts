@@ -14,6 +14,8 @@ export interface PackageManifest {
   packageName?: string
   /** The THOR executable, relative to the package folder. */
   thor?: string
+  /** thor-util (thor-lite-util in THOR Lite), relative to the package folder. */
+  util?: string
 }
 
 /** The manifest is generated and flat, so a few patterns read it; that spares a YAML library. */
@@ -26,7 +28,8 @@ export function parseManifest(text: string): PackageManifest {
     os: line('os'),
     lite: lite === undefined ? undefined : lite === 'true',
     packageName: line('package_name'),
-    thor: unquote(/^executables:[ \t]*\r?\n[ \t]+thor:[ \t]*\r?\n[ \t]+-[ \t]+path:[ \t]*(\S+)/m.exec(text)?.[1])
+    thor: unquote(/^executables:[ \t]*\r?\n[ \t]+thor:[ \t]*\r?\n[ \t]+-[ \t]+path:[ \t]*(\S+)/m.exec(text)?.[1]),
+    util: unquote(/^[ \t]+thor_util:[ \t]*\r?\n[ \t]+-[ \t]+path:[ \t]*(\S+)/m.exec(text)?.[1])
   }
 }
 
@@ -47,6 +50,14 @@ const BINARY_NAMES =
 export function findBinary(thorDir: string): string | undefined {
   const fromManifest = readManifest(thorDir)?.thor
   return [...(fromManifest ? [fromManifest] : []), ...BINARY_NAMES].map((n) => path.join(thorDir, n)).find((p) => fs.existsSync(p))
+}
+
+/** thor-util updates the signatures and upgrades THOR; the THOR Lite package calls it thor-lite-util. The manifest, when there is one, comes first. */
+const UTIL_NAMES = process.platform === 'win32' ? ['thor-util.exe', 'thor-lite-util.exe'] : ['thor-util', 'thor-lite-util']
+
+export function findThorUtil(thorDir: string): string | undefined {
+  const fromManifest = readManifest(thorDir)?.util
+  return [...(fromManifest ? [fromManifest] : []), ...UTIL_NAMES].map((n) => path.join(thorDir, n)).find((p) => fs.existsSync(p))
 }
 
 /** Whether this folder holds THOR Lite: its manifest says so, and without a manifest the executable is named thor-lite-... */
@@ -307,9 +318,11 @@ export async function getThorInfo(thorDir: string, withLicenses: boolean, force 
   const licenseFiles = thorDir ? listLicenseFiles(thorDir) : []
   const download = thorDir ? readDownloadRecord(thorDir) : undefined
   const bin = thorDir ? findBinary(thorDir) : undefined
-  if (!bin) return { ok: false, error: thorDir ? 'No THOR executable found in the selected folder' : 'No THOR folder has been chosen yet', licenses: [], licenseFiles, download, workstationHostname }
+  // A folder whose THOR does not start (a bad build, a missing file) is the one that needs an upgrade most.
+  const utilAvailable = thorDir ? !!findThorUtil(thorDir) : false
+  if (!bin) return { ok: false, error: thorDir ? 'No THOR executable found in the selected folder' : 'No THOR folder has been chosen yet', licenses: [], licenseFiles, download, utilAvailable, workstationHostname }
   const v = await capture(bin, ['--version'], thorDir, 20_000)
-  if (v.code !== 0) return { ok: false, binary: bin, error: `THOR did not start: ${v.out.split('\n')[0]}`, licenses: [], licenseFiles, download, workstationHostname }
+  if (v.code !== 0) return { ok: false, binary: bin, error: `THOR did not start: ${v.out.split('\n')[0]}`, licenses: [], licenseFiles, download, utilAvailable, workstationHostname }
   // Without licenses=true THOR is not started for the license: the answer of an earlier check is attached when there is one.
   const probe = withLicenses ? await licenseProbe(thorDir, force) : knownLicense(thorDir)
   const manifest = readManifest(thorDir)
@@ -327,6 +340,7 @@ export async function getThorInfo(thorDir: string, withLicenses: boolean, force 
     scanMode: probe?.scanMode,
     licenseFiles,
     download,
+    utilAvailable,
     workstationHostname
   }
 }

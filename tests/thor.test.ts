@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { findBinary, getThorInfo, isLite, knownLicense, licenseProbe, parseManifest, probeLicenses } from '../src/main/thor'
+import { findBinary, findThorUtil, getThorInfo, isLite, knownLicense, licenseProbe, parseManifest, probeLicenses } from '../src/main/thor'
 
 // docs/manifest.yml of the THOR 11.0.0-rc.1 packages for macOS (the Lite one says `lite: true`).
 const LITE_MANIFEST = `version: 11.0.0-rc.1
@@ -28,18 +28,46 @@ const FULL_MANIFEST = LITE_MANIFEST.replace('thor-lite-macosx', 'thor-macosx').r
 
 describe('package manifest', () => {
   it('reads the edition and the executable of a THOR Lite package', () => {
-    expect(parseManifest(LITE_MANIFEST)).toEqual({ version: '11.0.0-rc.1', os: 'darwin', lite: true, packageName: 'thor-lite-macos', thor: 'thor-lite-macosx' })
+    expect(parseManifest(LITE_MANIFEST)).toEqual({ version: '11.0.0-rc.1', os: 'darwin', lite: true, packageName: 'thor-lite-macos', thor: 'thor-lite-macosx', util: 'thor-lite-util' })
   })
   it('reads a full package', () => {
     const m = parseManifest(FULL_MANIFEST)
-    expect(m).toMatchObject({ lite: false, packageName: 'thor-macos', thor: 'thor-macosx' })
+    expect(m).toMatchObject({ lite: false, packageName: 'thor-macos', thor: 'thor-macosx', util: 'thor-util' })
   })
   it('copes with a manifest that says nothing', () => {
-    expect(parseManifest('')).toEqual({ version: undefined, os: undefined, lite: undefined, packageName: undefined, thor: undefined })
+    expect(parseManifest('')).toEqual({ version: undefined, os: undefined, lite: undefined, packageName: undefined, thor: undefined, util: undefined })
   })
   it('copes with quotes and Windows line ends', () => {
     const m = parseManifest('os: "windows"\r\nexecutables:\r\n    thor:\r\n        - path: "thor64.exe"\r\nlite: false\r\n')
     expect(m).toMatchObject({ os: 'windows', thor: 'thor64.exe', lite: false })
+  })
+})
+
+describe('thor-util', () => {
+  const made: string[] = []
+  const withFiles = (files: string[], manifest?: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-util-'))
+    made.push(dir)
+    for (const f of files) fs.writeFileSync(path.join(dir, f), '')
+    if (manifest) {
+      fs.mkdirSync(path.join(dir, 'docs'))
+      fs.writeFileSync(path.join(dir, 'docs', 'manifest.yml'), manifest)
+    }
+    return dir
+  }
+  afterEach(() => made.splice(0).forEach((d) => fs.rmSync(d, { recursive: true, force: true })))
+
+  it('is thor-lite-util in a THOR Lite package, and the manifest says so', () => {
+    const dir = withFiles(['thor-lite-macosx', 'thor-lite-util'], LITE_MANIFEST)
+    expect(findThorUtil(dir)).toBe(path.join(dir, 'thor-lite-util'))
+  })
+  it('is found by its usual names when there is no manifest, and missing when the folder has none', () => {
+    // The Windows packages carry .exe files.
+    const exe = (n: string) => (process.platform === 'win32' ? `${n}.exe` : n)
+    const dir = withFiles([exe('thor-util')])
+    expect(findThorUtil(dir)).toBe(path.join(dir, exe('thor-util')))
+    expect(findThorUtil(withFiles([exe('thor-lite-util')]))).toMatch(/thor-lite-util(\.exe)?$/)
+    expect(findThorUtil(withFiles(['thor-macosx']))).toBeUndefined()
   })
 })
 
