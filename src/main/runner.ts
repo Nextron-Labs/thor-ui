@@ -153,7 +153,7 @@ export class RunManager extends EventEmitter {
         // closed, the manifest may predate its peak, so that is read back from the samples.
         if (s.resources) s.resources = { control: 'none', cpuLimit: s.resources.cpuLimit, peakMemoryMiB: s.resources.peakMemoryMiB, sampledAt: s.resources.sampledAt }
         if (wasActive) {
-          const peak = Math.max(0, ...loadUsage(runPaths(s.config).usage).map((p) => p.mem))
+          const peak = loadUsage(runPaths(s.config).usage).reduce((max, p) => Math.max(max, p.mem), s.resources?.peakMemoryMiB ?? 0)
           if (peak > 0) s.resources = { ...(s.resources ?? { control: 'none' }), peakMemoryMiB: peak }
         }
         const h = this.newHandle(s)
