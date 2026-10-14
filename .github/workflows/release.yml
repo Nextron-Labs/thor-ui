@@ -82,38 +82,25 @@ jobs:
             node scripts/smoke-test.mjs
           fi
 
-      - name: Launch the shipped single file (Windows portable exe, Linux AppImage)
-        if: runner.os != 'macOS'
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            node scripts/smoke-test.mjs dist/thor-ui.exe
-          else
-            xvfb-run -a node scripts/smoke-test.mjs dist/thor-ui.AppImage # names are set in electron-builder.yml
-          fi
-
       - name: The release files are all there
         shell: bash
         run: |
-          # Only ZIP archives and single executables are released (electron-builder also writes .blockmap files, which are not).
+          # Only the ZIP archives are released (electron-builder also writes unpacked folders and .blockmap files, which are not).
           cd dist
           case "$RUNNER_OS" in
-            Windows) want="thor-ui.exe thor-ui-*-win-x64.zip" ;;
-            Linux) want="thor-ui.AppImage thor-ui-*-linux-x64.zip" ;;
+            Windows) want="thor-ui-*-win-x64.zip" ;;
+            Linux) want="thor-ui-*-linux-x64.zip" ;;
             macOS) want="thor-ui-*-mac-arm64.zip" ;;
           esac
           for pattern in $want; do
             ls $pattern > /dev/null 2>&1 || { echo "Missing: $pattern"; exit 1; }
           done
-          ls -la thor-ui-*.zip thor-ui.exe thor-ui.AppImage 2> /dev/null || true
+          ls -la thor-ui-*.zip
 
       - uses: actions/upload-artifact@v7
         with:
           name: thor-ui-${{ matrix.name }}
-          path: |
-            dist/thor-ui-*.zip
-            dist/thor-ui.exe
-            dist/thor-ui.AppImage
+          path: dist/thor-ui-*.zip
           if-no-files-found: error
 
   release:

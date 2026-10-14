@@ -4,7 +4,7 @@
  *
  *   node scripts/make-icons.mjs [--source build/icon-source.png] [--out build]
  *
- * Writes build/icon.icns (macOS), build/icon.ico (Windows) and build/icons/<size>x<size>.png (Linux AppImage and the window icon).
+ * Writes build/icon.icns (macOS), build/icon.ico (Windows) and build/icons/<size>x<size>.png (Linux: the window icon the app loads).
  * electron-builder takes these files as they are, so the results are committed and this only has to run when the artwork changes.
  * Needs ImageMagick 7 (`magick`). The .icns is assembled with macOS's `iconutil`, so run it on a Mac.
  *
@@ -117,7 +117,7 @@ try {
   })
   magick(icoFiles, path.join(out, 'icon.ico'))
 
-  // Linux: the PNG set electron-builder puts into the AppImage; 512x512 is also the window icon the app loads
+  // Linux: the PNG set; 512x512 is the window icon the app loads
   mkdirSync(path.join(out, 'icons'), { recursive: true })
   for (const s of [16, 24, 32, 48, 64, 128, 256, 512]) resized(plain, s, path.join(out, 'icons', `${s}x${s}.png`))
 
