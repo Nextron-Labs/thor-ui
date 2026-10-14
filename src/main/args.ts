@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { rewritesHostname, scanModeOf } from '../shared/mode'
+import { DEEP_FILE_SIZE_LIMIT } from '../shared/sizelimit'
 import type { RunConfig } from '../shared/types'
 import { inferTargetOs, serializeMapping } from './pathmap'
 
@@ -52,9 +53,6 @@ export const FILESCAN_PRESETS = [
   '--alert-reason-limit', '0', // every reason of a match, not only the first ones
   '--match-limit', '0' // no limit on how often a rule or IOC can match
 ]
-
-/** The file size limit of lab mode, which file scan mode has to ask for: THOR Lite's own default is 30 MB. */
-export const DEEP_FILE_SIZE_LIMIT = '200MB'
 
 /** Single place that turns a validated RunConfig into THOR arguments (argument array, never a shell string). */
 export function buildArgs(cfg: RunConfig, opts: LaunchOptions = {}): string[] {
