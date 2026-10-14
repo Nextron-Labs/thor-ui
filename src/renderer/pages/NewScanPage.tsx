@@ -139,8 +139,14 @@ export function NewScanPage() {
     else {
       setIssues(r.issues)
       if (r.issues.some((i) => i.field === 'sourceHostname')) hostRef.current?.focus()
+      // The exclusions are in the Advanced section, which would otherwise hide what is wrong.
+      if (r.issues.some((i) => i.field === 'excludes')) setAdvanced(true)
     }
   }
+
+  // Every pattern that would make THOR skip the evidence directory has its own issue; the field shows the first and counts the others.
+  const excludeIssues = issues.filter((i) => i.field === 'excludes')
+  const excludeError = excludeIssues.length === 0 ? undefined : excludeIssues.length === 1 ? excludeIssues[0].message : `${excludeIssues[0].message} ${excludeIssues.length - 1} more of the patterns have the same problem.`
 
   const problemCount = issues.length + (threadsOk ? 0 : 1)
   const rootsForMap = roots.map((r) => r.trim()).filter(Boolean)
@@ -371,7 +377,12 @@ export function NewScanPage() {
             <Field label="File size limit" optional help={SIZE_LIMIT_HELP}>
               {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder={`${DEEP_FILE_SIZE_LIMIT} (default)`} />}
             </Field>
-            <Field label="Exclude paths" optional help="Regular expressions matched against the original path, one per line. Exclusions reduce coverage and are recorded with the scan.">
+            <Field
+              label="Exclude paths"
+              optional
+              help="Regular expressions, one per line, matched without regard to case against the whole path of every file and directory as it is on this computer (not the original location), with / or \ as the separator: \\Windows\\ finds /Windows/ too. A pattern that also matches the evidence directory itself excludes everything. Exclusions reduce coverage and are recorded with the scan."
+              error={excludeError}
+            >
               {(p) => <textarea {...p} className="textarea" rows={3} value={excludes} onChange={(e) => setExcludes(e.target.value)} spellCheck={false} />}
             </Field>
             <Checkbox

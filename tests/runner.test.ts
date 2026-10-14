@@ -32,6 +32,7 @@ done
 printf '{"type":"THOR assessment","meta":{"level":"Notice","module":"Filescan","time":"t"},"message":"n"' >> "$J"
 echo '}' >> "$J"
 [ -n "$FAKE_HOLD" ] && sleep 6 &
+[ -n "$FAKE_SCANNED" ] && echo '{"type":"THOR message","meta":{"level":"Info","module":"Filescan","time":"t"},"message":"Finished module","fields":{"scanned_elements":'$FAKE_SCANNED'}}' >> "$J"
 [ -z "$FAKE_NOFINISH" ] && echo '{"type":"THOR message","meta":{"level":"Info","module":"Report","time":"t"},"message":"Thor Scan finished"}' >> "$J"
 exit \${FAKE_EXIT:-0}
 `
@@ -261,5 +262,55 @@ describe.skipIf(process.platform === 'win32')('scans without lab mode (simulated
     } finally {
       delete process.env.FAKE_LOCK
     }
+  })
+
+  describe('a file scan that looked at nothing', () => {
+    // THOR logs "Finished module" with the number of elements it looked at, and ends cleanly, however little that was.
+    const scanned = async (n: string, over: Partial<RunConfig> = {}) => {
+      process.env.FAKE_SCANNED = n
+      try {
+        const { dir, mgr } = setup()
+        mgr.enqueue({ ...cfg(dir, 's'), ...over })
+        await until(() => st(mgr, 's').startsWith('Completed'))
+        return { dir, mgr, issue: mgr.issues('s').find((i) => i.message === 'Nothing in the evidence was scanned') }
+      } finally {
+        delete process.env.FAKE_SCANNED
+      }
+    }
+    it('is reported as a scan issue when THOR scanned no element at all', async () => {
+      const { issue } = await scanned('0')
+      expect(issue).toMatchObject({ origin: 'thor', level: 'Warning', module: 'Filescan' })
+      expect(issue?.detail).toMatch(/looked at nothing/)
+      expect(issue?.detail).toMatch(/Full Disk Access/)
+    })
+    it('is reported too when THOR scanned only the evidence directory itself', async () => {
+      const { issue } = await scanned('1')
+      expect(issue?.detail).toMatch(/looked at 1 element, no more than the evidence directory itself/)
+    })
+    it('names the exclusions of the scan, which are the usual cause', async () => {
+      const { issue } = await scanned('0', { excludePaths: ['\\\\Users', '\\\\Windows\\\\'] })
+      expect(issue?.detail).toContain('This scan had 2 exclusions: \\\\Users  \\\\Windows\\\\.')
+    })
+    it('is not reported when THOR scanned more than the evidence directories themselves', async () => {
+      expect((await scanned('2')).issue).toBeUndefined()
+      expect((await scanned('13')).issue).toBeUndefined()
+    })
+    it('counts every evidence directory, and says nothing when the log has no such record', async () => {
+      const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'second-root-'))
+      expect((await scanned('2', { roots: [{ path: os.tmpdir() }, { path: dir2 }] })).issue?.detail).toMatch(/no more than the evidence directories itself/)
+      expect((await scanned('3', { roots: [{ path: os.tmpdir() }, { path: dir2 }] })).issue).toBeUndefined()
+      const { mgr } = setup()
+      mgr.enqueue(cfg(os.tmpdir(), 'plain'))
+      await until(() => st(mgr, 'plain').startsWith('Completed'))
+      expect(mgr.issues('plain').some((i) => i.message === 'Nothing in the evidence was scanned')).toBe(false)
+    })
+    it('is still there when the run is restored, because it is read from THOR\'s log again', async () => {
+      const { dir, issue } = await scanned('0')
+      expect(issue).toBeDefined()
+      const again = new RunManager(() => ({ thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false }))
+      await again.restore([path.join(dir, 's')])
+      await until(() => again.issues('s').length > 0)
+      expect(again.issues('s').filter((i) => i.message === 'Nothing in the evidence was scanned')).toHaveLength(1)
+    })
   })
 })
