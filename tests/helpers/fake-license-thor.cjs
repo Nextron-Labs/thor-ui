@@ -30,6 +30,16 @@ const rejectLicense = (reason) => {
 }
 
 const license = process.env.FAKE_LICENSE ?? 'lab'
+if (license === 'startup-error' || license === 'error-finish') {
+  message('Error', 'Init', 'Signature database could not be opened')
+  if (license === 'error-finish') message('Info', 'Report', 'Thor Scan finished')
+  process.exit(license === 'error-finish' ? 0 : 3)
+}
+if (license === 'crash' || license === 'unfinished') {
+  message('Info', 'Init', 'Starting up')
+  if (license === 'crash') console.error('Scanner initialization crashed')
+  process.exit(license === 'crash' ? 3 : 0)
+}
 if (license === 'busy') {
   message('Error', 'Init', 'THOR already running', {})
   process.exit(1)

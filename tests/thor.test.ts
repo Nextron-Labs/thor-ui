@@ -108,6 +108,20 @@ describe.skipIf(process.platform === 'win32')('finding THOR', () => {
 })
 
 describe.skipIf(process.platform === 'win32')('asking THOR what the license covers', () => {
+  it.each([
+    ['startup-error', /Signature database could not be opened/],
+    ['error-finish', /Signature database could not be opened/],
+    ['crash', /code 3: Scanner initialization crashed/],
+    ['unfinished', /did not log successful scan completion/]
+  ])('does not advertise capabilities after %s', async (kind, diagnostic) => {
+    license(String(kind))
+    const r = await probeLicenses(folder())
+    expect(r.usable).toBe(false)
+    expect(r.scanMode).toBeUndefined()
+    expect(r.capabilities).toMatchObject({ lab: false, hostname: false, pathRemap: false, fileScan: false, auditTrail: false })
+    expect(r.messages.some((m) => m.level === 'Error' && (diagnostic as RegExp).test(m.message))).toBe(true)
+  })
+
   it('a Forensic Lab license covers everything and takes a single start', async () => {
     license('lab')
     const r = await probeLicenses(folder())
