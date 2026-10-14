@@ -12,6 +12,10 @@ https://github.com/user-attachments/assets/c2771cc7-400c-45b5-8f4c-e29f140583c3
 
 A five-minute tour (no sound): a Windows 11 disk image is mounted read-only and scanned with real THOR through the app. Nothing is mocked.
 
+How THOR UI, THOR and THOR Lite play together (an 84-second animation, no sound; the data in it is illustrative):
+
+https://github.com/user-attachments/assets/3b411505-d6d8-4e44-9d2b-2e448443963d
+
 ## Why use it instead of the command line?
 
 THOR on the command line is powerful, but a forensic lab run is long, and while it runs the console tells you little: lines scroll past, the findings are in a log you have to open or grep, and you cannot tell what the scanner is busy with or whether it is stuck. Running several images in parallel means several terminals competing for the same CPU. This app keeps THOR doing the scanning and adds what the console cannot give you:
