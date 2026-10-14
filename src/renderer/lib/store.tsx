@@ -8,6 +8,8 @@ export interface LicenseState {
   status: LicenseStatus
   /** Licenses THOR rejected, with its reason (THOR reports nothing for an accepted license). */
   rejected: LicenseInfo[]
+  /** THOR could not be used and did not complain about the license (a broken installation, a crash): what it reported. */
+  problems: string[]
 }
 
 export interface LabStore {
@@ -74,7 +76,7 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const [runs, setRuns] = useState<RunSummary[]>([])
   const [settings, setSettings] = useState<Settings>(EMPTY_SETTINGS)
   const [scanner, setScanner] = useState<ThorInfo | null>(null)
-  const [license, setLicense] = useState<LicenseState>({ status: 'unknown', rejected: [] })
+  const [license, setLicense] = useState<LicenseState>({ status: 'unknown', rejected: [], problems: [] })
   const [capabilities, setCapabilities] = useState<Capabilities>({ defaultThorDir: '', settingsFile: '', cpuCores: 1, appVersion: '', electron: '', platform: '' })
   const [developmentRelease, setDevelopmentRelease] = useState(false)
   const [lastSetup, setLastSetup] = useState<SetupResult | null>(null)
@@ -83,7 +85,7 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const refreshScanner = useCallback(async () => {
     const info = await window.lab.thorInfo(false)
     setScanner(info)
-    if (!info.ok) setLicense({ status: 'unavailable', rejected: [] })
+    if (!info.ok) setLicense({ status: 'unavailable', rejected: [], problems: [] })
   }, [])
 
   const ensureLicense = useCallback(
@@ -98,7 +100,8 @@ export function LabProvider({ children }: { children: ReactNode }) {
         // licenseUsable is undefined when THOR could not be asked (another scan holds its lock): that is not a verdict on the license.
         setLicense({
           status: !info.ok ? 'unavailable' : info.licenseUsable === undefined ? 'unknown' : info.licenseUsable ? 'ok' : 'invalid',
-          rejected: info.licenses.filter((l) => !l.valid)
+          rejected: info.licenses.filter((l) => !l.valid),
+          problems: info.checkProblems ?? []
         })
       } finally {
         checking.current = false
@@ -131,7 +134,7 @@ export function LabProvider({ children }: { children: ReactNode }) {
       const saved = await window.lab.setSettings(s)
       setSettings(saved)
       if (prev.thorDir !== saved.thorDir) {
-        setLicense({ status: 'unknown', rejected: [] })
+        setLicense({ status: 'unknown', rejected: [], problems: [] })
         await refreshScanner()
       }
     },
@@ -157,7 +160,7 @@ export function LabProvider({ children }: { children: ReactNode }) {
       setLastSetup(r)
       // The main process saved the THOR folder when it downloaded the program.
       setSettings(await window.lab.getSettings())
-      setLicense({ status: 'unknown', rejected: [] })
+      setLicense({ status: 'unknown', rejected: [], problems: [] })
       await refreshScanner()
       await ensureLicense(true)
       return r
