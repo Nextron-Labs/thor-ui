@@ -212,6 +212,33 @@
   background: var(--surface) center / 14px no-repeat;
   cursor: pointer;
 }
+.check--off,
+.check--off input {
+  cursor: not-allowed;
+}
+.check--off > span {
+  color: var(--text-2);
+}
+.check input:disabled {
+  opacity: 0.5;
+}
+.unavailable {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+.unavailable__link {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+  white-space: nowrap;
+}
+.unavailable > svg {
+  flex: none;
+  width: 1em;
+  height: 1em;
+  margin-top: 0.2em;
+}
 .check input:checked {
   background-color: var(--accent);
   border-color: var(--accent);

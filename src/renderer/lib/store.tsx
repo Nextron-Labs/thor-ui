@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Capabilities, LicenseCapabilities, LicenseInfo, PortalLookup, RunSummary, ScanMode, Settings, SetupPick, SetupResult, ThorInfo } from '../../shared/types'
+import { offeredFeatures } from '../../shared/mode'
 import { cleanError } from './hooks'
 
 export type LicenseStatus = 'unknown' | 'checking' | 'ok' | 'invalid' | 'unavailable'
@@ -46,7 +47,7 @@ export const useLab = () => {
   return v
 }
 
-/** What the license in the THOR folder covers, as the pages need it. Until THOR has been asked, everything is offered. */
+/** What the license in the THOR folder covers, as the pages need it. Until THOR has been asked, everything is offered but what THOR Lite lacks (see offeredFeatures). */
 export interface LicenseView {
   /** The mode new scans use; undefined while it is not known. */
   mode?: ScanMode
@@ -65,16 +66,7 @@ export interface LicenseView {
 
 export function useLicenseView(): LicenseView {
   const { scanner } = useLab()
-  const caps = scanner?.capabilities
-  return {
-    mode: scanner?.scanMode,
-    caps,
-    lite: !!scanner?.lite,
-    hostname: caps ? caps.hostname : true,
-    pathRemap: caps ? caps.pathRemap : true,
-    auditTrail: caps ? caps.auditTrail : true,
-    oneAtATime: scanner?.scanMode === 'filescan'
-  }
+  return { mode: scanner?.scanMode, caps: scanner?.capabilities, lite: !!scanner?.lite, ...offeredFeatures(scanner) }
 }
 
 export function LabProvider({ children }: { children: ReactNode }) {

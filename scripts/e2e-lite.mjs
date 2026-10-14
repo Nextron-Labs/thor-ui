@@ -33,24 +33,27 @@ try {
     auditSection: await text(page.locator('section[aria-labelledby="s-Audit trail"]')),
     maxConcurrentDisabled: await page.getByLabel('Maximum concurrent scans').isDisabled(),
     maxConcurrentValue: await page.getByLabel('Maximum concurrent scans').inputValue(),
-    auditCheckbox: await page.getByRole('checkbox', { name: /Write an audit trail for every scan/ }).count()
+    auditCheckbox: await page.getByRole('checkbox', { name: /Write an audit trail for every scan/ }).count(),
+    auditCheckboxDisabled: await page.getByRole('checkbox', { name: /Write an audit trail for every scan/ }).isDisabled()
   }
   await page.getByRole('button', { name: /Details/ }).first().click()
   out.settings.details = await text(page.locator('section[aria-labelledby="s-Scanner"]'))
   await shot('1-settings')
   void settings
 
-  // 2. New scan: file scan mode explained, no original locations, a name instead of a host name, no audit trail option.
+  // 2. New scan: file scan mode explained, original locations and the audit trail switched off (with the reason), a name instead of a host name.
   await go(page, '#/new')
   if (fileScan) await page.getByText('File scan mode').waitFor({ timeout: 20000 })
   await page.getByRole('button', { name: 'Advanced' }).click()
   out.newScan = {
     banner: (await page.locator('.banner').count()) ? await text(page.locator('.banner').first()) : undefined,
     originalLocationsSection: await page.locator('#sec-map').count(),
+    addLocationDisabled: await page.getByRole('button', { name: 'Add original location' }).isDisabled(),
     sourceHeading: await text(page.locator('#sec-source')),
     nameField: await page.getByLabel('Name for this scan').count(),
     hostField: await page.getByLabel('Source host name or evidence label').count(),
     auditOption: await page.getByRole('checkbox', { name: 'Write an audit trail' }).count(),
+    auditOptionDisabled: await page.getByRole('checkbox', { name: 'Write an audit trail' }).isDisabled(),
     sizePlaceholder: await page.getByLabel(/File size limit/).getAttribute('placeholder'),
     osHelp: await text(page.locator('#adv-body .field').first())
   }
