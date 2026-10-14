@@ -3,6 +3,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { isOpenableLink } from '../shared/links'
 import { clampThreads } from '../shared/resources'
 import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
@@ -195,7 +196,11 @@ async function createWindow() {
       sandbox: true
     }
   })
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  // A link opens in the person's browser only when it is one this application offers (shared/links.ts); a page never gets a window of its own.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isOpenableLink(url)) shell.openExternal(url).catch(() => undefined)
+    return { action: 'deny' }
+  })
   win.webContents.on('will-navigate', (e) => e.preventDefault())
   // The page shows the logo at the start when its address says so (ui/Splash.tsx).
   const splash = splashEnabled(process.env, !!smoke)
