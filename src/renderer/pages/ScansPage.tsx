@@ -134,13 +134,13 @@ export function ScansPage() {
         <table className="table">
           <caption className="sr-only">Scans</caption>
           <colgroup>
-            <col style={{ width: '14%' }} />
-            <col style={{ width: '19%' }} />
-            <col style={{ width: '15%' }} />
-            <col style={{ width: '16%' }} />
-            <col style={{ width: '9%' }} />
-            <col className="col-res" style={{ width: '14%' }} />
-            <col style={{ width: 168 }} />
+            <col className="col-scan" />
+            <col />
+            <col className="col-state" />
+            <col className="col-findings" />
+            <col className="col-issues" />
+            <col className="col-res" />
+            <col className="col-actions" />
           </colgroup>
           <thead>
             <tr>
@@ -170,7 +170,9 @@ export function ScansPage() {
                       {c.sourceHostname}
                     </a>
                     <div className="meta">
-                      {formatShortDateTime(r.startedAt ?? c.createdAt)} · <span className="mono">{c.id}</span>
+                      {formatShortDateTime(r.startedAt ?? c.createdAt)}
+                      <span className="scanmeta__sep"> · </span>
+                      <span className="mono scanmeta__id">{c.id}</span>
                     </div>
                   </td>
                   <td>
