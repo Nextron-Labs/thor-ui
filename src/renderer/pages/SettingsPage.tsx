@@ -42,18 +42,18 @@ function SignatureUpdate() {
       {sig && (
         <dl className="kv">
           <dt>Signature set</dt>
-          <dd>
+          <dd className="factline">
             <span className="mono">{sig.version}</span>
             {sig.days !== undefined && (
               <>
-                {' – '}
+                <span>–</span>
                 {stale ? (
                   <span className="status status--warn">
                     <Ic as={CircleAlert} />
                     {ageText(sig.days)}
                   </span>
                 ) : (
-                  ageText(sig.days)
+                  <span>{ageText(sig.days)}</span>
                 )}
               </>
             )}
@@ -140,10 +140,10 @@ function LicenseCovers({ caps }: { caps: LicenseCapabilities }) {
             Included{note ? ` – ${note}` : ''}
           </span>
         ) : (
-          <>
-            Not included
-            {reason ? <span className="meta"> – {reason}</span> : null}
-          </>
+          <span className="status status--warn">
+            <Ic as={CircleAlert} />
+            Not included{reason ? ` – ${reason}` : ''}
+          </span>
         )}
       </dd>
     </>

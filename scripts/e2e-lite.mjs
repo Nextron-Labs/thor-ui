@@ -23,6 +23,13 @@ try {
   out.info = { version: info.version, lite: info.lite, scanMode: info.scanMode, capabilities: info.capabilities }
   const fileScan = info.scanMode === 'filescan'
 
+  // 0. Scans: THOR Lite's free license carries a warning on the overview, a full license does not.
+  await go(page, '#/scans')
+  await sleep(1000)
+  out.scansBanner = (await page.getByText('Free THOR Lite license').count()) ? await text(page.locator('.banner').first()) : undefined
+  await shot('0-scans')
+  if (!!info.lite !== (out.scansBanner !== undefined)) throw new Error(`the free-license warning on the Scans overview is ${out.scansBanner ? 'shown' : 'missing'} for ${info.lite ? 'THOR Lite' : 'a full THOR'}`)
+
   // 1. Settings: the edition, what the license covers, and the controls that follow from it.
   await go(page, '#/settings')
   await page.getByText('License accepted for this workstation').waitFor({ timeout: 120000 })
