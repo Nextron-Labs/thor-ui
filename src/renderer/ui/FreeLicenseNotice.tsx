@@ -1,5 +1,5 @@
 import { ExternalLink } from 'lucide-react'
-import { GET_STARTED_URL } from '../../shared/links'
+import { COMPARE_URL } from '../../shared/links'
 import { hrefFor } from '../lib/router'
 import { useLicenseView } from '../lib/store'
 import { Banner } from './Banner'
@@ -23,8 +23,8 @@ export function FreeLicenseNotice() {
             <LinkButton size="sm" href={hrefFor({ name: 'settings' })}>
               About this license
             </LinkButton>
-            <LinkButton size="sm" href={GET_STARTED_URL} target="_blank" rel="noreferrer" aria-label="Get started with Nextron, opens in your browser">
-              Get started
+            <LinkButton size="sm" href={COMPARE_URL} target="_blank" rel="noreferrer" aria-label="Compare the scanners and licenses on the Nextron website, opens in your browser">
+              Compare scanners and licenses
               <Ic as={ExternalLink} size={14} />
             </LinkButton>
           </>
