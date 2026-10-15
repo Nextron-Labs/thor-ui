@@ -13,6 +13,7 @@ import { FilterChips } from '../ui/Chips'
 import { CpuBudget } from '../ui/CpuBudget'
 import { ConfirmDialog } from '../ui/Dialog'
 import { EmptyState } from '../ui/EmptyState'
+import { FreeLicenseNotice } from '../ui/FreeLicenseNotice'
 import { Ic } from '../ui/Ic'
 import { PathText } from '../ui/PathText'
 import { paceOf } from '../../shared/workers'
@@ -88,7 +89,10 @@ export function ScansPage() {
     const ready = !!scanner?.ok
     return (
       <div className="page">
-        <h1 className="h1">Scans</h1>
+        <div className="page-head">
+          <h1 className="h1">Scans</h1>
+        </div>
+        <FreeLicenseNotice />
         <EmptyState
           icon={Radar}
           title="No scans yet"
@@ -127,6 +131,7 @@ export function ScansPage() {
           ]}
         />
       </div>
+      <FreeLicenseNotice />
       {runs.some((r) => isActive(r.state) || r.state === 'Queued') && <CpuBudget />}
       {shown.length === 0 ? (
         <EmptyState icon={Radar} title="No scans in this state" actions={<Button onClick={() => setFilter('all')}>Show all scans</Button>} />

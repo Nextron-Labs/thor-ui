@@ -447,6 +447,10 @@
   font-weight: 500;
 }
 .banner__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--s-2);
   margin-left: auto;
   flex: none;
 }
@@ -566,6 +570,13 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* Several values on one line of a list of facts, centered on each other whatever their font. */
+.kv dd.factline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s-2);
+}
 .valuebox {
   display: flex;
   align-items: flex-start;
@@ -640,6 +651,13 @@
   display: inline-flex;
   align-items: center;
   gap: var(--s-2);
+}
+/* A status in a list of facts can run onto a second line; its icon stays beside the first. */
+.kv .status {
+  align-items: flex-start;
+}
+.kv .status > .icon {
+  margin-top: 2px;
 }
 .status--ok {
   color: var(--success);
