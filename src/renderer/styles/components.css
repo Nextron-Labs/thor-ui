@@ -553,13 +553,13 @@
 /* ---------- Key/value lists ---------- */
 .kv {
   display: grid;
-  grid-template-columns: minmax(120px, 180px) 1fr;
+  grid-template-columns: minmax(180px, max-content) minmax(0, 1fr);
   gap: var(--s-2) var(--s-4);
+  align-items: baseline;
   margin: 0;
 }
 .kv dt {
   color: var(--text-2);
-  font-size: 13px;
 }
 .kv dd {
   margin: 0;
@@ -615,6 +615,10 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+.section__head .h2 {
+  font-size: 20px;
+  line-height: 28px;
 }
 .disclosure {
   display: inline-flex;
@@ -1024,7 +1028,7 @@ input[list]::-webkit-calendar-picker-indicator {
 }
 .setupstep__title {
   margin: 0;
-  font: 600 15px/20px var(--font-head);
+  font: 600 16px/24px var(--font-head);
 }
 .setupstep__path {
   overflow-wrap: anywhere;

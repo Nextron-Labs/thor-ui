@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -14,6 +14,7 @@ import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
 import { lookup, PORTAL_URL, SetupError } from './portal'
 import { install, installForLicenseFile } from './setup'
 import { splashEnabled } from './splash'
+import { defaultWindowSize, WINDOW_MIN } from './windowSize'
 import { findBinary, getThorInfo, importLicenseFile, killHelpers, licenseProbe } from './thor'
 import { UPDATE_URL } from './update'
 import { cancelUtil, runThorUtil, utilRunning } from './util'
@@ -196,10 +197,9 @@ function windowIcon() {
 
 async function createWindow() {
   win = new BrowserWindow({
-    width: 1280,
-    height: 860,
-    minWidth: 960,
-    minHeight: 600,
+    ...defaultWindowSize(screen.getPrimaryDisplay().workAreaSize),
+    minWidth: WINDOW_MIN.width,
+    minHeight: WINDOW_MIN.height,
     show: !process.env.THORLAB_E2E_HIDDEN && !smoke,
     backgroundColor: '#080F14',
     title: 'THOR UI',

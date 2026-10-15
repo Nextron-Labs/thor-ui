@@ -83,7 +83,7 @@
   padding: var(--s-6);
 }
 .page--form {
-  max-width: 800px;
+  max-width: 960px;
   margin: 0 auto;
 }
 .page-head {
@@ -150,10 +150,58 @@
   align-items: center;
   gap: var(--s-2);
 }
+/*
+ * Column widths of the table. The evidence column takes what is left, so the others always have room for their content (the state
+ * badge, the three severity counts, "2 issues") and nothing runs into its neighbour at any window width.
+ */
+.scans .col-scan {
+  width: 156px;
+}
+.scans .col-state {
+  width: 188px;
+}
+.scans .col-findings {
+  width: 140px;
+}
+.scans .col-issues {
+  width: 112px;
+}
+.scans .col-res {
+  width: 148px;
+}
+.scans .col-actions {
+  width: 168px;
+}
+.scans .scanmeta__sep {
+  display: none;
+}
+.scans .scanmeta__id {
+  display: block;
+}
 /* The resources column is the first thing to go when the window is narrow; the same figures are on the scan page. */
-@media (max-width: 1079px) {
+@media (max-width: 1199px) {
   .scans .col-res {
     display: none;
+  }
+}
+/* Room to spare: the three counts sit in one row, then the date and the id share a line. */
+@media (min-width: 1280px) {
+  .scans .col-findings {
+    width: 204px;
+  }
+}
+@media (min-width: 1360px) {
+  .scans .col-scan {
+    width: 176px;
+  }
+  .scans .col-state {
+    width: 196px;
+  }
+  .scans .scanmeta__sep {
+    display: inline;
+  }
+  .scans .scanmeta__id {
+    display: inline;
   }
 }
 .sevcounts {
@@ -166,6 +214,7 @@
   align-items: center;
   gap: var(--s-1);
   font-weight: 500;
+  white-space: nowrap;
 }
 .issue-link--warn {
   color: var(--warning);
@@ -782,7 +831,7 @@
 }
 .row2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
   gap: var(--s-4);
 }
 .pair {

@@ -465,14 +465,14 @@ export function SettingsPage() {
         <DownloadOptions needsProgram={!scannerReady} />
         {!scannerReady && (
           <div className="section" style={{ padding: 'var(--s-4) 0 0' }}>
-            <h3 className="h2" style={{ fontSize: 14 }}>
+            <h3 className="h3">
               License file without a THOR folder
             </h3>
             <LicenseFirst />
           </div>
         )}
         <div className="section" style={{ padding: 'var(--s-4) 0 0' }}>
-          <h3 className="h2" style={{ fontSize: 14 }}>
+          <h3 className="h3">
             Customer Portal
           </h3>
           <PortalSetup needsProgram={!scannerReady} />
