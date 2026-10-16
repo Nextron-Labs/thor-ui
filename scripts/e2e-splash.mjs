@@ -1,4 +1,4 @@
-// The logo at the start of the application: in the middle of the window as a video (about five seconds), then it fades out and the application is there; a
+// The logo at the start of the application: in the middle of the window as a video (under four seconds), then it fades out and the application is there; a
 // click or a key skips it; scripts that drive the window do not get it unless they ask. Needs the built app (npm run build); no THOR, no scan.
 import { assertClean, launch, makeSandbox, sleep, waitFor } from './e2e-lib.mjs'
 
@@ -71,7 +71,7 @@ try {
 
   const t = await gone(page)
   // The two seconds count from the first screen of the application, which the page clock starts before; allow for a throttled hidden window.
-  check(t.fadeAt >= 4000 && t.fadeAt < 9000, `it plays and then starts to fade (${Math.round(t.fadeAt)} ms after the page started)`)
+  check(t.fadeAt >= 2800 && t.fadeAt < 6000, `it plays and then starts to fade (${Math.round(t.fadeAt)} ms after the page started)`)
   check(t.goneAt - t.fadeAt >= 400 && t.goneAt - t.fadeAt < 1500, `and is gone after the fade (${Math.round(t.goneAt - t.fadeAt)} ms)`)
   const after = await page.evaluate(() => ({ splash: document.querySelectorAll('.splash').length, shell: !!document.querySelector('.shell') }))
   check(after.splash === 0 && after.shell, 'then only the application is left')
