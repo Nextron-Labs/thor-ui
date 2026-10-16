@@ -677,8 +677,11 @@
   align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
-  gap: var(--s-2);
+  gap: 6px;
   margin-left: auto;
+}
+.dpanel__actions .btn--sm:not(.btn--icon) {
+  padding-inline: 10px;
 }
 .dsection > .h2 {
   margin-bottom: var(--s-2);
@@ -1017,8 +1020,20 @@
 .dpanel__note--mark .icon {
   color: var(--mark);
 }
-.dpanel__note--hidden .icon {
+.dpanel__note--hidden .icon,
+.dpanel__note--issue .icon {
   color: var(--warning);
+}
+.dpanel__note--issue strong {
+  font-weight: 600;
+  color: var(--text);
+}
+.dpanel__issues {
+  margin: 2px 0 0;
+  padding-left: 16px;
+}
+.dpanel__issues .mono {
+  color: var(--text-3);
 }
 
 /* The button in the filter bar for the filters that hide findings, and the list of them. */

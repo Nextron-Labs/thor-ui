@@ -93,6 +93,8 @@ export interface FindingRow {
   archive?: string[]
   /** The finding carries issues reported by THOR (for example truncated content). */
   hasIssues?: boolean
+  /** What THOR reported, in words (see shared/issues.ts): the tooltip of the icon in the list says it. */
+  issueNotes?: string[]
   /**
    * Marked relevant by the person reading the results. That is their own information, kept apart from THOR's: the score and the
    * severity above are never changed by it.

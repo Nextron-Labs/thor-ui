@@ -101,7 +101,7 @@ try {
   const t0 = Date.now()
   await menu.getByRole('button', { name: 'Filter out' }).click()
   await banner.waitFor()
-  await banner.hover() // the message waits while the pointer is on it: it would go after three seconds
+  await banner.hover() // the message waits while the pointer is on it: it would go after two seconds
   const note = await banner.innerText()
   const hid = Number(/Hid ([\d,]+) finding/.exec(note)?.[1]?.replace(/,/g, ''))
   console.log(`      "${note.replace(/\s+/g, ' ').slice(0, 100)}…" after ${Date.now() - t0} ms`)

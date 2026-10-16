@@ -1,3 +1,4 @@
+import { issueNotes } from '../shared/findingIssues'
 import { foldText } from '../shared/triage'
 import type { FindingRow, IssueRow, Severity } from '../shared/types'
 
@@ -156,7 +157,8 @@ export function classify(obj: any): ClassifiedEvent {
         reasonCount: typeof obj.reason_count === 'number' ? obj.reason_count : reasons.length,
         topRule: top.rule,
         topSummary: top.summary,
-        hasIssues: Array.isArray(obj.issues) && obj.issues.length > 0
+        hasIssues: Array.isArray(obj.issues) && obj.issues.length > 0,
+        issueNotes: issueNotes(obj.issues)
       }
     }
   }

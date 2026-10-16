@@ -32,16 +32,16 @@ interface Notice {
   review?: string
 }
 
-/** The text of a filter in a message. A filter of several parts needs all of them: "A and B". */
 /** How long a message about what was just done stays: it is a note in passing, and a warning is read more slowly. */
-const NOTICE_MS = { info: 3000, warning: 10000 }
-/** Once the pointer or the keyboard leaves the message it stays this much longer. */
+const NOTICE_MS = { info: 2000, warning: 10000 }
+/** While the pointer or the keyboard is on the message it stays, and is looked at again this often. */
 const NOTICE_LINGER_MS = 1500
 /** How long the Hidden button stays lit after a message about a filter is gone. */
 const RING_MS = 1900
 /** The message folds in and out over this long (see .fnotice), and is taken out when it has folded. */
 const FOLD_MS = 200
 
+/** The text of a filter in a message. A filter of several parts needs all of them: "A and B". */
 const quote = (text: string) => (
   <>
     {text.split('\n').map((part, i) => (
@@ -54,12 +54,18 @@ const quote = (text: string) => (
 )
 
 const PANEL_KEY = 'thorlab.panelWidth'
+/**
+ * The width of the details panel until the reader drags it. Measured: THOR's level and score and the buttons (reasons, Mark relevant, Copy,
+ * Close) share one line from about 470 px for an Alert and 490 px for a Warning with a few dozen reasons; only a Warning with four digits of
+ * reasons needs more (about 510 px), and then the buttons wrap to a line of their own.
+ */
+const PANEL_DEFAULT = 500
 const readPanelWidth = () => {
   try {
     const v = Number(window.localStorage.getItem(PANEL_KEY))
-    return v >= 340 && v <= 1200 ? v : 460
+    return v >= 340 && v <= 1200 ? v : PANEL_DEFAULT
   } catch {
-    return 460
+    return PANEL_DEFAULT
   }
 }
 const DEFAULT_DIR: Record<FindingSort, 'asc' | 'desc'> = { level: 'asc', score: 'desc', object: 'asc', reasons: 'desc', module: 'asc' }
@@ -142,6 +148,7 @@ export function FindingsTab({ run }: { run: RunSummary }) {
   const [confirmAll, setConfirmAll] = useState(false)
   const [noticeOpen, setNoticeOpen] = useState(false)
   const noticeTimer = useRef<number | undefined>(undefined)
+  const noticeBar = useRef<HTMLDivElement>(null)
   const foldTimer = useRef<number | undefined>(undefined)
   const noticeRef = useRef<Notice | null>(null)
   noticeRef.current = notice
@@ -182,25 +189,34 @@ export function FindingsTab({ run }: { run: RunSummary }) {
     },
     [ring]
   )
+  /**
+   * When its time is up the message goes, unless the pointer or the keyboard is on it (so that its buttons can be reached): then it is
+   * looked at again a moment later. The pointer and the focus are asked for when the time is up, not followed, so nothing can be missed:
+   * a button that is pressed and then gone (Show filters) leaves nothing behind that holds the message.
+   */
+  const arm = useCallback(
+    (ms: number) => {
+      window.clearTimeout(noticeTimer.current)
+      noticeTimer.current = window.setTimeout(() => {
+        const bar = noticeBar.current
+        if (bar && (bar.matches(':hover') || bar.contains(document.activeElement))) arm(NOTICE_LINGER_MS)
+        else leave(true)
+      }, ms)
+    },
+    [leave]
+  )
   const say = useCallback(
     (n: Omit<Notice, 'id'>) => {
-      window.clearTimeout(noticeTimer.current)
       window.clearTimeout(foldTimer.current)
       setNotice({ ...n, id: Date.now() })
       // Folded out from nothing on the next frame, so that the change in height is a movement and not a jump.
       window.requestAnimationFrame(() => setNoticeOpen(true))
-      noticeTimer.current = window.setTimeout(() => leave(true), NOTICE_MS[n.tone])
+      arm(NOTICE_MS[n.tone])
     },
-    [leave]
+    [arm]
   )
   /** Used when the message has done its job (Undo, Review): nothing is left to point at. */
   const dismiss = useCallback(() => leave(false), [leave])
-  // While the pointer or the keyboard is on the message it stays, so that its buttons can be reached.
-  const holdNotice = useCallback(() => window.clearTimeout(noticeTimer.current), [])
-  const releaseNotice = useCallback(() => {
-    window.clearTimeout(noticeTimer.current)
-    noticeTimer.current = window.setTimeout(() => leave(true), NOTICE_LINGER_MS)
-  }, [leave])
 
   const base = useMemo(
     () => ({ severity, module: module || undefined, search: search || undefined, sort, dir, relevantOnly: onlyRelevant || undefined, hiddenBy: reviewing ?? undefined }),
@@ -502,7 +518,7 @@ export function FindingsTab({ run }: { run: RunSummary }) {
       <div className="fnotice" data-open={noticeOpen || undefined} data-noselmenu>
         <div className="fnotice__clip">
           {notice && (
-            <div className="fnotice__bar" key={notice.id} onMouseEnter={holdNotice} onMouseLeave={releaseNotice} onFocus={holdNotice} onBlur={releaseNotice}>
+            <div className="fnotice__bar" key={notice.id} ref={noticeBar}>
               <Banner
                 tone={notice.tone}
                 actions={

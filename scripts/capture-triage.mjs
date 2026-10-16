@@ -55,7 +55,7 @@ try {
   const message = page.locator('.fnotice .banner')
   await message.waitFor()
 
-  // 2. The message about it. It goes by itself after three seconds, unless the pointer is on it; with the search cleared the list shows what is left.
+  // 2. The message about it. It goes by itself after two seconds, unless the pointer is on it; with the search cleared the list shows what is left.
   await message.hover()
   await search.fill('')
   await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur()) // no focus ring around the search box

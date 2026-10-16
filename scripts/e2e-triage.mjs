@@ -132,6 +132,42 @@ try {
     await waitFor(async () => (await banner.count()) === 0, { timeout: 4500, interval: 100, label: 'the message to go' })
   }
 
+  console.log('a finding that THOR reported an issue for')
+  await search.fill('report11.docm')
+  await settled(page, 600)
+  const flag = rows(page).locator('.flag:not(.flag--kept)')
+  check((await rows(page).count()) === 1 && (await flag.count()) === 1, 'its row has the icon')
+  const tip = (await flag.getAttribute('title')) ?? ''
+  check(tip.startsWith('THOR reported an issue for this finding:') && tip.includes('The file content was cut off') && tip.includes('Truncated due to length') && tip.includes("The rest is not in THOR's log"), 'the icon says what the issue is, not only that there is one')
+  check(((await flag.locator('svg').getAttribute('aria-label')) ?? '').includes('The file content was cut off'), 'and so does its label for a screen reader')
+  await search.fill('')
+  await settled(page, 600)
+  check((await rows(page).count()) > 5 && (await page.locator('.frow .flag:not(.flag--kept)').count()) === 0, 'the findings at the top of the list, which THOR reported nothing for, show no icon')
+  await search.fill('report11.docm')
+  await settled(page, 600)
+  await one().locator('.name').click()
+  await detail.waitFor()
+  const headBox = await detail.evaluate((el) => {
+    const tags = el.querySelector('.dpanel__tags').getBoundingClientRect()
+    const actions = el.querySelector('.dpanel__actions').getBoundingClientRect()
+    return { width: Math.round(el.getBoundingClientRect().width), oneLine: actions.top < tags.bottom }
+  })
+  check(headBox.width === 500 && headBox.oneLine, `the details are ${headBox.width} px wide by default, and THOR's level and score and the buttons are on one line`)
+  const issue = detail.locator('.dpanel__note--issue')
+  const issueText = await issue.innerText()
+  check(issueText.includes('THOR reported an issue for this finding') && issueText.includes('The file content was cut off') && issueText.includes('Truncated due to length') && issueText.includes('/subject/content'), `the details say it at the top: "${issueText.replace(/\s+/g, ' ').slice(0, 110)}…"`)
+  for (const t of ['Reasons', 'Context', 'Raw JSON', 'Object']) {
+    await detail.getByRole('tab', { name: t }).click()
+    await settled(page, 150)
+    if ((await issue.count()) !== 1) throw new Error(`FAILED: the issue is not said at the top of the ${t} tab`)
+  }
+  check(true, 'whichever tab is open')
+  check((await detail.getByText('Issues reported for this finding').count()) === 0, 'and it is not said a second time further down')
+  await snap(page, '01b-issue')
+  await detail.getByRole('button', { name: 'Close details' }).click()
+  await search.fill('')
+  await settled(page, 600)
+
   console.log('select text, then Filter out')
   await search.fill('Vendor Suite')
   await settled(page, 600)
@@ -261,7 +297,7 @@ try {
   check(place.room >= 0 && place.clipped <= 0 && place.cover <= 1, 'it has a place of its own above the list: it is whole, and it covers no row')
   await waitFor(async () => (await banner.count()) === 0, { timeout: 6000, interval: 100, label: 'the message to go' })
   const gone = Date.now() - t0
-  check(gone >= 2500 && gone <= 4500, `it goes by itself after about 3 seconds (${(gone / 1000).toFixed(1)} s)`)
+  check(gone >= 1700 && gone <= 3500, `it goes by itself after about 2 seconds (${(gone / 1000).toFixed(1)} s)`)
   check((await page.locator('.fnotice').evaluate((e) => e.getBoundingClientRect().height)) === 0, 'and leaves no gap: the list is where it was')
   await ringing.waitFor({ timeout: 900 })
   check(true, 'and the Hidden button lights up when it has gone: the filters can be looked at there')
@@ -297,6 +333,29 @@ try {
   await dialog.getByRole('button', { name: 'Remove all' }).click()
   await settled(page, 500)
   check((await hiddenCount(page)) === 0, 'and are removed again for what follows')
+
+  console.log('a message whose button was pressed goes by itself as well')
+  await clearBanner()
+  await page.getByRole('button', { name: /^Hidden/ }).click() // the list of filters is closed: the message offers to open it
+  await panel.waitFor({ state: 'detached' })
+  await search.fill('Vendor Suite') // findings that are not Alerts: the message is a note in passing (green), not a warning
+  await settled(page, 600)
+  await selectText(page, rows(page).first().locator('.rule'))
+  await menu.waitFor({ timeout: 3000 })
+  await menu.getByRole('button', { name: 'Filter out' }).click()
+  await banner.waitFor()
+  check((await banner.getAttribute('class')).includes('banner--info'), 'the message is a plain note')
+  await banner.getByRole('button', { name: 'Show filters' }).click()
+  await panel.waitFor()
+  await page.mouse.move(4, 4)
+  await waitFor(async () => (await banner.count()) === 0, { timeout: 4000, interval: 100, label: 'the message to go' })
+  check(true, 'after Show filters the message goes by itself (the button that was pressed is gone, and holds nothing)')
+  await panel.locator('.xchip').first().getByRole('button', { name: /^Remove the filter/ }).click()
+  await settled(page, 500)
+  await clearBanner()
+  await search.fill('')
+  await settled(page, 500)
+  check((await hiddenCount(page)) === 0, 'and the filter is removed again for what follows')
 
   console.log('mark a finding relevant')
   // A Notice with a low score: the last place a score would put it

@@ -6,7 +6,7 @@ import path from 'node:path'
 
 const HASH = 'feedface00112233445566778899aabbccddeeff00112233445566778899aabb'
 
-function assessment({ n, level, score, file, rule, summary, matched = [], hashes, message = 'Suspicious file found' }) {
+function assessment({ n, level, score, file, rule, summary, matched = [], hashes, message = 'Suspicious file found', issues }) {
   const s = String(n % 60).padStart(2, '0')
   return {
     type: 'THOR assessment',
@@ -16,6 +16,7 @@ function assessment({ n, level, score, file, rule, summary, matched = [], hashes
     subject: { type: 'file', path: file, exists: 'yes', extension: file.split('.').pop(), magic_header: 'EXE', ...(hashes ? { hashes } : {}) },
     reasons: [{ type: 'reason', summary, signature: { score, rule_name: rule, kind: 'YARA Rule', tags: ['susp'] }, matched }],
     reason_count: 1,
+    ...(issues ? { issues } : {}),
     log_version: 'v3.0.0'
   }
 }
@@ -79,7 +80,9 @@ export function fixtureFindings() {
         file: `C:\\Users\\bob\\Documents\\report${i}.docm`,
         rule: 'SUSP_Office_Macro',
         summary: 'YARA rule SUSP_Office_Macro / Detects a document with an auto-open macro',
-        message: 'Noteworthy file found'
+        message: 'Noteworthy file found',
+        // THOR cut the content it logged for this one (report11.docm): the list says so with an icon, and what it is
+        issues: i === 11 ? [{ affected: '/subject/content', category: 'truncated', description: 'Truncated due to length' }] : undefined
       })
     )
   }

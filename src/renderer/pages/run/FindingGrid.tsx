@@ -13,6 +13,10 @@ const OVERSCAN = 6
 
 export type PanelTab = 'object' | 'reasons' | 'context' | 'raw'
 
+/** What the icon of a finding with issues says: that THOR reported something, and what it is (the details say the same). */
+const issueText = (row: FindingRow, glue: string) =>
+  row.issueNotes?.length ? ['THOR reported an issue for this finding:', ...row.issueNotes].join(glue) : 'THOR reported an issue for this finding. Open it to read what.'
+
 /** The word under a point of the page, as a double click selects it: its text node and where it lies in it. */
 function wordAt(x: number, y: number): { node: Text; start: number; end: number; word: string } | null {
   const pos = document.caretPositionFromPoint?.(x, y)
@@ -94,8 +98,8 @@ const Row = memo(function Row({ row, index, selected, active, lastRelevant, onCl
         <div className="l1" title={row.message}>
           {row.message}
           {row.hasIssues && (
-            <span className="flag" title="THOR reported an issue for this finding">
-              <Ic as={CircleAlert} size={14} aria-label="THOR reported an issue for this finding" />
+            <span className="flag" title={issueText(row, '\n')}>
+              <Ic as={CircleAlert} size={14} aria-label={issueText(row, ' ')} />
             </span>
           )}
           {!!relevant?.excludedBy && (

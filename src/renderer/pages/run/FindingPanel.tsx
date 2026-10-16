@@ -1,6 +1,7 @@
-import { ArrowLeft, ChevronRight, EyeOff, Star, X } from 'lucide-react'
+import { ArrowLeft, CircleAlert, EyeOff, Star, X } from 'lucide-react'
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { formatBytes, formatCount, formatDateTimeZone } from '../../../shared/format'
+import { describeIssue } from '../../../shared/findingIssues'
 import { hidingFilters } from '../../../shared/triage'
 import type { FindingDetail } from '../../../shared/types'
 import { useAsync } from '../../lib/useAsync'
@@ -118,20 +119,6 @@ function ContextTab({ d }: { d: FindingDetail }) {
           {Object.entries(d.extra).filter(([, v]) => typeof v === 'string').map(([k, v]) => <KV key={k} label={label(k)}>{String(v)}</KV>)}
         </dl>
       </section>
-      {d.issues.length > 0 && (
-        <section className="dsection">
-          <h3 className="h2">Issues reported for this finding</h3>
-          <ul style={{ margin: 0, paddingLeft: 18 }}>
-            {d.issues.map((i, k) => (
-              <li key={k}>
-                <strong style={{ fontWeight: 500 }}>{i.category ?? 'issue'}</strong>
-                {i.description ? ` – ${i.description}` : ''}
-                {i.affected && <span className="meta mono"> ({i.affected})</span>}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
       {d.related.length > 0 && (
         <section className="dsection">
           <h3 className="h2">Related objects</h3>
@@ -248,7 +235,6 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
               {row && (
                 <Button size="sm" onClick={() => onTab('reasons')} title="Show the reasons of this finding" aria-label={`${formatCount(row.reasonCount)} ${row.reasonCount === 1 ? 'reason' : 'reasons'}. Show reasons`}>
                   {formatCount(row.reasonCount)} {row.reasonCount === 1 ? 'reason' : 'reasons'}
-                  <Ic as={ChevronRight} />
                 </Button>
               )}
               {row && (
@@ -271,6 +257,26 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
           {row && (
             <div className="dpanel__sub">
               {row.message} · {row.module}
+            </div>
+          )}
+          {!!detail?.issues.length && (
+            <div className="dpanel__note dpanel__note--issue">
+              <Ic as={CircleAlert} size={14} />
+              <div>
+                <strong>THOR reported {detail.issues.length === 1 ? 'an issue' : `${detail.issues.length} issues`} for this finding</strong>
+                <ul className="dpanel__issues">
+                  {detail.issues.map((i, k) => {
+                    const t = describeIssue(i)
+                    return (
+                      <li key={k}>
+                        {t.summary}
+                        {t.thor && ` (THOR: ${t.thor})`}. {t.effect}
+                        {i.affected && <span className="mono"> {i.affected}</span>}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
             </div>
           )}
           {row?.relevant && (
