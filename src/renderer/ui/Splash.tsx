@@ -4,8 +4,10 @@ import logoVideo from '../../../images/thor-ui-logo.mp4'
 import { useLab } from '../lib/store'
 import { splashLines } from '../lib/splashInfo'
 
-/** The longest the logo stays (the animation is about five seconds; this only matters when the video cannot play), and how long it then takes to fade out. */
-export const SPLASH_HOLD_MS = 7000
+/** The longest the logo stays (the animation is under four seconds; this only matters when the video cannot play), and how long it then takes to fade out. */
+export const SPLASH_HOLD_MS = 5000
+/** The video runs 30 % shorter than it was made (5.2 s become 3.7 s). */
+export const SPLASH_PLAYBACK_RATE = 1 / 0.7
 export const SPLASH_FADE_MS = 450
 
 /** The main process asks for the logo in the address of the page (src/main/splash.ts), so a script that drives the window is not held up by it. */
@@ -50,6 +52,9 @@ export function Splash() {
         <img className="splash__logo" src={logo} alt="" draggable={false} />
       ) : (
         <video
+          ref={(v) => {
+            if (v) v.playbackRate = SPLASH_PLAYBACK_RATE
+          }}
           className="splash__logo"
           src={logoVideo}
           autoPlay
