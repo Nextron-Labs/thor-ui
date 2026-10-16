@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
+import { showFlags, thorSaid } from '../shared/customFlags'
 import { formatDuration } from '../shared/format'
 import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
 import { clampThreads, cpuCeiling } from '../shared/resources'
@@ -35,7 +36,7 @@ import { applyProgress, idleProgress, markStale, ProgressReader } from './progre
 import { localPathFor } from './localpath'
 import { JsonlTailer } from './tailer'
 import { newId, readTriage, writeTriage } from './triage'
-import { findBinary, supportsCommandPipe, supportsProgressOutput } from './thor'
+import { commandLineProblem, findBinary, supportsCommandPipe, supportsProgressOutput } from './thor'
 import { elementName, entriesOf, snapshotFromProgress, snapshotFromStatus } from './workers'
 import { cpuCores, formatUsageLine, loadUsage, platformSampler, sampleIntervalMs, UsageHistory, type ProcessUsage, type UsageSampler } from './usage'
 
@@ -55,6 +56,11 @@ interface Handle {
   issueSeq: number
   /** THOR's final "Thor Scan finished" message was seen in the log (verified on 11.0.0-dev.260609). */
   sawFinished?: boolean
+  /**
+   * The end of what THOR printed itself (not its log), kept in memory. A usage error, which is how THOR says it does not accept its flags, is
+   * printed and never logged, so this is the only place it can be read for the message of a scan that did not start.
+   */
+  outputTail?: string
   /** The user asked for this run to stop; THOR's SIGINT messages are then expected, not scan issues. */
   cancelRequested?: boolean
   killTimer?: NodeJS.Timeout
@@ -440,6 +446,11 @@ export class RunManager extends EventEmitter {
     // Always drain both pipes, including during startup and cancellation.
     child.stdout?.pipe(out, { end: false })
     child.stderr?.pipe(out, { end: false })
+    const keepTail = (d: Buffer) => {
+      h.outputTail = ((h.outputTail ?? '') + d.toString('utf8')).slice(-16_384)
+    }
+    child.stdout?.on('data', keepTail)
+    child.stderr?.on('data', keepTail)
     const tailer = this.makeTailer(h)
     const poll = () => tailer.poll().catch((e) => this.addIssue(h, { origin: 'parser', level: 'Warning', message: `Log read error: ${e.message}`, time: new Date().toISOString() }))
     // Progress is best effort and independent of the process state and of the finding log: a problem here never fails a scan.
@@ -505,9 +516,7 @@ export class RunManager extends EventEmitter {
             time: new Date().toISOString()
           })
         }
-        if (h.issues.length === 0) {
-          this.addIssue(h, { origin: 'process', level: 'Error', message: `THOR exited with code ${code ?? signal}. See Diagnostics for the process output.`, time: new Date().toISOString() })
-        }
+        if (h.issues.length === 0) this.addIssue(h, this.exitIssue(h, code, signal))
         this.setState(h, 'Failed')
       } else {
         if (!h.sawFinished) {
@@ -522,6 +531,28 @@ export class RunManager extends EventEmitter {
       t.unref?.()
     })
     child.once('close', (code, signal) => void finish(code, signal))
+  }
+
+  /**
+   * What to say about a scan that THOR left with an error and no message in its log. THOR that does not accept the flags it was given
+   * stops before it logs anything and says so in its output: that sentence is the explanation, and for custom flags, a pointer to where to
+   * correct them. Anything else gets the exit code and a pointer to the process output.
+   */
+  private exitIssue(h: Handle, code: number | null, signal: NodeJS.Signals | null): Omit<IssueRow, 'seq'> {
+    const time = new Date().toISOString()
+    const problem = commandLineProblem(h.outputTail ?? '')
+    if (!problem) return { origin: 'process', level: 'Error', message: `THOR exited with code ${code ?? signal}. See Diagnostics for the process output.`, time }
+    // Only when THOR's words name one of them: the problem can as well be a flag of this application that this THOR does not know.
+    const custom = h.summary.config.customFlags?.some((a) => a !== '' && problem.includes(a.split('=')[0])) ? h.summary.config.customFlags : undefined
+    return {
+      origin: 'process',
+      level: 'Error',
+      message: `THOR did not accept its command line. ${thorSaid(problem)}`,
+      detail: custom?.length
+        ? `This scan was started with the custom flags of Settings → Advanced (${showFlags(custom)}). Correct them there; scans started afterwards use what is saved.`
+        : 'See Diagnostics for the process output.',
+      time
+    }
   }
 
   private onProgress(h: Handle, d: ProgressDetail) {

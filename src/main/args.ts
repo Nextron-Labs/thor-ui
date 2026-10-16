@@ -90,6 +90,10 @@ export function buildArgs(cfg: RunConfig, opts: LaunchOptions = {}): string[] {
   if (opts.progressOutput) args.push('--progress-output', opts.progressOutput)
   if (opts.commandPipe) args.push('--command-pipe', opts.commandPipe)
   args.push('--silent')
+  // The custom flags (Settings → Advanced) come last, as they were checked (see checkCustomFlags). A flag given twice takes its later
+  // value, so these can replace what this application presets in file scan mode (--alert-reason-limit, --match-limit); a list such as
+  // --exclude-component adds to what is there. What THOR UI sets from its own controls is refused before it gets here (shared/customFlags.ts).
+  if (cfg.customFlags?.length) args.push(...cfg.customFlags)
   return args
 }
 

@@ -4,6 +4,7 @@ import type {
   FindingDetail,
   FindingPage,
   FindingQuery,
+  FlagCheck,
   IssueRow,
   PortalLookup,
   ProgressDetail,
@@ -46,6 +47,8 @@ export interface LabApi {
   utilCancel(): Promise<void>
   onUtilProgress(cb: (line: string) => void): () => void
   onSetupProgress(cb: (p: SetupProgress) => void): () => void
+  /** Asks THOR whether it accepts these custom flags (the text of Settings → Advanced). Uses the saved THOR folder. */
+  checkFlags(text: string): Promise<FlagCheck>
   validate(d: ScanDraft): Promise<ValidationIssue[]>
   start(d: ScanDraft): Promise<{ summary?: RunSummary; issues: ValidationIssue[] }>
   runs(): Promise<RunSummary[]>

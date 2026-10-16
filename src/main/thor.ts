@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { ALREADY_RUNNING } from '../shared/mode'
-import type { DownloadRecord, LicenseCapabilities, LicenseInfo, ScanMode, ThorInfo } from '../shared/types'
+import type { DownloadRecord, FlagCheck, LicenseCapabilities, LicenseInfo, ScanMode, ThorInfo } from '../shared/types'
 import { FILESCAN_PRESETS } from './args'
 
 /** What docs/manifest.yml of a THOR package says. THOR Lite packages say `lite: true`. */
@@ -384,6 +384,61 @@ export const supportsProgressOutput = (bin: string, cwd: string) => supportsFlag
 /** `--command-pipe`: the live command channel (ThorCommand). The value is only checked for being understood, never connected to. */
 export const supportsCommandPipe = (bin: string, cwd: string) =>
   supportsFlag(bin, cwd, '--command-pipe', process.platform === 'win32' ? '\\\\.\\pipe\\thorlab-probe' : path.join(os.tmpdir(), 'thorlab-command-probe'))
+
+/**
+ * What THOR says when it does not accept the flags it was started with. It prints its list of flags and then names the problem: "Problem:
+ * unknown flag: --bogus" below a "Usage Error" heading, or, for an argument that belongs to no flag, "Positional arguments specified, but
+ * THOR only uses flags: [B]". Both are the same in THOR 11.0.0-dev.260609, 11.0.0-rc.2 and THOR Lite 11.0.0-rc.2. Undefined when the
+ * output says nothing of that kind.
+ */
+export function commandLineProblem(output: string): string | undefined {
+  const problem = /^Problem:[ \t]*(.+)$/m.exec(output)?.[1] ?? /^(Positional arguments specified[^\r\n]*)$/m.exec(output)?.[1]
+  return problem?.trim().slice(0, 300) || undefined
+}
+
+const flagChecks = new Map<string, Promise<FlagCheck>>()
+const MAX_REMEMBERED_FLAG_CHECKS = 40
+
+/**
+ * Asks THOR whether it accepts these flags. THOR reads all of its flags before it acts on any, so `thor --version <flags>` prints the
+ * version when every flag is understood, and stops with exit code 1 and the problem when one is not: an unknown flag, a value that is
+ * missing or of the wrong kind, an argument that belongs to no flag. That takes a few milliseconds, scans nothing and needs no license.
+ * `--version` goes first so that a flag at the end that lacks its value says so, instead of taking the --version of this check as its
+ * value. THOR's answer is kept for the executable (with its modification time) and the flags; one that could not be had is not.
+ */
+export function checkCustomFlags(thorDir: string, args: string[]): Promise<FlagCheck> {
+  // An empty folder name would find a program relative to the working directory of the application, which is never run.
+  if (!thorDir) return Promise.resolve({ status: 'unchecked', message: 'Choose the THOR folder first.' })
+  const bin = findBinary(thorDir)
+  if (!bin) return Promise.resolve({ status: 'unchecked', message: 'There is no THOR program in the THOR folder.' })
+  if (args.length === 0) return Promise.resolve({ status: 'ok' })
+  let modified = ''
+  try {
+    modified = String(fs.statSync(bin).mtimeMs)
+  } catch {
+    /* the path alone has to do */
+  }
+  const key = [bin, modified, ...args].join('\0')
+  const known = flagChecks.get(key)
+  if (known) return known
+  const asked = capture(bin, ['--version', ...args], thorDir, 20_000).then((r): FlagCheck => {
+    if (r.code === 0 && /^THOR\s+\S+/m.test(r.out)) return { status: 'ok' }
+    if (r.code === null) return { status: 'unchecked', message: `THOR could not be started to read the flags: ${r.out.trim().split('\n')[0].slice(0, 200)}` }
+    const problem = commandLineProblem(r.out)
+    return {
+      status: 'rejected',
+      message: problem ?? (r.code === 0 ? 'THOR did not print its version, so it read these flags as something other than a scan.' : `THOR stopped with exit code ${r.code} instead of printing its version.`),
+      // Words on the usual cause of an argument that belongs to no flag: a space in a value, or a list written with spaces.
+      ...(problem?.startsWith('Positional') ? { hint: 'An argument with spaces needs quotes, and a flag with several values takes them separated by commas, as in --exclude-component A,B.' } : {})
+    }
+  })
+  flagChecks.set(key, asked)
+  if (flagChecks.size > MAX_REMEMBERED_FLAG_CHECKS) flagChecks.delete(flagChecks.keys().next().value!)
+  void asked.then((c) => {
+    if (c.status === 'unchecked' && flagChecks.get(key) === asked) flagChecks.delete(key)
+  })
+  return asked
+}
 
 export function importLicenseFile(thorDir: string, file: string): string {
   if (!/\.lic$/i.test(file)) throw new Error('Select a .lic file')

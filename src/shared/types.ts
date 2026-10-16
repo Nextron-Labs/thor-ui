@@ -46,6 +46,11 @@ export interface RunConfig {
   /** e.g. "200MB"; undefined keeps the THOR Lab default. */
   fileSizeLimit?: string
   excludePaths: string[]
+  /**
+   * The custom flags of Settings → Advanced, as THOR received them: split into arguments when the scan was created, so that the scan
+   * keeps what it was started with when the setting changes later. Added to the end of THOR's command line. Absent: none.
+   */
+  customFlags?: string[]
   auditTrail: boolean
   outputDir: string
   createdAt: string
@@ -489,6 +494,24 @@ export interface Settings {
   threadBudget: number
   /** New scans write an audit trail (every assessment, including clean files; 400 MB to 8 GB per scanned system). */
   auditTrail: boolean
+  /**
+   * Flags added to the command line of every new scan (Settings → Advanced), as typed: see shared/customFlags.ts for how the text is split
+   * into arguments. Plain text in the settings file, so it holds no secrets (THOR UI refuses the flags that carry them). Absent: none.
+   */
+  customFlags?: string
+}
+
+/**
+ * What THOR said about custom flags when it was asked to read them (`thor --version <flags>` parses all flags before it prints the
+ * version, and refuses what it does not understand), so that a flag it refuses is found before it fails a scan.
+ */
+export interface FlagCheck {
+  /** THOR read the flags; THOR refused them; or it could not be asked (no THOR folder, thor-util at work). */
+  status: 'ok' | 'rejected' | 'unchecked'
+  /** `rejected`: THOR's words for what it did not accept. `unchecked`: why it was not asked. */
+  message?: string
+  /** `rejected`: advice of this application for the usual cause of that message, when there is one. */
+  hint?: string
 }
 
 export interface LicenseInfo {
@@ -654,7 +677,7 @@ export interface ScanDraft {
 }
 
 export interface ValidationIssue {
-  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads' | 'license' | 'excludes'
+  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads' | 'license' | 'excludes' | 'customFlags'
   message: string
   /** Index of the affected evidence directory, mapping or exclusion pattern, when the issue concerns one entry. */
   index?: number

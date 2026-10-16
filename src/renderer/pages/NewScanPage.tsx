@@ -7,9 +7,11 @@ import { unavailableReason } from '../../shared/mode'
 import { versionWarning } from '../../shared/version'
 import { hrefFor, navigate } from '../lib/router'
 import { readScanForm, writeScanForm } from '../lib/scanForm'
+import { useCustomFlags } from '../lib/useCustomFlags'
 import { useLab, useLicenseView } from '../lib/store'
 import { Banner } from '../ui/Banner'
 import { Button, LinkButton } from '../ui/Button'
+import { CustomFlagsBanner, CustomFlagsNotice } from '../ui/CustomFlags'
 import { Checkbox, Field } from '../ui/Field'
 import { Ic } from '../ui/Ic'
 import { Unavailable } from '../ui/Unavailable'
@@ -66,6 +68,9 @@ export function NewScanPage() {
   const [attempted, setAttempted] = useState(false)
   const [busy, setBusy] = useState(false)
   const hostRef = useRef<HTMLInputElement>(null)
+  const flagsRef = useRef<HTMLDivElement>(null)
+  // The custom flags of Settings → Advanced come with every scan; when they cannot be used the banner says so (and why) before Start is pressed.
+  const flags = useCustomFlags(settings.customFlags ?? '', issues)
 
   useEffect(() => {
     if (scanner?.ok) void lab.ensureLicense()
@@ -141,6 +146,8 @@ export function NewScanPage() {
       if (r.issues.some((i) => i.field === 'sourceHostname')) hostRef.current?.focus()
       // The exclusions are in the Advanced section, which would otherwise hide what is wrong.
       if (r.issues.some((i) => i.field === 'excludes')) setAdvanced(true)
+      // The banner about the custom flags is at the top of a long form, and Start is at the bottom.
+      if (r.issues.some((i) => i.field === 'customFlags')) window.requestAnimationFrame(() => flagsRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
     }
   }
 
@@ -188,6 +195,7 @@ export function NewScanPage() {
           </Banner>
         </div>
       )}
+      {flags.problems.length > 0 && <CustomFlagsBanner ref={flagsRef} problems={flags.problems} />}
       {vwarn && (
         <div style={{ marginBottom: 'var(--s-4)' }}>
           <Banner tone="warning" title={vwarn.title} actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>}>
@@ -403,6 +411,8 @@ export function NewScanPage() {
           </div>
         )}
       </section>
+
+      {flags.args.length > 0 && flags.problems.length === 0 && <CustomFlagsNotice args={flags.args} />}
 
       {ahead > 0 && (
         <p className="notice-line">
