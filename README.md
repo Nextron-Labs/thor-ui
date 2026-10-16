@@ -36,7 +36,7 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
 | **Performance** | none | **memory and CPU graphs** of every scan over time, with the active CPU limit drawn in |
 | **What the threads do** | not visible | **Activity** lists every thread with the element it is on, for how long, its size and step; long-running elements are marked *Hanging?* |
 | **A stuck element** | wait, or kill the whole scan | **Skip** that one element (or its whole archive) from one thread; the skip is recorded under Scan issues ([details](#skipping-an-element-a-thread-is-stuck-on)) |
-| **Findings** | scroll the console, open the report, or grep the JSON log | live findings table: filter by level and module, search, sort by score; a details panel with reasons, context and raw JSON |
+| **Findings** | scroll the console, open the report, or grep the JSON log | live findings table: filter by level and module, search, sort by score; a details panel with reasons, context and raw JSON; a circled ! after the message when THOR reported an issue for that finding (for example a log line it had to cut off), which the tooltip and the top of the details spell out; **hide what is noise** (select text, Filter out) and **mark what matters** (relevant findings come first), both saved with the scan ([details](#hiding-noise-and-marking-what-matters)) |
 | **Scan issues** | mixed into the log | errors and warnings about the scan itself, kept apart from findings |
 | **Progress** | text lines | a progress bar that counts files, never claims 100 % early, and keeps the reached coverage after a cancel |
 | **Evidence paths** | write `--path-remap` by hand | pick the mounted folder and its original location; findings show the original paths |
@@ -170,6 +170,51 @@ A scan whose limit is *lower* than another's would be starved while the other is
 
 THOR does not log a skipped element, so the app records it itself, at once and before it says the skip worked: a *Skipped by you* entry under Scan issues (the scan then ends as *Completed with issues*), a line in `skipped-elements.jsonl` in the scan's folder, and the run manifest.
 
+## Hiding noise and marking what matters
+A scan of a whole system reports findings that nobody needs to look at twice (an administration tool that matches a rule, the same file in a dozen folders) among the ones that matter. Two decisions on the **Findings** tab take the first kind out of the way and keep the second in sight. Both are saved with the scan, and neither changes THOR's log or its reports.
+
+| | |
+| --- | --- |
+| ![Selected text offers Copy and Filter out](docs/screenshots/35-triage-filter-out.png) | ![The message after Filter out](docs/screenshots/36-triage-message.png) |
+| Select text in the list or in the details: Copy, or Filter out (a real scan of a Windows image) | The message says what was hidden, by level, and offers Undo and Review; after two seconds it goes |
+| ![Filters that hide findings, and a relevant finding](docs/screenshots/37-triage-hidden-and-relevant.png) | ![The details of a relevant finding](docs/screenshots/38-triage-details.png) |
+| Two filters hide 5,190 findings; the one finding marked relevant stays, first | THOR's level and score are tags, without an outline; the reasons, Relevant, Copy and Close are buttons |
+
+**Filter out.** Select text anywhere in the findings, in the list or in the details of one, and a small menu appears beside it with **Copy** and **Filter out**. Filter out hides every finding of the scan that contains that text, now and as new ones arrive while the scan runs.
+- The text is plain text, not case sensitive, at least three characters (a shorter one is found in far too many findings; the score, the level and the number of reasons are not text of a finding, and selecting them offers nothing). It is looked for in what the search box looks in: the path, name and folder of the object, THOR's message, the module, the rule names and the texts of the reasons, the first strings THOR matched, the line of a log finding, and the hashes of the file (a text of 8 or more characters; a few characters of a hash are found in half of all hashes by chance). It is not matched against THOR's score or level.
+- A selection over several lines of a row, or on both sides of the "…" of a shortened path, becomes several parts, and a finding is hidden when it contains all of them.
+- A message above the list says what happened, by level ("Hid 4,126 findings (14 Warnings, 4,112 Notices) that contain …"), with **Undo**, **Review** and, while the list of filters is closed, **Show filters**. It goes by itself after two seconds (it waits while the pointer or the keyboard focus is on it, and a warning about something that went wrong stays for ten). When it goes, or is closed with its X, the **Hidden** button lights up and rings for a moment: that is where the filters can be looked at, changed and removed. Undo and Review do not ring, because nothing is left to point at.
+- A finding is hidden when the text is in *any* of its reasons, also when another rule is its main reason. In the scan above, hiding the rule "WinSxS Executable File Creation By Non-System Process" also takes 8 Warnings of a malware persistence rule with it. That is why the message gives the levels, and why every filter can show what it hides (the eye in the list of filters): the list then holds exactly the findings that contain its text, sorted and searchable like any other, and marking one of them relevant brings it back.
+
+**The Hidden button** in the filter bar says that text filters are in force and how many. With a filter set it is amber, and the count beside the list reads "4,644 of 9,834 shown". It opens the list of filters (and lights up for a moment when the message about a filter has gone, to say so): each with the number of findings that contain it (the levels are in its tooltip), the eye, and an X that removes it. A field in that list takes a text typed or pasted, which is also how to set a filter without the pointer. **Remove all** (it asks first) and **Undo** are there too. Removing a filter lists its findings again, unless another filter hides them.
+
+**Relevant.** The star at the start of a row (it shows where the pointer is; **M** does the same on the active row) and the **Mark relevant** button in the details mark a finding as relevant, and take the mark off again (the button then reads **Relevant** and is filled violet). A relevant finding is listed first whatever the sort, with a violet bar and tint, and a line under the last of them; among themselves the relevant findings follow the sort, and so do the others. The mark is your own information and is shown as such: THOR's score and level stay as THOR gave them, and the details say so. The header of the details keeps the two apart: THOR's level and score are tags (filled, no outline, nothing to click), and what you can do (the reasons, **Mark relevant**, Copy, Close) are buttons with an outline. The **Relevant** chip in the filter bar lists only these.
+
+How the decisions work together:
+- **A filter never hides a relevant finding.** Marking is a decision about that finding, a filter one about a text, and the finding you singled out should not disappear behind a broad text. A relevant finding that a filter would otherwise hide carries a small crossed eye, and the list of filters says how many there are. Take the mark off and the filter hides it.
+- The search, the level and the module filters still apply to relevant findings: they are what you are looking through right now.
+- A scan that is still running keeps its findings in place while you read (new ones are offered). The filters and the marks apply to the ones that come in, and to those that are there.
+
+**Saved with the scan.** The decisions are in `triage.json` in the scan's folder, next to `run.json`: the texts of the filters, and for every relevant finding its identity, the time it was marked and a line about it (name, path, level, score, module), so the file can be read without the log. A finding's identity is a hash of its record in THOR's log, not its place in the list: it does not change with sorting, filtering or what has been loaded, nor if the log is read in another order. The file is written whole and replaced in one step. If it cannot be used (damaged, too large, or written by a newer version) it is kept as `triage.json.unreadable` and the list of filters says so. If it is there and cannot even be read (no permission, locked for a moment by another program), nothing is written over it: what you decide holds until the app is closed, and the list of filters says that it is not saved. A mark whose finding is not in the log is kept and counted, never moved to another finding. Copy the scan's folder and the decisions come with it.
+
+```json
+{
+  "version": 1,
+  "scan": "31fa5039",
+  "updatedAt": "2026-10-16T08:40:12.000Z",
+  "filters": [{ "id": "f4d1c9a07b", "text": "WinSCP - Potential Exfiltration Tool IOC", "createdAt": "2026-10-16T08:31:02.000Z" }],
+  "relevant": [
+    {
+      "key": "qk2T0b7e9ZyH1XcV3Lw8mA",
+      "at": "2026-10-16T08:39:55.000Z",
+      "ref": { "time": "2026-10-14T00:41:07.512+02:00", "severity": "Warning", "score": 77, "module": "Filescan", "message": "Suspicious file found", "name": "WerFault.exe", "path": "C:\\Windows\\WinSxS\\amd64_..." }
+    }
+  ]
+}
+```
+
+Everything is done in the main process, over every finding of the scan, not over the rows on screen. A filter looks at each finding once when it is set (a million synthetic findings: 0.4 s) and once more for every finding that arrives; marking or removing something does not sort the scan again.
+
 ## Results of a scan
 Each scan has its own folder under the results folder, with explicit file names so the app never has to guess them from THOR's host-name-and-time-stamp defaults:
 
@@ -182,6 +227,7 @@ Each scan has its own folder under the results folder, with explicit file names 
 | `progress.jsonl` | THOR's progress stream |
 | `usage.jsonl` | CPU and memory samples of the scan, taken every few seconds from outside THOR |
 | `skipped-elements.jsonl` | elements skipped by the user, only when there are any |
+| `triage.json` | what you decided about the findings: the filters that hide findings and the findings you marked relevant, only once you decided something ([details](#hiding-noise-and-marking-what-matters)) |
 | `run.json`, `process-output.txt` | the app's manifest and THOR's console output |
 
 ## Where the app keeps its data
@@ -242,6 +288,8 @@ The logo at the start: `scripts/e2e-splash.mjs` (it is in the middle of the wind
 Exclusions and evidence paths: `scripts/e2e-excludes.mjs` (a pattern that matches the evidence directory is refused before the start, the command shows the patterns as typed, a folder name with a comma reaches THOR quoted, a file scan that looked at nothing is a scan issue; a stand-in scanner, no real THOR needed). What THOR does with these flags was measured with the real thing and is in [docs/integration-note.md](docs/integration-note.md).
 
 The Activity tab: `scripts/e2e-activity.mjs` (the list of threads is the last section, below the charts; THOR's own work such as reading the directory tree is called an internal task, has no Skip and is not counted as a scan thread; a thread opening an archive skips the archive; a stand-in scanner, no real THOR needed).
+
+Hiding and marking findings: `scripts/e2e-triage.mjs` (a simulated finished scan from `scripts/triage-fixture.mjs`, and the simulated scanner for a scan that is still running: a finding with an issue reported by THOR and what its icon and details say, select text, Copy and Filter out, the message that goes after two seconds and the Hidden button that lights up, the list of filters, Undo, marking with the star, the panel with its tags and buttons, M, relevant findings first under every sort, a relevant finding that a filter would hide, what is saved, and all of it after the app is closed and started again) and `scripts/e2e-triage-real.mjs` (the same against a copy of a real scan, whose results are compared with a count made straight from the log: `REAL_RUN="<results folder of a finished scan>" node scripts/e2e-triage-real.mjs`). `scripts/capture-triage.mjs` takes the four screenshots above from a real scan the same way.
 
 Against THOR Lite: `scripts/e2e-lite.mjs` (license check, forms, a long scan with a second one queued behind it, results; pointed at a full THOR folder it does the same in lab mode) and `scripts/capture-lite.mjs` (the Lite screenshots above).
 

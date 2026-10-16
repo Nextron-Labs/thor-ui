@@ -388,7 +388,7 @@
   container: fgrid / inline-size;
 }
 .fgrid__scroll {
-  --cols: 100px 52px minmax(180px, 1.4fr) minmax(200px, 1.3fr) 76px 92px;
+  --cols: 30px 100px 52px minmax(180px, 1.4fr) minmax(200px, 1.3fr) 76px 92px;
   flex: 1;
   min-width: 0;
   overflow: auto;
@@ -435,6 +435,10 @@
   position: relative;
 }
 .frow {
+  /* The edge of a row can say three things at once: keyboard focus (a ring), selection (a cyan bar) and relevance (a violet bar). */
+  --ring: 0 0 0 0 transparent;
+  --bar-sel: 0 0 0 0 transparent;
+  --bar-rel: 0 0 0 0 transparent;
   position: absolute;
   left: 0;
   right: 0;
@@ -444,6 +448,7 @@
   align-items: center;
   padding: 0 var(--s-6);
   border-bottom: 1px solid var(--line);
+  box-shadow: var(--ring), var(--bar-sel), var(--bar-rel);
   cursor: pointer;
 }
 .frow:hover {
@@ -451,7 +456,22 @@
 }
 .frow[aria-selected='true'] {
   background: var(--tint);
-  box-shadow: inset 3px 0 0 var(--accent);
+  --bar-sel: inset 3px 0 0 var(--accent);
+}
+/* A finding the reader marked relevant: a violet tint and bar, a star, and a line under the last of them. */
+.frow[data-relevant='true'] {
+  background: var(--mark-bg);
+  --bar-rel: inset 3px 0 0 var(--mark);
+}
+.frow[data-relevant='true']:hover {
+  background: linear-gradient(var(--hover), var(--hover)), var(--mark-bg);
+}
+.frow[data-relevant='true'][aria-selected='true'] {
+  background: linear-gradient(var(--mark-bg), var(--mark-bg)), var(--tint);
+  --bar-rel: inset 6px 0 0 var(--mark);
+}
+.frow[data-relevant-end='true'] {
+  border-bottom: 2px solid var(--mark-line);
 }
 .frow--loading {
   cursor: default;
@@ -523,7 +543,7 @@
 }
 @container fgrid (max-width: 900px) {
   .fgrid__scroll {
-    --cols: 100px 48px minmax(150px, 1.4fr) minmax(170px, 1.3fr) 68px;
+    --cols: 30px 100px 48px minmax(150px, 1.4fr) minmax(170px, 1.3fr) 68px;
   }
   .col-module {
     display: none;
@@ -537,10 +557,7 @@
   outline: none; /* the active row carries the focus ring */
 }
 .fgrid__scroll:focus-visible .frow[data-active='true'] {
-  box-shadow: inset 0 0 0 2px var(--focus);
-}
-.fgrid__scroll:focus-visible .frow[data-active='true'][aria-selected='true'] {
-  box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 2px var(--focus);
+  --ring: inset 0 0 0 2px var(--focus);
 }
 .l2--path {
   display: flex;
@@ -556,6 +573,9 @@
   margin-left: var(--s-1);
   vertical-align: -2px;
   color: var(--warning);
+}
+.flag--kept {
+  color: var(--mark);
 }
 
 /* Detail panel (side) and drawer */
@@ -642,21 +662,26 @@
   flex-direction: column;
   gap: var(--s-5);
 }
-.reasonsbadge {
+.dpanel__tags {
   display: inline-flex;
   align-items: center;
   gap: var(--s-2);
-  height: 28px;
-  padding: 0 var(--s-3);
-  border: 1px solid var(--accent-line);
-  border-radius: var(--r-2);
-  background: var(--accent-bg);
-  color: var(--accent);
-  font-weight: 700;
-  cursor: pointer;
 }
-.reasonsbadge:hover {
-  background: rgba(19, 209, 214, 0.22);
+/* THOR's rating is information, not a control: its tags are filled and have no outline. In this header whatever has an outline can be pressed. */
+.dpanel__tags .badge {
+  border-color: transparent;
+}
+/* Buttons are on the right, apart from the tags, and are drawn as buttons (the outline of a control, 28 px), not as the small tags beside them. */
+.dpanel__actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-left: auto;
+}
+.dpanel__actions .btn--sm:not(.btn--icon) {
+  padding-inline: 10px;
 }
 .dsection > .h2 {
   margin-bottom: var(--s-2);
@@ -912,4 +937,359 @@
   color: var(--text);
   overflow-wrap: break-word;
   user-select: text;
+}
+
+/* ---------- Triage: relevant findings, filters that hide findings, selected text ---------- */
+.fcell--mark,
+.fhead--mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.fhead--mark {
+  color: var(--text-3);
+}
+.markbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-1);
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+/* The star shows where the reader is looking: the row under the pointer, the open one, the one with keyboard focus; always on a relevant one. */
+.frow:hover .markbtn,
+.frow[aria-selected='true'] .markbtn,
+.fgrid__scroll:focus-visible .frow[data-active='true'] .markbtn,
+.markbtn:focus-visible,
+.markbtn[aria-pressed='true'] {
+  opacity: 1;
+}
+.markbtn:hover {
+  color: var(--mark);
+  background: var(--mark-bg);
+}
+.markbtn[aria-pressed='true'] {
+  color: var(--mark);
+}
+.markbtn[aria-pressed='true'] .icon,
+.relbtn--on .icon,
+.chip--mark[aria-pressed='true'] .icon {
+  fill: currentColor;
+}
+.chip--mark .icon {
+  color: var(--mark);
+}
+.chip--mark[aria-pressed='true'] {
+  background: var(--mark-bg);
+  border-color: var(--mark);
+}
+.relbtn .icon {
+  color: var(--mark);
+}
+/* Marked: the button says what it is now, in the colour of relevance. */
+.relbtn--on {
+  border-color: var(--mark);
+  background: var(--mark-bg);
+  color: var(--mark);
+  font-weight: 700;
+}
+.relbtn--on:hover {
+  background: rgba(201, 168, 255, 0.2);
+}
+.dpanel__note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  margin: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-2);
+  user-select: text;
+}
+.dpanel__note .icon {
+  margin-top: 1px;
+}
+.dpanel__note--mark .icon {
+  color: var(--mark);
+}
+.dpanel__note--hidden .icon,
+.dpanel__note--issue .icon {
+  color: var(--warning);
+}
+.dpanel__note--issue strong {
+  font-weight: 600;
+  color: var(--text);
+}
+.dpanel__issues {
+  margin: 2px 0 0;
+  padding-left: 16px;
+}
+.dpanel__issues .mono {
+  color: var(--text-3);
+}
+
+/* The button in the filter bar for the filters that hide findings, and the list of them. */
+.xbtn .n {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--neutral-bg);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.xbtn[aria-expanded='true'] {
+  background: var(--hover);
+}
+/* With filters set, the list is not the whole scan: the button says so in the colour of caution, not only with a number. */
+.xbtn[data-active] {
+  border-color: var(--warning-line);
+  background: var(--warning-bg);
+  color: var(--text);
+}
+.xbtn[data-active] .icon {
+  color: var(--warning);
+}
+.xbtn[data-active] .n {
+  background: var(--warning);
+  color: var(--bg);
+  font-weight: 700;
+}
+.xpanel {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  max-height: min(50vh, 460px); /* many filters, or a small window: the panel scrolls, and the list below stays in sight */
+  overflow-y: auto;
+  margin-bottom: var(--s-2);
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-2);
+  background: var(--surface);
+}
+.xpanel__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-4);
+}
+.xpanel__title {
+  font: 600 16px/24px var(--font-head);
+  letter-spacing: 0.005em;
+}
+.xpanel__sub {
+  order: 3; /* under the heading, so that a line never mixes the two sizes */
+  flex: 1 1 100%;
+  margin: 0;
+}
+.xpanel__head > .btn {
+  margin-left: auto;
+}
+.xpanel__empty,
+.xpanel__note {
+  margin: 0;
+}
+.xpanel__note .icon {
+  vertical-align: -2px;
+  color: var(--mark);
+}
+.xpanel__banner {
+  max-width: 760px;
+}
+.xlist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.xchip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  max-width: min(100%, 560px);
+  min-height: 28px;
+  padding: 0 2px 0 var(--s-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-2);
+  background: var(--raised);
+}
+.xchip__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+.xchip__text code {
+  font: 13px/20px var(--font-mono);
+}
+.xchip__and {
+  color: var(--text-3);
+}
+.xchip__n {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--neutral-bg);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 20px;
+}
+.xchip__x {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-1);
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.xchip__x:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.xchip__x[disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+/* The filter whose findings the list shows now. */
+.xchip[data-reviewing] {
+  border-color: var(--accent);
+  background: var(--tint);
+}
+.xchip__x[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+.xadd {
+  display: flex;
+  gap: var(--s-2);
+  max-width: 560px;
+}
+.xquote {
+  font-family: var(--font-mono);
+  font-size: 0.93em;
+  overflow-wrap: anywhere;
+}
+
+/* What appears beside text the reader selects in the findings: Copy and Filter out. */
+.selmenu {
+  position: fixed;
+  z-index: 50;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-2);
+  background: var(--raised);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+.selmenu__sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: var(--line-strong);
+}
+
+/* A message about what was just done, between the filter bar and the list: it folds open and folds away, and the list moves with it smoothly. */
+.fnotice {
+  flex: none;
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.18s ease;
+}
+.fnotice[data-open] {
+  grid-template-rows: 1fr;
+}
+.fnotice__clip {
+  min-height: 0;
+  overflow: hidden;
+}
+.fnotice__bar {
+  padding-bottom: var(--s-2);
+}
+
+/*
+ * The bell: when the message about a filter is gone, the Hidden button lights up and rings twice, to say that the filters are looked at
+ * here. Without motion (reduced motion) it only stays lit for the same moment.
+ */
+.xbtn[data-ringing] {
+  border-color: var(--warning);
+  background: rgba(243, 188, 82, 0.3);
+  animation: xring 1.8s ease-out;
+}
+.xbtn[data-ringing] .icon {
+  transform-origin: 50% 12%;
+  animation: xwobble 1.8s ease-in-out;
+}
+@keyframes xring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(243, 188, 82, 0.85);
+  }
+  28% {
+    box-shadow: 0 0 0 10px rgba(243, 188, 82, 0);
+  }
+  42% {
+    box-shadow: 0 0 0 0 rgba(243, 188, 82, 0.85);
+  }
+  72% {
+    box-shadow: 0 0 0 10px rgba(243, 188, 82, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(243, 188, 82, 0);
+  }
+}
+@keyframes xwobble {
+  0%,
+  34%,
+  100% {
+    transform: rotate(0);
+  }
+  6% {
+    transform: rotate(18deg);
+  }
+  12% {
+    transform: rotate(-16deg);
+  }
+  18% {
+    transform: rotate(11deg);
+  }
+  24% {
+    transform: rotate(-6deg);
+  }
+  42% {
+    transform: rotate(18deg);
+  }
+  48% {
+    transform: rotate(-16deg);
+  }
+  54% {
+    transform: rotate(11deg);
+  }
+  60% {
+    transform: rotate(-6deg);
+  }
+  66% {
+    transform: rotate(0);
+  }
 }

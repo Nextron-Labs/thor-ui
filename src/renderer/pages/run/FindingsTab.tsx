@@ -1,28 +1,71 @@
-import { CircleAlert, CircleCheck, ListFilter, Radar, Search, X } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { CircleAlert, CircleCheck, Eye, ListFilter, Radar, Search, Star, X } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatCount, plural } from '../../../shared/format'
-import type { FindingSort, RunSummary, Severity } from '../../../shared/types'
+import type { ExclusionFilterInfo, FindingRow, FindingSort, RunSummary, Severity } from '../../../shared/types'
 import { useFindingPages } from '../../lib/useFindingPages'
+import { useTriage } from '../../lib/useTriage'
 import { hrefFor } from '../../lib/router'
 import { isActive, totalFindings } from '../../lib/runs'
 import { Banner } from '../../ui/Banner'
+import { ConfirmDialog } from '../../ui/Dialog'
 import { ErrorBoundary } from '../../ui/ErrorBoundary'
 import { Button, LinkButton } from '../../ui/Button'
 import { FilterChips } from '../../ui/Chips'
 import { EmptyState } from '../../ui/EmptyState'
 import { Ic } from '../../ui/Ic'
+import { bySeverityText, ExclusionPanel, HiddenButton } from './ExclusionFilters'
 import { FindingGrid, type PanelTab } from './FindingGrid'
 import { FindingPanel } from './FindingPanel'
+import { SelectionMenu } from './SelectionMenu'
 
 type SevFilter = 'all' | Severity
 
+/** A message under the filter bar about what the reader just did, with a way to undo it. It goes away by itself. */
+interface Notice {
+  id: number
+  tone: 'info' | 'warning'
+  text: ReactNode
+  undo?: () => void | Promise<unknown>
+  /** Opens the list of filters. */
+  filters?: boolean
+  /** A filter whose findings can be looked at from here (what it hides). */
+  review?: string
+}
+
+/** How long a message about what was just done stays: it is a note in passing, and a warning is read more slowly. */
+const NOTICE_MS = { info: 2000, warning: 10000 }
+/** While the pointer or the keyboard is on the message it stays, and is looked at again this often. */
+const NOTICE_LINGER_MS = 1500
+/** How long the Hidden button stays lit after a message about a filter is gone. */
+const RING_MS = 1900
+/** The message folds in and out over this long (see .fnotice), and is taken out when it has folded. */
+const FOLD_MS = 200
+
+/** The text of a filter in a message. A filter of several parts needs all of them: "A and B". */
+const quote = (text: string) => (
+  <>
+    {text.split('\n').map((part, i) => (
+      <span key={i}>
+        {i > 0 && ' and '}
+        <code className="xquote">{part}</code>
+      </span>
+    ))}
+  </>
+)
+
 const PANEL_KEY = 'thorlab.panelWidth'
+/**
+ * The width of the details panel until the reader drags it. Measured: THOR's level and score and the buttons (reasons, Mark relevant, Copy,
+ * Close) share one line from about 470 px for an Alert and 490 px for a Warning with a few dozen reasons; only a Warning with four digits of
+ * reasons needs more (about 510 px), and then the buttons wrap to a line of their own.
+ */
+const PANEL_DEFAULT = 500
 const readPanelWidth = () => {
   try {
     const v = Number(window.localStorage.getItem(PANEL_KEY))
-    return v >= 340 && v <= 1200 ? v : 460
+    return v >= 340 && v <= 1200 ? v : PANEL_DEFAULT
   } catch {
-    return 460
+    return PANEL_DEFAULT
   }
 }
 const DEFAULT_DIR: Record<FindingSort, 'asc' | 'desc'> = { level: 'asc', score: 'desc', object: 'asc', reasons: 'desc', module: 'asc' }
@@ -77,6 +120,10 @@ export function FindingsTab({ run }: { run: RunSummary }) {
   const [searchInput, setSearchInput] = useState('')
   const [search, setSearch] = useState('')
   const [module, setModule] = useState('')
+  /** Only the findings the reader marked relevant. */
+  const [onlyRelevant, setOnlyRelevant] = useState(false)
+  /** The list shows the findings that one filter hides (to check them, or to mark one relevant), not the findings that are left. */
+  const [reviewing, setReviewing] = useState<string | null>(null)
   const [sort, setSort] = useState<FindingSort>('level')
   const [dir, setDir] = useState<'asc' | 'desc'>('asc')
   /** Frozen view of the run: findings arriving later are offered, not inserted under the reader. */
@@ -87,10 +134,95 @@ export function FindingsTab({ run }: { run: RunSummary }) {
   const [panelW, setPanelW] = useState(readPanelWidth)
   const bodyRef = useRef<HTMLDivElement>(null)
   const scrollerRef = useRef<HTMLDivElement>(null)
+  const sectionRef = useRef<HTMLElement>(null)
   const lastActivity = useRef(0)
 
-  const base = useMemo(() => ({ severity, module: module || undefined, search: search || undefined, sort, dir }), [severity, module, search, sort, dir])
-  const pages = useFindingPages(id, base, snapshot)
+  // What the reader decided about this scan's findings (what to hide, what is relevant). The main process applies it to every finding.
+  const triage = useTriage(id, total)
+  const { addFilter, removeFilter, clearFilters, setRelevant } = triage
+  const rev = triage.state?.rev ?? 0
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [notice, setNotice] = useState<Notice | null>(null)
+  const [announce, setAnnounce] = useState('')
+  const announceFlip = useRef(false)
+  const [confirmAll, setConfirmAll] = useState(false)
+  const [noticeOpen, setNoticeOpen] = useState(false)
+  const noticeTimer = useRef<number | undefined>(undefined)
+  const noticeBar = useRef<HTMLDivElement>(null)
+  const foldTimer = useRef<number | undefined>(undefined)
+  const noticeRef = useRef<Notice | null>(null)
+  noticeRef.current = notice
+  const [ringing, setRinging] = useState(false)
+  const ringTimer = useRef<number | undefined>(undefined)
+  useEffect(
+    () => () => {
+      window.clearTimeout(noticeTimer.current)
+      window.clearTimeout(foldTimer.current)
+      window.clearTimeout(ringTimer.current)
+    },
+    []
+  )
+  // What is shown about one scan is not carried over to another.
+  useEffect(() => {
+    setNotice(null)
+    setNoticeOpen(false)
+    setOnlyRelevant(false)
+    setReviewing(null)
+    setFiltersOpen(false)
+  }, [id])
+  /** The Hidden button lights up for a moment: that is where the filters can be looked at, now that the message is gone. */
+  const ring = useCallback(() => {
+    window.clearTimeout(ringTimer.current)
+    setRinging(true)
+    ringTimer.current = window.setTimeout(() => setRinging(false), RING_MS)
+  }, [])
+  /** The message goes. When it goes by itself or is closed, and was about a filter, it hands over to the Hidden button. */
+  const leave = useCallback(
+    (ringIt: boolean) => {
+      window.clearTimeout(noticeTimer.current)
+      const was = noticeRef.current
+      // It folds away first, then it is taken out.
+      setNoticeOpen(false)
+      window.clearTimeout(foldTimer.current)
+      foldTimer.current = window.setTimeout(() => setNotice(null), FOLD_MS)
+      if (ringIt && was?.filters) ring()
+    },
+    [ring]
+  )
+  /**
+   * When its time is up the message goes, unless the pointer or the keyboard is on it (so that its buttons can be reached): then it is
+   * looked at again a moment later. The pointer and the focus are asked for when the time is up, not followed, so nothing can be missed:
+   * a button that is pressed and then gone (Show filters) leaves nothing behind that holds the message.
+   */
+  const arm = useCallback(
+    (ms: number) => {
+      window.clearTimeout(noticeTimer.current)
+      noticeTimer.current = window.setTimeout(() => {
+        const bar = noticeBar.current
+        if (bar && (bar.matches(':hover') || bar.contains(document.activeElement))) arm(NOTICE_LINGER_MS)
+        else leave(true)
+      }, ms)
+    },
+    [leave]
+  )
+  const say = useCallback(
+    (n: Omit<Notice, 'id'>) => {
+      window.clearTimeout(foldTimer.current)
+      setNotice({ ...n, id: Date.now() })
+      // Folded out from nothing on the next frame, so that the change in height is a movement and not a jump.
+      window.requestAnimationFrame(() => setNoticeOpen(true))
+      arm(NOTICE_MS[n.tone])
+    },
+    [arm]
+  )
+  /** Used when the message has done its job (Undo, Review): nothing is left to point at. */
+  const dismiss = useCallback(() => leave(false), [leave])
+
+  const base = useMemo(
+    () => ({ severity, module: module || undefined, search: search || undefined, sort, dir, relevantOnly: onlyRelevant || undefined, hiddenBy: reviewing ?? undefined }),
+    [severity, module, search, sort, dir, onlyRelevant, reviewing]
+  )
+  const pages = useFindingPages(id, base, snapshot, rev)
   const refresh = useCallback(() => setSnapshot(totalRef.current), [])
 
   useEffect(() => {
@@ -107,7 +239,10 @@ export function FindingsTab({ run }: { run: RunSummary }) {
     const tick = () => {
       const atTop = (scrollerRef.current?.scrollTop ?? 0) < 4
       const idle = Date.now() - lastActivity.current > 4000
-      if (snapshot === 0 || (selected === null && atTop && (idle || !isActive(run.state)))) refresh()
+      // Text that is selected in the findings is being read, or is about to be copied or filtered out: a new list would take it away.
+      const sel = window.getSelection()
+      const reading = !!sel && !sel.isCollapsed && !!sel.anchorNode && !!sectionRef.current?.contains(sel.anchorNode)
+      if (snapshot === 0 || (selected === null && atTop && (idle || !isActive(run.state)) && !reading)) refresh()
     }
     tick()
     const t = window.setInterval(tick, 1000)
@@ -135,14 +270,108 @@ export function FindingsTab({ run }: { run: RunSummary }) {
     }
   }
 
-  const filtersActive = severity !== 'all' || !!search || !!module
+  const filtersActive = severity !== 'all' || !!search || !!module || onlyRelevant || !!reviewing
+  const hiddenByText = triage.state?.hidden ?? 0
+  const reviewed = triage.state?.filters.find((f) => f.id === reviewing)
+  // The filter whose findings are listed is gone (removed here, or undone): back to the list.
+  useEffect(() => {
+    if (reviewing && triage.state && !reviewed) setReviewing(null)
+  }, [reviewing, reviewed, triage.state])
   const clear = () => {
     setSeverity('all')
     setSearchInput('')
     setSearch('')
     setModule('')
+    setOnlyRelevant(false)
+    setReviewing(null)
     refresh()
   }
+  const review = useCallback((f: ExclusionFilterInfo) => {
+    setOnlyRelevant(false)
+    setReviewing((now) => (now === f.id ? null : f.id))
+  }, [])
+
+  /**
+   * "Filter out": hide every finding that contains the text, and say what that did, with a way back. The text comes from a selection or
+   * from the field in the list of filters; `inline` says that the person is looking at that field, which then shows a refusal itself.
+   * Returns what to show in that field.
+   */
+  const filterOut = useCallback(
+    async (text: string, inline = false): Promise<string | undefined> => {
+      const r = await addFilter(text)
+      if (!r.ok || !r.filter) {
+        const problem = r.error ?? 'The filter could not be set.'
+        if (!inline) say({ tone: 'warning', text: problem })
+        return problem
+      }
+      const f = r.filter
+      if (r.duplicate) {
+        if (inline) return 'A filter with this text is set already.'
+        say({ tone: 'info', text: <>A filter with this text is set already: {quote(f.text)}.</>, filters: true })
+        return undefined
+      }
+      const kept = r.kept ?? 0
+      const keptText = kept > 0 ? ` ${plural(kept, 'relevant finding')} contain${kept === 1 ? 's' : ''} it and ${kept === 1 ? 'stays' : 'stay'} in the list.` : ''
+      const undo = () => removeFilter(f.id)
+      if ((r.newlyHidden ?? 0) > 0) {
+        // The levels are said: a filter that also takes Warnings, or Alerts, with it is to be noticed, and it can be looked at.
+        const levels = r.newlyHiddenBySeverity ? bySeverityText(r.newlyHiddenBySeverity) : ''
+        say({
+          tone: (r.newlyHiddenBySeverity?.Alert ?? 0) > 0 ? 'warning' : 'info',
+          text: (
+            <>
+              Hid {plural(r.newlyHidden ?? 0, 'finding')}
+              {levels ? ` (${levels})` : ''} that contain {quote(f.text)}.{keptText}
+              {isActive(run.state) ? ' Findings that arrive and contain it are hidden too.' : ''}
+            </>
+          ),
+          undo,
+          review: f.id,
+          filters: true
+        })
+      } else if (f.hides > 0) {
+        say({ tone: 'info', text: <>The findings that contain {quote(f.text)} are hidden already, or relevant.{keptText}</>, undo, review: f.id, filters: true })
+      } else {
+        say({
+          tone: 'info',
+          text: isActive(run.state) ? <>No finding contains {quote(f.text)} yet. Findings that arrive and contain it are hidden.</> : <>No finding contains {quote(f.text)}, so nothing is hidden.</>,
+          undo,
+          filters: true
+        })
+      }
+      return undefined
+    },
+    [addFilter, removeFilter, say, run.state]
+  )
+  const removeOne = useCallback(
+    async (f: ExclusionFilterInfo) => {
+      await removeFilter(f.id)
+      say({ tone: 'info', text: <>Removed the filter {quote(f.text)}. The findings that contain it are listed again, unless another filter hides them.</>, undo: () => addFilter(f.text) })
+    },
+    [removeFilter, addFilter, say]
+  )
+  const removeAll = useCallback(async () => {
+    const before = triage.state?.filters ?? []
+    await clearFilters()
+    say({
+      tone: 'info',
+      text: <>Removed {plural(before.length, 'filter')}. Every finding is listed again.</>,
+      undo: async () => {
+        for (const f of before) await addFilter(f.text)
+      }
+    })
+  }, [triage.state, clearFilters, addFilter, say])
+  /** Marks a finding relevant, or takes the mark off. A relevant finding moves to the top of the list, so the change is also spoken. */
+  const toggleRelevant = useCallback(
+    (row: FindingRow) => {
+      const on = !row.relevant
+      void setRelevant(row.seq, on)
+      // A screen reader speaks a live region when its text changes: the same words twice in a row need a difference.
+      announceFlip.current = !announceFlip.current
+      setAnnounce((on ? `Marked ${row.name} relevant. Relevant findings are listed first.` : `Took the relevant mark off ${row.name}.`) + (announceFlip.current ? '' : ' '))
+    },
+    [setRelevant]
+  )
   const onSort = (k: FindingSort) => {
     if (k === sort) setDir(dir === 'asc' ? 'desc' : 'asc')
     else {
@@ -162,6 +391,7 @@ export function FindingsTab({ run }: { run: RunSummary }) {
 
   const finished = !isActive(run.state) && run.state !== 'Queued'
   const clean = run.state === 'Completed' && run.issueCount === 0
+  const nFilters = triage.state?.filters.length ?? 0
   let empty
   if (total === 0) {
     empty = !finished ? (
@@ -189,15 +419,26 @@ export function FindingsTab({ run }: { run: RunSummary }) {
     )
   } else {
     empty = (
-      <EmptyState icon={ListFilter} title="No findings match your filters" actions={<Button onClick={clear}>Clear filters</Button>}>
-        {total > 0 ? `${plural(total, 'finding')} in this scan are hidden by the current filters.` : ''}
+      <EmptyState
+        icon={ListFilter}
+        title={filtersActive ? 'No findings match your filters' : 'Every finding is hidden'}
+        actions={
+          <>
+            {filtersActive && <Button onClick={clear}>Clear filters</Button>}
+            {hiddenByText > 0 && <Button onClick={() => setFiltersOpen(true)}>Show the hiding filters</Button>}
+          </>
+        }
+      >
+        {filtersActive
+          ? `Nothing in this scan matches the search and the filters above.${hiddenByText > 0 ? ` ${plural(hiddenByText, 'finding')} ${hiddenByText === 1 ? 'is' : 'are'} hidden by text filters.` : ''}`
+          : `${total === 1 ? 'The finding' : `All ${plural(total, 'finding')}`} in this scan ${total === 1 ? 'is' : 'are'} hidden by ${plural(nFilters, 'filter')}. Remove a filter to list ${total === 1 ? 'it' : 'them'} again.`}
       </EmptyState>
     )
   }
 
   return (
-    <section className="findings" aria-label="Findings">
-      <div className="fbar">
+    <section className="findings" aria-label="Findings" ref={sectionRef}>
+      <div className="fbar" data-noselmenu>
         <FilterChips<SevFilter>
           label="Filter by severity"
           value={severity}
@@ -212,9 +453,26 @@ export function FindingsTab({ run }: { run: RunSummary }) {
             { value: 'Notice', label: 'Notices', count: run.counts.Notice }
           ]}
         />
+        {((triage.state?.relevant ?? 0) > 0 || onlyRelevant) && (
+          <button
+            type="button"
+            className="chip chip--mark"
+            aria-pressed={onlyRelevant}
+            title="List only the findings you marked relevant"
+            onClick={() => {
+              setOnlyRelevant((v) => !v)
+              setReviewing(null)
+              refresh()
+            }}
+          >
+            <Ic as={Star} size={14} />
+            Relevant
+            <span className="n">{formatCount(triage.state?.relevant ?? 0)}</span>
+          </button>
+        )}
         <div className="searchbox fbar__search">
           <Ic as={Search} size={16} />
-          <input className="input input--sm" type="search" aria-label="Search findings" placeholder="Search path, message, module or rule" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} style={{ height: 28 }} />
+          <input className="input input--sm" type="search" aria-label="Search findings" placeholder="Search path, message, module, rule or hash" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} style={{ height: 28 }} />
         </div>
         {pages.modules.length > 1 && (
           <select
@@ -235,15 +493,102 @@ export function FindingsTab({ run }: { run: RunSummary }) {
             ))}
           </select>
         )}
+        <HiddenButton state={triage.state} open={filtersOpen} onToggle={() => setFiltersOpen((o) => !o)} controls="exclusion-filters" ringing={ringing} />
         {filtersActive && (
           <Button variant="ghost" size="sm" icon={X} onClick={clear}>
             Clear filters
           </Button>
         )}
         <span className="fbar__count" role="status" aria-live={isActive(run.state) && !filtersActive ? 'off' : 'polite'}>
-          {filtersActive ? `${formatCount(pages.filtered)} of ${formatCount(total)} match` : `${formatCount(total)} ${total === 1 ? 'finding' : 'findings'}`}
+          {filtersActive || hiddenByText > 0 ? `${formatCount(pages.filtered)} of ${formatCount(total)} shown` : `${formatCount(total)} ${total === 1 ? 'finding' : 'findings'}`}
         </span>
       </div>
+      {filtersOpen && triage.state && (
+        <ExclusionPanel
+          id="exclusion-filters"
+          state={triage.state}
+          reviewing={reviewing}
+          onAdd={(text) => filterOut(text, true)}
+          onReview={review}
+          onRemove={removeOne}
+          onClear={() => setConfirmAll(true)}
+        />
+      )}
+      {/* A message about what was just done, between the filter bar and the list. It stays for a moment and folds away. */}
+      <div className="fnotice" data-open={noticeOpen || undefined} data-noselmenu>
+        <div className="fnotice__clip">
+          {notice && (
+            <div className="fnotice__bar" key={notice.id} ref={noticeBar}>
+              <Banner
+                tone={notice.tone}
+                actions={
+                  <>
+                    {notice.undo && (
+                      <Button
+                        size="sm"
+                        onClick={async () => {
+                          dismiss()
+                          scrollerRef.current?.focus()
+                          await notice.undo?.()
+                        }}
+                      >
+                        Undo
+                      </Button>
+                    )}
+                    {notice.review && (
+                      <Button
+                        size="sm"
+                        icon={Eye}
+                        title="Show the findings this filter hides"
+                        onClick={() => {
+                          setOnlyRelevant(false)
+                          setReviewing(notice.review ?? null)
+                          dismiss()
+                          scrollerRef.current?.focus()
+                        }}
+                      >
+                        Review
+                      </Button>
+                    )}
+                    {notice.filters && !filtersOpen && (
+                      <Button size="sm" onClick={() => setFiltersOpen(true)}>
+                        Show filters
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      iconOnly
+                      icon={X}
+                      aria-label="Dismiss"
+                      onClick={() => {
+                        leave(true)
+                        scrollerRef.current?.focus()
+                      }}
+                    />
+                  </>
+                }
+              >
+                {notice.text}
+              </Banner>
+            </div>
+          )}
+        </div>
+      </div>
+      {reviewed && (
+        <div className="fnew" data-noselmenu>
+          <Banner
+            tone="info"
+            actions={
+              <Button size="sm" onClick={() => setReviewing(null)}>
+                Back to the list
+              </Button>
+            }
+          >
+            The list shows what the filter {quote(reviewed.text)} hides: every finding that contains it. Mark a finding relevant to keep it in the normal list, or remove the filter.
+          </Banner>
+        </div>
+      )}
       {pending > 0 && (
         <div className="fnew">
           <Banner
@@ -254,7 +599,7 @@ export function FindingsTab({ run }: { run: RunSummary }) {
               </Button>
             }
           >
-            {plural(pending, 'new finding')} arrived. Your list stays in place until you refresh it.
+            {plural(pending, 'new finding')} arrived{nFilters > 0 ? ' (the filters may hide some of them)' : ''}. Your list stays in place until you refresh it.
           </Banner>
         </div>
       )}
@@ -269,8 +614,10 @@ export function FindingsTab({ run }: { run: RunSummary }) {
           onSort={onSort}
           selectedSeq={selected}
           onOpen={open}
+          onRelevant={toggleRelevant}
+          relevantCount={pages.relevant}
           onEscape={() => selected !== null && close()}
-          resetKey={`${id}|${severity}|${module}|${search}|${sort}|${dir}`}
+          resetKey={`${id}|${severity}|${module}|${search}|${sort}|${dir}|${onlyRelevant}|${reviewing}`}
           scrollerRef={scrollerRef}
           onActivity={() => (lastActivity.current = Date.now())}
           empty={empty}
@@ -290,16 +637,35 @@ export function FindingsTab({ run }: { run: RunSummary }) {
                 </div>
               </aside>
             )}>
-              <FindingPanel runId={id} seq={selected} tab={panelTab} onTab={setPanelTab} mode="side" onClose={close} style={{ width }} />
+              <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="side" onClose={close} onRelevant={(on) => void setRelevant(selected, on)} style={{ width }} />
             </ErrorBoundary>
           </>
         )}
       </div>
       {selected !== null && mode === 'drawer' && (
         <ErrorBoundary resetKey={`${selected}|${panelTab}`} label="The details panel">
-          <FindingPanel runId={id} seq={selected} tab={panelTab} onTab={setPanelTab} mode="drawer" onClose={close} />
+          <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="drawer" onClose={close} onRelevant={(on) => void setRelevant(selected, on)} />
         </ErrorBoundary>
       )}
+      {confirmAll && (
+        <ConfirmDialog
+          title={`Remove all ${nFilters} filters?`}
+          tone="primary"
+          confirmLabel="Remove all"
+          cancelLabel="Keep the filters"
+          onClose={() => setConfirmAll(false)}
+          onConfirm={() => {
+            setConfirmAll(false)
+            void removeAll()
+          }}
+        >
+          Every finding they hide is listed again. The findings you marked relevant stay as they are.
+        </ConfirmDialog>
+      )}
+      <SelectionMenu scope={sectionRef} onFilterOut={(text) => void filterOut(text)} />
+      <span className="sr-only" role="status">
+        {announce}
+      </span>
     </section>
   )
 }

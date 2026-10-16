@@ -1,44 +1,139 @@
-import type { FindingPage, FindingQuery, FindingRow, FindingSort, Severity } from '../shared/types'
+import { createHash } from 'node:crypto'
+import { containsAll, containsPart, filterKey, foldText, lowerParts, MAX_FILTERS, parseFilterText } from '../shared/triage'
+import type { ExclusionFilter, ExclusionFilterInfo, FindingPage, FindingQuery, FindingRow, FindingSort, MarkRef, Severity } from '../shared/types'
 
 interface Entry {
   row: FindingRow
   search: string
+  /** The hashes of the file, lower case. Only a long text is looked for in them (see containsPart). */
+  hashes: string
   /** Position of the record in the THOR JSON log, so details can be read on demand. */
   offset: number
   length: number
+  /** Identity of the finding that survives a restart (see recordKey). */
+  key: string
+  /** How many exclusion filters this finding contains. Above 0 it is hidden, unless it is relevant. */
+  hid: number
+}
+
+/** A finding the reader called relevant. */
+export interface Mark {
+  at: string
+  /** What the saved file remembers about the finding, so it can be read without the log. */
+  ref?: MarkRef
+}
+
+interface Filter {
+  id: string
+  text: string
+  /** The lower case parts a finding has to contain. */
+  parts: string[]
+  createdAt: string
+  /** Every finding that contains it (seq), relevant ones included. Kept so that removing the filter does not have to look again. */
+  hits: number[]
+  /** The same by level. */
+  sev: Record<Severity, number>
+}
+
+const noSeverity = (): Record<Severity, number> => ({ Alert: 0, Warning: 0, Notice: 0 })
+
+/** A sorted list of findings with the triage decisions applied: hidden ones left out, relevant ones first. */
+interface View {
+  list: number[]
+  hidden: number
+  relevant: number
 }
 
 const SEV_RANK: Record<Severity, number> = { Alert: 0, Warning: 1, Notice: 2 }
 
 /**
+ * Identity of a finding that survives a restart: a hash of the record as THOR wrote it (its line in the log). It does not depend on where
+ * the record sits in the log, on how the list is sorted or filtered, or on what has been loaded yet, so a decision about a finding finds it
+ * again after the app is restarted, and never lands on another finding if the log is read again from a different position.
+ * Two byte-identical records (THOR does not write them: every one carries its own time to the microsecond) would count as one finding.
+ */
+export function recordKey(raw: string): string {
+  return createHash('sha256').update(raw).digest('base64url').slice(0, 22)
+}
+
+/** What the saved file keeps of a finding next to its key. */
+export const markRef = (row: FindingRow): MarkRef => ({ time: row.time, severity: row.severity, score: row.score, module: row.module, message: row.message, name: row.name, path: row.path })
+
+const MAX_VIEWS = 4
+
+/**
  * In-memory index of the findings of one run. Holds only lightweight rows and search text;
  * the full record is re-read from the log by offset when a finding is opened.
  * Append-only while a run is active, so `seq < upTo` is an exact historical snapshot.
+ *
+ * The reader's triage decisions are applied here, over the whole run, not to the rows a page happens to hold:
+ *  - Exclusion filters hide every finding whose search text contains their text. A filter is evaluated once against everything that is
+ *    in the run when it is added, and once against each finding that arrives later.
+ *  - Relevant findings come first, whatever the sort, and no exclusion filter hides them. The search, severity and module filters
+ *    still apply to them: those are the lens the reader is looking through right now.
+ * The expensive part (sorting) does not depend on either decision, so deciding something again never sorts a large run again.
  */
 export class FindingStore {
   private entries: Entry[] = []
   private moduleSet = new Set<string>()
+  /** Sorted lists of the seq numbers that pass the search, severity and module filters. Independent of the triage decisions. */
   private cache = new Map<string, number[]>()
+  /** The same lists with the decisions applied. */
+  private views = new Map<string, View>()
+  private filters: Filter[] = []
+  private marks = new Map<string, Mark>()
+  /** Keys of marks that have a finding in the log. */
+  private present = new Set<string>()
+  private revision = 0
+  private statsKey = ''
+  private statsValue = { hidden: 0, kept: 0 }
 
   get size() {
     return this.entries.length
   }
 
+  /** Changes with every decision about a finding or a filter. */
+  get rev() {
+    return this.revision
+  }
+
+  /** Forgets the findings (the log is read again from its start). The decisions stay and are applied again as the findings come in. */
   clear() {
     this.entries = []
     this.moduleSet.clear()
     this.cache.clear()
+    this.present.clear()
+    for (const f of this.filters) {
+      f.hits = []
+      f.sev = noSeverity()
+    }
+    this.touch()
   }
 
-  add(row: Omit<FindingRow, 'seq'>, search: string, offset: number, length: number): FindingRow {
-    const full: FindingRow = { ...row, seq: this.entries.length }
-    this.entries.push({ row: full, search, offset, length })
+  add(row: Omit<FindingRow, 'seq'>, search: string, offset: number, length: number, key = `o${offset}`, hashes = ''): FindingRow {
+    const seq = this.entries.length
+    const full: FindingRow = { ...row, seq }
+    const entry: Entry = { row: full, search, hashes, offset, length, key, hid: 0 }
+    this.entries.push(entry)
     if (row.module) this.moduleSet.add(row.module)
+    // A finding that arrives while the scan runs meets the filters that are set already.
+    for (const f of this.filters) {
+      if (containsAll(search, hashes, f.parts)) {
+        f.hits.push(seq)
+        f.sev[row.severity]++
+        entry.hid++
+      }
+    }
+    if (this.marks.size > 0 && this.marks.has(key)) this.present.add(key)
     return full
   }
 
+  /** The row as the list shows it: with the mark, when the finding has one. */
   row(seq: number): FindingRow | undefined {
-    return this.entries[seq]?.row
+    const e = this.entries[seq]
+    if (!e) return undefined
+    const mark = this.marks.size > 0 ? this.marks.get(e.key) : undefined
+    return mark ? { ...e.row, relevant: { at: mark.at, ...(e.hid > 0 ? { excludedBy: e.hid } : {}) } } : e.row
   }
 
   location(seq: number): { offset: number; length: number } | undefined {
@@ -69,32 +164,223 @@ export class FindingStore {
   }
 
   /** Sorted, filtered seq list for a query (cached; the snapshot makes the result deterministic). */
-  private index(q: FindingQuery, upTo: number): number[] {
+  private sorted(q: FindingQuery, upTo: number): { key: string; list: number[] } {
     const sort = q.sort ?? 'level'
     const dir = q.dir ?? 'asc'
-    const terms = (q.search ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+    const terms = foldText(q.search ?? '').toLowerCase().split(/\s+/).filter(Boolean)
     const sev = q.severity && q.severity !== 'all' ? q.severity : ''
     const key = [sev, q.module ?? '', terms.join(' '), sort, dir, upTo].join('\u0001')
     const hit = this.cache.get(key)
-    if (hit) return hit
+    if (hit) return { key, list: hit }
     const cmp = this.compare(sort)
-    let list = this.entries.slice(0, upTo).filter((e) => (!sev || e.row.severity === sev) && (!q.module || e.row.module === q.module) && terms.every((t) => e.search.includes(t)))
+    let list = this.entries.slice(0, upTo).filter((e) => (!sev || e.row.severity === sev) && (!q.module || e.row.module === q.module) && terms.every((t) => containsPart(e.search, e.hashes, t)))
     list = list.sort((a, b) => (dir === 'desc' ? -1 : 1) * cmp(a, b) || a.row.seq - b.row.seq)
     const out = list.map((e) => e.row.seq)
     if (this.cache.size >= 8) this.cache.delete(this.cache.keys().next().value as string)
     this.cache.set(key, out)
+    return { key, list: out }
+  }
+
+  /**
+   * The list the reader sees: the sorted one with the findings that the exclusion filters hide left out and the relevant ones moved to the
+   * front (keeping the sort among them). One pass over the sorted list, so a decision costs a pass and not a sort.
+   */
+  private view(q: FindingQuery, upTo: number): View {
+    const { key, list } = this.sorted(q, upTo)
+    if (!q.hiddenBy && this.filters.length === 0 && this.marks.size === 0 && !q.relevantOnly) return { list, hidden: 0, relevant: 0 }
+    const viewKey = `${key}\u0002${this.revision}\u0002${q.relevantOnly ? 1 : 0}\u0002${q.hiddenBy ?? ''}`
+    const hit = this.views.get(viewKey)
+    if (hit) return hit
+    let out: View
+    if (q.hiddenBy) {
+      // What one filter hides: the findings that contain its text, in the order of the sort. Relevant ones are among them, not moved.
+      const f = this.filters.find((x) => x.id === q.hiddenBy)
+      const mask = new Uint8Array(this.entries.length)
+      for (const s of f?.hits ?? []) mask[s] = 1
+      out = { list: f ? list.filter((s) => mask[s] === 1) : [], hidden: 0, relevant: 0 }
+    } else {
+      const first: number[] = []
+      const rest: number[] = []
+      let hidden = 0
+      const marked = this.marks.size > 0
+      for (const s of list) {
+        const e = this.entries[s]
+        if (marked && this.marks.has(e.key)) first.push(s)
+        else if (q.relevantOnly) continue
+        else if (e.hid > 0) hidden++
+        else rest.push(s)
+      }
+      out = { list: first.length > 0 ? first.concat(rest) : rest, hidden, relevant: first.length }
+    }
+    if (this.views.size >= MAX_VIEWS) this.views.delete(this.views.keys().next().value as string)
+    this.views.set(viewKey, out)
     return out
   }
 
   query(q: FindingQuery): FindingPage {
     const upTo = Math.min(q.upTo ?? this.entries.length, this.entries.length)
-    const idx = this.index(q, upTo)
+    const v = this.view(q, upTo)
     return {
-      rows: idx.slice(q.offset, q.offset + q.limit).map((s) => this.entries[s].row),
-      filtered: idx.length,
+      rows: v.list.slice(q.offset, q.offset + q.limit).map((s) => this.row(s)!),
+      filtered: v.list.length,
       snapshotTotal: upTo,
       latest: this.entries.length,
-      modules: this.modules()
+      modules: this.modules(),
+      relevant: v.relevant,
+      hidden: v.hidden,
+      rev: this.revision
+    }
+  }
+
+  // ---- Triage: what the reader decided about the findings of this run ----
+
+  private touch() {
+    this.revision++
+    this.views.clear()
+    this.statsKey = ''
+  }
+
+  private info(f: Filter): ExclusionFilterInfo {
+    return { id: f.id, text: f.text, createdAt: f.createdAt, hides: f.hits.length, bySeverity: { ...f.sev } }
+  }
+
+  /**
+   * Takes over saved decisions. Meant for before the log is read, so that each finding meets them as it comes in; findings that are
+   * there already are looked at again.
+   */
+  loadTriage(filters: ExclusionFilter[], marks: Map<string, Mark>) {
+    this.filters = []
+    for (const f of filters) {
+      const parsed = parseFilterText(f.text)
+      if (!parsed.ok || this.filters.length >= MAX_FILTERS) continue
+      this.filters.push({ id: f.id, text: parsed.text, parts: lowerParts(parsed.text), createdAt: f.createdAt, hits: [], sev: noSeverity() })
+    }
+    this.marks = new Map(marks)
+    this.present.clear()
+    this.entries.forEach((e, seq) => {
+      e.hid = 0
+      for (const f of this.filters) {
+        if (containsAll(e.search, e.hashes, f.parts)) {
+          f.hits.push(seq)
+          f.sev[e.row.severity]++
+          e.hid++
+        }
+      }
+      if (this.marks.has(e.key)) this.present.add(e.key)
+    })
+    this.touch()
+  }
+
+  /** What has to be saved. */
+  snapshot(): { filters: ExclusionFilter[]; marks: Map<string, Mark> } {
+    return { filters: this.filters.map((f) => ({ id: f.id, text: f.text, createdAt: f.createdAt })), marks: new Map(this.marks) }
+  }
+
+  /**
+   * Hides every finding that contains the text, now and as they arrive. Finds them with one look at each finding that is in the run
+   * (in memory, no reading of the log). A text that is a filter already is not added twice.
+   */
+  addFilter(
+    text: string,
+    id: string,
+    createdAt: string
+  ): { ok: true; filter: ExclusionFilterInfo; duplicate: boolean; newlyHidden: number; newlyHiddenBySeverity: Record<Severity, number>; kept: number } | { ok: false; error: string } {
+    const parsed = parseFilterText(text)
+    if (!parsed.ok) return parsed
+    const key = filterKey(parsed.text)
+    const same = this.filters.find((f) => filterKey(f.text) === key)
+    if (same) return { ok: true, filter: this.info(same), duplicate: true, newlyHidden: 0, newlyHiddenBySeverity: noSeverity(), kept: 0 }
+    if (this.filters.length >= MAX_FILTERS) return { ok: false, error: `There are ${MAX_FILTERS} filters already. Remove some first.` }
+    const f: Filter = { id, text: parsed.text, parts: lowerParts(parsed.text), createdAt, hits: [], sev: noSeverity() }
+    let newlyHidden = 0
+    const newlyHiddenBySeverity = noSeverity()
+    let kept = 0
+    const marked = this.marks.size > 0
+    for (let seq = 0; seq < this.entries.length; seq++) {
+      const e = this.entries[seq]
+      if (!containsAll(e.search, e.hashes, f.parts)) continue
+      f.hits.push(seq)
+      f.sev[e.row.severity]++
+      if (marked && this.marks.has(e.key)) kept++
+      else if (e.hid === 0) {
+        newlyHidden++
+        newlyHiddenBySeverity[e.row.severity]++
+      }
+      e.hid++
+    }
+    this.filters.push(f)
+    this.touch()
+    return { ok: true, filter: this.info(f), duplicate: false, newlyHidden, newlyHiddenBySeverity, kept }
+  }
+
+  removeFilter(id: string): boolean {
+    const i = this.filters.findIndex((f) => f.id === id)
+    if (i < 0) return false
+    for (const seq of this.filters[i].hits) this.entries[seq].hid--
+    this.filters.splice(i, 1)
+    this.touch()
+    return true
+  }
+
+  /** Removes every filter. Returns how many there were. */
+  clearFilters(): number {
+    const n = this.filters.length
+    for (const f of this.filters) for (const seq of f.hits) this.entries[seq].hid = 0
+    this.filters = []
+    if (n > 0) this.touch()
+    return n
+  }
+
+  /** Marks a finding relevant or takes the mark off. False when there is no such finding. */
+  setRelevant(seq: number, on: boolean, at: string): boolean {
+    const e = this.entries[seq]
+    if (!e) return false
+    const had = this.marks.has(e.key)
+    if (on && !had) {
+      this.marks.set(e.key, { at, ref: markRef(e.row) })
+      this.present.add(e.key)
+      this.touch()
+    } else if (!on && had) {
+      this.marks.delete(e.key)
+      this.present.delete(e.key)
+      this.touch()
+    }
+    return true
+  }
+
+  /** The number of exclusion filters that hide this finding (0 for a relevant one: no filter hides it). */
+  hiddenBy(seq: number): number {
+    const e = this.entries[seq]
+    return e && e.hid > 0 && !this.marks.has(e.key) ? e.hid : 0
+  }
+
+  private stats() {
+    const key = `${this.revision}:${this.entries.length}`
+    if (this.statsKey !== key) {
+      let hidden = 0
+      let kept = 0
+      if (this.filters.length > 0) {
+        for (const e of this.entries) {
+          if (e.hid === 0) continue
+          if (this.marks.size > 0 && this.marks.has(e.key)) kept++
+          else hidden++
+        }
+      }
+      this.statsValue = { hidden, kept }
+      this.statsKey = key
+    }
+    return this.statsValue
+  }
+
+  state(): { rev: number; filters: ExclusionFilterInfo[]; relevant: number; hidden: number; keptVisible: number; unmatched: number } {
+    const { hidden, kept } = this.stats()
+    return {
+      rev: this.revision,
+      filters: this.filters.map((f) => this.info(f)),
+      relevant: this.present.size,
+      hidden,
+      keptVisible: kept,
+      unmatched: Math.max(0, this.marks.size - this.present.size)
     }
   }
 }

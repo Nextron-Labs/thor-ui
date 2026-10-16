@@ -335,6 +335,12 @@ app.whenReady().then(async () => {
   ipcMain.handle('run:issues', (_e, id: string) => runs.issues(id))
   ipcMain.handle('run:command', (_e, id: string) => runs.command(id))
   ipcMain.handle('run:finding', (_e, id: string, seq: number) => runs.finding(id, seq))
+  // What the reader decides about the findings (hide by text, mark relevant). Saved with the scan; see main/triage.ts.
+  ipcMain.handle('run:triage', (_e, id: unknown) => (typeof id === 'string' ? runs.triage(id) : undefined))
+  ipcMain.handle('run:filter:add', (_e, id: unknown, text: unknown) => (typeof id === 'string' && typeof text === 'string' ? runs.addFilter(id, text.slice(0, 5000)) : { ok: false, error: 'That is not a text.' }))
+  ipcMain.handle('run:filter:remove', (_e, id: unknown, filterId: unknown) => (typeof id === 'string' && typeof filterId === 'string' ? runs.removeFilter(id, filterId.slice(0, 80)) : undefined))
+  ipcMain.handle('run:filter:clear', (_e, id: unknown) => (typeof id === 'string' ? runs.clearFilters(id) : undefined))
+  ipcMain.handle('run:relevant', (_e, id: unknown, seq: unknown, on: unknown) => (typeof id === 'string' && typeof seq === 'number' && typeof on === 'boolean' ? runs.setRelevant(id, seq, on) : undefined))
   ipcMain.handle('run:reasons', (_e, id: string, seq: number, q: { search?: string; offset: number; limit: number }) => runs.reasons(id, seq, q))
   ipcMain.handle('run:raw', (_e, id: string, seq: number) => runs.raw(id, seq))
   ipcMain.handle('run:diagnostics', (_e, id: string) => runs.diagnostics(id))

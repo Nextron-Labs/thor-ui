@@ -51,11 +51,9 @@ export function buildDetail(obj: any, row: FindingRow, rawBytes: number): Findin
     exists: asString(c?.object?.exists),
     relations: (Array.isArray(c?.relations) ? c.relations : []).map((r: any) => [r?.relation_type, r?.relation_name].filter(Boolean).join(' ')).filter(Boolean)
   }))
-  const findingIssues: FindingIssue[] = (Array.isArray(issues) ? issues : []).map((i: any) => ({
-    affected: asString(i?.affected),
-    category: asString(i?.category),
-    description: asString(i?.description)
-  }))
+  const findingIssues: FindingIssue[] = (Array.isArray(issues) ? issues : []).map((i: any) =>
+    typeof i === 'string' ? { description: i } : { affected: asString(i?.affected), category: asString(i?.category), description: asString(i?.description) }
+  )
   return { row, subject: asRecord(subject), meta: asRecord(meta), related, issues: findingIssues, extra: rest, rawBytes }
 }
 

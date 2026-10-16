@@ -25,7 +25,7 @@ const ratio = (fg: RGB, bg: RGB) => contrastRatio(fg, bg)
 const SURFACES = ['bg', 'surface', 'raised', 'tint']
 
 describe('design tokens: text contrast (WCAG AA 4.5:1)', () => {
-  for (const t of ['text', 'text-2', 'text-3', 'accent', 'alert', 'warning', 'notice', 'success']) {
+  for (const t of ['text', 'text-2', 'text-3', 'accent', 'alert', 'warning', 'notice', 'success', 'mark']) {
     for (const s of SURFACES) {
       it(`--${t} on --${s}`, () => expect(ratio(solid(t), solid(s))).toBeGreaterThanOrEqual(4.5))
     }
@@ -33,7 +33,7 @@ describe('design tokens: text contrast (WCAG AA 4.5:1)', () => {
   it('dark ink on the filled accent button, in every state', () => {
     for (const a of ['accent', 'accent-hover', 'accent-press']) expect(ratio(solid('accent-ink'), solid(a))).toBeGreaterThanOrEqual(4.5)
   })
-  for (const [fg, bg] of [['alert', 'alert-bg'], ['warning', 'warning-bg'], ['notice', 'notice-bg'], ['success', 'success-bg'], ['accent', 'accent-bg'], ['text-2', 'neutral-bg']] as const) {
+  for (const [fg, bg] of [['alert', 'alert-bg'], ['warning', 'warning-bg'], ['notice', 'notice-bg'], ['success', 'success-bg'], ['accent', 'accent-bg'], ['mark', 'mark-bg'], ['text-2', 'neutral-bg']] as const) {
     for (const s of ['bg', 'surface']) {
       it(`--${fg} text on its tinted badge over --${s}`, () => expect(ratio(solid(fg), on(bg, s))).toBeGreaterThanOrEqual(4.5))
     }
@@ -51,6 +51,16 @@ describe('design tokens: control and state indicators (3:1)', () => {
   it('focus is a different colour from the accent used for active and selected states', () => {
     expect(tokens.get('focus')).not.toBe(tokens.get('accent'))
   })
+})
+
+describe('design tokens: a finding marked relevant', () => {
+  // The row is tinted with --mark-bg over the page; everything a row says has to stay readable on it.
+  for (const t of ['text', 'text-2', 'text-3', 'accent', 'alert', 'warning', 'notice', 'mark']) {
+    it(`--${t} on a row tinted with --mark-bg`, () => expect(ratio(solid(t), on('mark-bg', 'bg'))).toBeGreaterThanOrEqual(4.5))
+  }
+  for (const s of ['bg', 'surface', 'tint']) {
+    it(`the star and the bar of a relevant finding on --${s}`, () => expect(ratio(solid('mark'), solid(s))).toBeGreaterThanOrEqual(3))
+  }
 })
 
 describe('design tokens: brand starting values from the brief', () => {

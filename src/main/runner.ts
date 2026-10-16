@@ -7,6 +7,7 @@ import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
 import { clampThreads, cpuCeiling } from '../shared/resources'
 import { toLevels } from '../shared/workers'
 import type {
+  AddFilterResult,
   FindingDetail,
   FindingPage,
   FindingQuery,
@@ -20,6 +21,7 @@ import type {
   RunSummary,
   Settings,
   SkipResult,
+  TriageState,
   UsageSeries,
   WorkersSnapshot
 } from '../shared/types'
@@ -28,10 +30,11 @@ import { CommandChannel } from './command/channel'
 import { detectProtocol } from './command/protocol'
 import { buildDetail, buildReasons, RecordCache } from './detail'
 import { classify, isScanModule } from './events'
-import { FindingStore } from './findings'
+import { FindingStore, recordKey } from './findings'
 import { applyProgress, idleProgress, markStale, ProgressReader } from './progress'
 import { localPathFor } from './localpath'
 import { JsonlTailer } from './tailer'
+import { newId, readTriage, writeTriage } from './triage'
 import { findBinary, supportsCommandPipe, supportsProgressOutput } from './thor'
 import { elementName, entriesOf, snapshotFromProgress, snapshotFromStatus } from './workers'
 import { cpuCores, formatUsageLine, loadUsage, platformSampler, sampleIntervalMs, UsageHistory, type ProcessUsage, type UsageSampler } from './usage'
@@ -63,6 +66,11 @@ interface Handle {
   lastUsage?: { at: number; cpuSeconds: number }
   /** Tasks this application asked THOR to skip (id -> time), so they can be shown as "Skipping" and not be asked for twice. */
   skipRequested: Map<string, number>
+  /** Why the saved triage decisions of this scan could not be used (see triage.ts), and why the last attempt to save them failed. */
+  triageProblem?: string
+  triageSaveError?: string
+  /** The saved decisions exist and could not be read: they are not written over (see StoredTriage.locked). */
+  triageLocked?: boolean
 }
 
 export interface RunManagerOptions {
@@ -163,6 +171,8 @@ export class RunManager extends EventEmitter {
         const h = this.newHandle(s)
         h.cancelRequested = s.state === 'Cancelled'
         for (const i of extraIssues) this.addIssue(h, i)
+        // The reader's decisions come first, so that every finding meets them as the log is read.
+        this.loadTriage(h)
         await this.replay(h)
         // THOR keeps running when the app is killed or crashes. If its own completion message is in the log, it finished the scan by itself.
         if (wasActive && h.sawFinished) {
@@ -240,7 +250,7 @@ export class RunManager extends EventEmitter {
 
   private makeTailer(h: Handle) {
     h.tailer = new JsonlTailer(h.summary.jsonPath, {
-      onRecord: (obj, _raw, offset, length) => this.onRecord(h, obj, offset, length),
+      onRecord: (obj, raw, offset, length) => this.onRecord(h, obj, raw, offset, length),
       onMalformed: (raw, off) =>
         this.addIssue(h, { origin: 'parser', level: 'Warning', message: `Malformed JSON record at byte ${off}`, detail: raw.slice(0, 500), time: new Date().toISOString() }),
       onReset: () => {
@@ -257,11 +267,11 @@ export class RunManager extends EventEmitter {
     return h.tailer
   }
 
-  private onRecord(h: Handle, obj: unknown, offset: number, length: number) {
+  private onRecord(h: Handle, obj: unknown, raw: string, offset: number, length: number) {
     const ev = classify(obj)
     const s = h.summary
     if (ev.kind === 'finding') {
-      h.store.add(ev.row, ev.searchText, offset, length)
+      h.store.add(ev.row, ev.searchText, offset, length, recordKey(raw), ev.hashText)
       s.counts[ev.row.severity]++
       if (isScanModule(ev.row.module) && !s.progress.reporting) s.progress.phase = ev.row.module
     } else if (ev.kind === 'infoAssessment') {
@@ -810,8 +820,79 @@ export class RunManager extends EventEmitter {
 
   findings(id: string, q: FindingQuery): FindingPage {
     const h = this.runs.get(id)
-    if (!h) return { rows: [], filtered: 0, snapshotTotal: 0, latest: 0, modules: [] }
+    if (!h) return { rows: [], filtered: 0, snapshotTotal: 0, latest: 0, modules: [], relevant: 0, hidden: 0, rev: 0 }
     return h.store.query(q)
+  }
+
+  // ---- What the reader decided about the findings of a scan (see triage.ts) ----
+
+  private loadTriage(h: Handle) {
+    const stored = readTriage(runPaths(h.summary.config).triage)
+    h.triageProblem = stored.problem
+    h.triageLocked = stored.locked
+    h.store.loadTriage(stored.filters, stored.marks)
+  }
+
+  /** Saved after every decision: the file is small, and a decision must not be lost to a crash or a closed window. */
+  private saveTriage(h: Handle) {
+    const file = runPaths(h.summary.config).triage
+    const { filters, marks } = h.store.snapshot()
+    if (h.triageLocked) {
+      // Whatever is in the file may be everything that was decided before: it is not replaced by what is known now.
+      h.triageSaveError = `Nothing you decide now is saved: ${path.basename(file)} could not be read, and saving would replace it.`
+      return
+    }
+    // A scan nobody made a decision about has no such file; one that had decisions and has none now keeps its (empty) file.
+    if (filters.length === 0 && marks.size === 0 && !fs.existsSync(file)) return
+    try {
+      writeTriage(file, h.summary.config.id, filters, marks)
+      h.triageSaveError = undefined
+    } catch (e: any) {
+      h.triageSaveError = `The decisions could not be saved to ${path.basename(file)}: ${e?.message ?? e}`
+    }
+  }
+
+  private triageState(h: Handle): TriageState {
+    return { ...h.store.state(), file: runPaths(h.summary.config).triage, problem: h.triageProblem, saveError: h.triageSaveError }
+  }
+
+  triage(id: string): TriageState | undefined {
+    const h = this.runs.get(id)
+    return h && this.triageState(h)
+  }
+
+  /** Hides every finding that contains the text, the ones that are there and the ones that arrive. */
+  addFilter(id: string, text: string): AddFilterResult {
+    const h = this.runs.get(id)
+    if (!h) return { ok: false, error: 'This scan is not available.' }
+    const r = h.store.addFilter(text, newId(), new Date().toISOString())
+    if (!r.ok) return r
+    if (!r.duplicate) this.saveTriage(h)
+    return { ...r, state: this.triageState(h) }
+  }
+
+  removeFilter(id: string, filterId: string): TriageState | undefined {
+    const h = this.runs.get(id)
+    if (!h) return undefined
+    if (h.store.removeFilter(filterId)) this.saveTriage(h)
+    return this.triageState(h)
+  }
+
+  clearFilters(id: string): TriageState | undefined {
+    const h = this.runs.get(id)
+    if (!h) return undefined
+    if (h.store.clearFilters() > 0) this.saveTriage(h)
+    return this.triageState(h)
+  }
+
+  /** Marks a finding relevant, or takes the mark off. The finding is named by its number in this scan; the decision is kept under its identity. */
+  setRelevant(id: string, seq: number, on: boolean): TriageState | undefined {
+    const h = this.runs.get(id)
+    if (!h || !Number.isInteger(seq) || seq < 0) return undefined
+    const before = h.store.rev
+    if (!h.store.setRelevant(seq, on, new Date().toISOString())) return undefined
+    if (h.store.rev !== before) this.saveTriage(h)
+    return this.triageState(h)
   }
 
   private async record(id: string, seq: number) {
@@ -825,7 +906,8 @@ export class RunManager extends EventEmitter {
   async finding(id: string, seq: number): Promise<FindingDetail> {
     const { h, rec, loc } = await this.record(id, seq)
     const row = h.store.row(seq)!
-    return { ...buildDetail(rec.obj, row, loc.length), localPath: row.path ? localPathFor(row.path, h.summary.config.mappings) : undefined }
+    const hiddenBy = h.store.hiddenBy(seq)
+    return { ...buildDetail(rec.obj, row, loc.length), localPath: row.path ? localPathFor(row.path, h.summary.config.mappings) : undefined, ...(hiddenBy > 0 ? { hiddenBy } : {}) }
   }
 
   async reasons(id: string, seq: number, q: { search?: string; offset: number; limit: number }): Promise<ReasonsPage> {
@@ -863,6 +945,7 @@ export class RunManager extends EventEmitter {
       ...(cfg.auditTrail ? [{ label: 'Audit trail', path: p.audit }] : []),
       { label: 'Resource samples', path: p.usage },
       { label: 'Skipped elements', path: p.skipped },
+      { label: 'Hidden and relevant findings (triage)', path: p.triage },
       { label: 'Process output', path: p.stdout },
       { label: 'Run manifest', path: path.join(cfg.outputDir, 'run.json') }
     ].map((f) => ({ ...f, ...stat(f.path) }))

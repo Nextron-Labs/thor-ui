@@ -50,6 +50,11 @@
   --neutral-bg: rgba(182, 198, 206, 0.1);
   --neutral-line: rgba(182, 198, 206, 0.3);
 
+  /* A finding the reader marked relevant: a hue of its own, apart from the severity colours and the cyan of selection. */
+  --mark: #c9a8ff;
+  --mark-bg: rgba(201, 168, 255, 0.1);
+  --mark-line: rgba(201, 168, 255, 0.45);
+
   /* 4 px spacing scale */
   --s-1: 4px;
   --s-2: 8px;

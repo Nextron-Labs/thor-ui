@@ -1,4 +1,5 @@
 import type {
+  AddFilterResult,
   Capabilities,
   FindingDetail,
   FindingPage,
@@ -16,6 +17,7 @@ import type {
   SetupResult,
   SkipResult,
   ThorInfo,
+  TriageState,
   UtilAction,
   UtilResult,
   UsageSeries,
@@ -50,6 +52,14 @@ export interface LabApi {
   cancel(id: string): Promise<void>
   findings(id: string, q: FindingQuery): Promise<FindingPage>
   finding(id: string, seq: number): Promise<FindingDetail>
+  /** What the reader decided about the findings of a scan: the exclusion filters and the relevant marks. Undefined for a scan that is not known. */
+  triage(id: string): Promise<TriageState | undefined>
+  /** Hides every finding that contains the text (a plain text, not case sensitive), the ones there are and the ones that arrive. */
+  addFilter(id: string, text: string): Promise<AddFilterResult>
+  removeFilter(id: string, filterId: string): Promise<TriageState | undefined>
+  clearFilters(id: string): Promise<TriageState | undefined>
+  /** Marks the finding with this number relevant, or takes the mark off. */
+  setRelevant(id: string, seq: number, on: boolean): Promise<TriageState | undefined>
   reasons(id: string, seq: number, q: { search?: string; offset: number; limit: number }): Promise<ReasonsPage>
   raw(id: string, seq: number): Promise<string>
   issues(id: string): Promise<IssueRow[]>

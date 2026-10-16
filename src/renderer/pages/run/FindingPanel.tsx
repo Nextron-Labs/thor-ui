@@ -1,11 +1,14 @@
-import { ArrowLeft, X } from 'lucide-react'
+import { ArrowLeft, CircleAlert, EyeOff, Star, X } from 'lucide-react'
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { formatBytes, formatCount, formatDateTimeZone } from '../../../shared/format'
+import { describeIssue } from '../../../shared/findingIssues'
+import { hidingFilters } from '../../../shared/triage'
 import type { FindingDetail } from '../../../shared/types'
 import { useAsync } from '../../lib/useAsync'
 import { SeverityBadge } from '../../ui/Badges'
 import { Button } from '../../ui/Button'
 import { CopyButton, CopyValue } from '../../ui/CopyButton'
+import { Ic } from '../../ui/Ic'
 import { Tabs } from '../../ui/Tabs'
 import { ReasonsList } from './ReasonsList'
 import type { PanelTab } from './FindingGrid'
@@ -116,20 +119,6 @@ function ContextTab({ d }: { d: FindingDetail }) {
           {Object.entries(d.extra).filter(([, v]) => typeof v === 'string').map(([k, v]) => <KV key={k} label={label(k)}>{String(v)}</KV>)}
         </dl>
       </section>
-      {d.issues.length > 0 && (
-        <section className="dsection">
-          <h3 className="h2">Issues reported for this finding</h3>
-          <ul style={{ margin: 0, paddingLeft: 18 }}>
-            {d.issues.map((i, k) => (
-              <li key={k}>
-                <strong style={{ fontWeight: 500 }}>{i.category ?? 'issue'}</strong>
-                {i.description ? ` – ${i.description}` : ''}
-                {i.affected && <span className="meta mono"> ({i.affected})</span>}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
       {d.related.length > 0 && (
         <section className="dsection">
           <h3 className="h2">Related objects</h3>
@@ -175,15 +164,19 @@ function RawTab({ runId, seq }: { runId: string; seq: number }) {
 interface Props {
   runId: string
   seq: number
+  /** Revision of the reader's decisions: the finding is read again when it changes, so the mark and the notes are current. */
+  rev: number
   tab: PanelTab
   onTab(t: PanelTab): void
   mode: 'side' | 'drawer'
   onClose(): void
+  /** Marks the finding relevant (true) or takes the mark off (false). */
+  onRelevant(on: boolean): void
   style?: React.CSSProperties
 }
 
-export function FindingPanel({ runId, seq, tab, onTab, mode, onClose, style }: Props) {
-  const d = useAsync(() => window.lab.finding(runId, seq), [runId, seq])
+export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRelevant, style }: Props) {
+  const d = useAsync(() => window.lab.finding(runId, seq), [runId, seq, rev])
   const detail = d.data && d.data.row.seq === seq ? d.data : undefined
   const ref = useRef<HTMLElement>(null)
 
@@ -215,7 +208,8 @@ export function FindingPanel({ runId, seq, tab, onTab, mode, onClose, style }: P
   return (
     <>
       {mode === 'drawer' && <div className="scrim" onClick={onClose} />}
-      <aside ref={ref} className={`dpanel ${mode === 'drawer' ? 'dpanel--drawer' : ''}`} style={style} role={mode === 'drawer' ? 'dialog' : 'complementary'} aria-modal={mode === 'drawer' || undefined} aria-label="Finding details" onKeyDown={onKey}>
+      {/* tabIndex -1: a click or a drag over its text (to select it) leaves the focus in the panel, so Escape still closes it. */}
+      <aside ref={ref} tabIndex={-1} className={`dpanel ${mode === 'drawer' ? 'dpanel--drawer' : ''}`} style={style} role={mode === 'drawer' ? 'dialog' : 'complementary'} aria-modal={mode === 'drawer' || undefined} aria-label="Finding details" onKeyDown={onKey}>
         <div className="dpanel__head">
           <div className="dpanel__top">
             {mode === 'drawer' && (
@@ -223,14 +217,38 @@ export function FindingPanel({ runId, seq, tab, onTab, mode, onClose, style }: P
                 Back to findings
               </Button>
             )}
-            {row && <SeverityBadge severity={row.severity} />}
-            {row?.score !== undefined && <span className="badge num">Score {row.score}</span>}
-            {row && (
-              <button type="button" className="reasonsbadge" onClick={() => onTab('reasons')} aria-label={`${formatCount(row.reasonCount)} ${row.reasonCount === 1 ? 'reason' : 'reasons'}. Show reasons`}>
-                {formatCount(row.reasonCount)} {row.reasonCount === 1 ? 'reason' : 'reasons'}
-              </button>
-            )}
-            <span style={{ marginLeft: 'auto', display: 'inline-flex', gap: 4 }}>
+            {/* What THOR says about the finding: tags, nothing to click. */}
+            <span className="dpanel__tags">
+              {row && (
+                <span title="THOR’s level for this finding">
+                  <SeverityBadge severity={row.severity} />
+                </span>
+              )}
+              {row?.score !== undefined && (
+                <span className="badge num" title="THOR’s score for this finding">
+                  Score {row.score}
+                </span>
+              )}
+            </span>
+            {/* What can be done with it: buttons, drawn as buttons, apart from the tags. */}
+            <span className="dpanel__actions">
+              {row && (
+                <Button size="sm" onClick={() => onTab('reasons')} title="Show the reasons of this finding" aria-label={`${formatCount(row.reasonCount)} ${row.reasonCount === 1 ? 'reason' : 'reasons'}. Show reasons`}>
+                  {formatCount(row.reasonCount)} {row.reasonCount === 1 ? 'reason' : 'reasons'}
+                </Button>
+              )}
+              {row && (
+                <Button
+                  size="sm"
+                  icon={Star}
+                  className={`relbtn${row.relevant ? ' relbtn--on' : ''}`}
+                  aria-label={row.relevant ? 'Relevant. Take the mark off' : undefined}
+                  title={row.relevant ? 'Relevant: listed first, and no filter hides it. Click to take the mark off (M in the list).' : 'Mark this finding as relevant: it is then listed first, and no filter hides it (M in the list).'}
+                  onClick={() => onRelevant(!row.relevant)}
+                >
+                  {row.relevant ? 'Relevant' : 'Mark relevant'}
+                </Button>
+              )}
               {row?.path && <CopyButton text={row.path} label="Copy path" />}
               {mode === 'side' && <Button variant="ghost" size="sm" iconOnly icon={X} aria-label="Close details" onClick={onClose} />}
             </span>
@@ -240,6 +258,45 @@ export function FindingPanel({ runId, seq, tab, onTab, mode, onClose, style }: P
             <div className="dpanel__sub">
               {row.message} · {row.module}
             </div>
+          )}
+          {!!detail?.issues.length && (
+            <div className="dpanel__note dpanel__note--issue">
+              <Ic as={CircleAlert} size={14} />
+              <div>
+                <strong>THOR reported {detail.issues.length === 1 ? 'an issue' : `${detail.issues.length} issues`} for this finding</strong>
+                <ul className="dpanel__issues">
+                  {detail.issues.map((i, k) => {
+                    const t = describeIssue(i)
+                    return (
+                      <li key={k}>
+                        {t.summary}
+                        {t.thor && ` (THOR: ${t.thor})`}. {t.effect}
+                        {i.affected && <span className="mono"> {i.affected}</span>}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            </div>
+          )}
+          {row?.relevant && (
+            <p className="dpanel__note dpanel__note--mark">
+              <Ic as={Star} size={14} />
+              <span>
+                You marked this finding relevant on {formatDateTimeZone(row.relevant.at)}. That is your own note: THOR’s rating (
+                {row.severity}
+                {row.score !== undefined ? `, score ${row.score}` : ''}) is unchanged.
+                {!!row.relevant.excludedBy && ` It contains the text of ${hidingFilters(row.relevant.excludedBy)} and stays visible because it is relevant.`}
+              </span>
+            </p>
+          )}
+          {!!detail?.hiddenBy && (
+            <p className="dpanel__note dpanel__note--hidden">
+              <Ic as={EyeOff} size={14} />
+              <span>
+                {detail.hiddenBy === 1 ? 'A filter hides' : `${detail.hiddenBy} filters hide`} this finding in the normal list (you can still read it here). Mark it relevant to keep it in the list.
+              </span>
+            </p>
           )}
           {d.error && <p className="status status--err">{d.error}</p>}
         </div>

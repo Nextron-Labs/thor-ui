@@ -93,6 +93,21 @@ export interface FindingRow {
   archive?: string[]
   /** The finding carries issues reported by THOR (for example truncated content). */
   hasIssues?: boolean
+  /** What THOR reported, in words (see shared/issues.ts): the tooltip of the icon in the list says it. */
+  issueNotes?: string[]
+  /**
+   * Marked relevant by the person reading the results. That is their own information, kept apart from THOR's: the score and the
+   * severity above are never changed by it.
+   */
+  relevant?: RelevantMark
+}
+
+/** The mark of a finding the reader called relevant. Relevant findings are listed first, whatever the sort, and no filter hides them. */
+export interface RelevantMark {
+  /** When it was marked (ISO time). */
+  at: string
+  /** The finding contains the text of this many exclusion filters. It stays visible because it is relevant. */
+  excludedBy?: number
 }
 
 export type FindingSort = 'level' | 'score' | 'object' | 'reasons' | 'module'
@@ -101,6 +116,10 @@ export interface FindingQuery {
   search?: string
   severity?: Severity | 'all'
   module?: string
+  /** Only the findings marked relevant. */
+  relevantOnly?: boolean
+  /** Only the findings that contain the text of this exclusion filter, which are the ones it hides (and the relevant ones it leaves). */
+  hiddenBy?: string
   sort?: FindingSort
   dir?: 'asc' | 'desc'
   /** Snapshot: only findings with seq < upTo take part. Keeps the list stable while new ones arrive. */
@@ -118,6 +137,77 @@ export interface FindingPage {
   /** Findings in the run right now (grows while the scan runs). */
   latest: number
   modules: string[]
+  /** How many rows at the start of the list are relevant findings: they come first, whatever the sort. */
+  relevant: number
+  /** Findings that match the search, severity and module but are hidden by exclusion filters (within the snapshot). */
+  hidden: number
+  /** Revision of the triage decisions (exclusion filters and relevant marks) this list was built with. */
+  rev: number
+}
+
+/**
+ * A text that hides findings ("Filter out"). It is plain text, not a pattern. A finding is hidden when it contains every line of the
+ * text, ignoring case: a selection over several lines of a row, or either side of the "…" in a shortened path, becomes several lines.
+ */
+export interface ExclusionFilter {
+  id: string
+  text: string
+  /** ISO time. */
+  createdAt: string
+}
+
+export interface ExclusionFilterInfo extends ExclusionFilter {
+  /** Findings that contain it right now, relevant ones included (they stay visible). */
+  hides: number
+  /** The same findings by level, so that a filter that also catches Warnings or Alerts can be seen to. */
+  bySeverity: Record<Severity, number>
+}
+
+/** What the reader of a scan decided about its findings: what to hide and what is relevant. Saved with the scan, next to its results. */
+export interface TriageState {
+  /** Changes with every decision. A list read at another revision has to be read again. */
+  rev: number
+  filters: ExclusionFilterInfo[]
+  /** Findings marked relevant that are in this scan's log. */
+  relevant: number
+  /** Findings hidden by the filters right now (a relevant finding is never hidden). */
+  hidden: number
+  /** Relevant findings that contain a filter's text and stay visible because they are relevant. */
+  keptVisible: number
+  /** Marks whose findings are not in the scan's log (the log was replaced after they were set). They stay in the saved file. */
+  unmatched: number
+  /** The file the decisions are saved in. */
+  file: string
+  /** The saved decisions could not be used (damaged, or written by a newer version); the file was set aside and nothing was lost silently. */
+  problem?: string
+  /** The decisions could not be saved (no permission, disk full): they hold until the application is closed. */
+  saveError?: string
+}
+
+export interface AddFilterResult {
+  ok: boolean
+  error?: string
+  state?: TriageState
+  filter?: ExclusionFilterInfo
+  /** A filter with this text existed already; nothing was added. */
+  duplicate?: boolean
+  /** Findings that disappear from the view because of this filter (the others that contain the text were hidden already or are relevant). */
+  newlyHidden?: number
+  /** Those findings by level. */
+  newlyHiddenBySeverity?: Record<Severity, number>
+  /** Relevant findings that contain the text and stay visible. */
+  kept?: number
+}
+
+/** What the saved metadata remembers about a relevant finding, so that the file can be read without the log. */
+export interface MarkRef {
+  time: string
+  severity: Severity
+  score?: number
+  module: string
+  message: string
+  name: string
+  path?: string
 }
 
 export interface FindingIssue {
@@ -137,6 +227,8 @@ export interface FindingDetail {
   row: FindingRow
   /** Where the object lives on this workstation, derived from the run's path mappings (undefined without a matching mapping). */
   localPath?: string
+  /** The finding is not in the list: this many exclusion filters hide it (it is open because it was opened before they were set). */
+  hiddenBy?: number
   subject: Record<string, unknown>
   meta: Record<string, unknown>
   related: RelatedObject[]

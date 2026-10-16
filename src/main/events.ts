@@ -1,3 +1,5 @@
+import { issueNotes } from '../shared/findingIssues'
+import { foldText } from '../shared/triage'
 import type { FindingRow, IssueRow, Severity } from '../shared/types'
 
 export interface RunVersions {
@@ -8,7 +10,7 @@ export interface RunVersions {
 }
 
 export type ClassifiedEvent =
-  | { kind: 'finding'; row: Omit<FindingRow, 'seq'>; searchText: string }
+  | { kind: 'finding'; row: Omit<FindingRow, 'seq'>; searchText: string; hashText: string }
   | { kind: 'issue'; row: Omit<IssueRow, 'seq'> }
   | { kind: 'infoAssessment' }
   | { kind: 'info'; message: string; module: string; fields?: Record<string, unknown>; versions?: RunVersions }
@@ -60,6 +62,34 @@ export function describeSubject(subject: any, context: any): Pick<FindingRow, 'k
   return { kind, name: label ?? kind, dir: container, location: container }
 }
 
+/**
+ * The search text of a finding is what the search box looks in and what an exclusion filter is matched against, so it has to hold what a
+ * person can see and select in the list and in the details: besides the path, name, message, module and the rules and their summaries,
+ * the line of a log finding and the text THOR matched. The matched text is limited (a few strings of the first reasons, and a budget for
+ * the whole finding), so a finding with a thousand reasons does not make the index grow without bound.
+ * The hashes of the file are kept apart (`hashText`): only a long part is looked for in them (shared/triage.ts), because a short one
+ * ("85") is found in half of all hashes by chance.
+ */
+const MATCHED_REASONS = 12
+const MATCHED_PER_REASON = 3
+const MATCHED_CHARS = 120
+const MATCHED_TOTAL = 1500
+const LINE_CHARS = 300
+
+const hashesOf = (subject: any): string[] => [subject?.hashes?.md5, subject?.hashes?.sha1, subject?.hashes?.sha256].filter((h): h is string => typeof h === 'string')
+const lineOf = (subject: any): string => (typeof subject?.line === 'string' ? subject.line.slice(0, LINE_CHARS) : '')
+/** A few of the strings THOR matched in a reason, on lines of their own, at most `budget` characters. */
+function matchedOf(reason: any, budget: number): string {
+  const matched: any[] = Array.isArray(reason?.matched) ? reason.matched : []
+  const found: string[] = []
+  for (const m of matched) {
+    const data = m?.data?.data
+    if (typeof data === 'string' && data) found.push(data.slice(0, MATCHED_CHARS))
+    if (found.length >= MATCHED_PER_REASON) break
+  }
+  return found.length > 0 ? `\n${found.join('\n')}`.slice(0, Math.max(0, budget)) : ''
+}
+
 /** The reason with the highest score is the most useful single hint; THOR's order is otherwise kept. */
 function topReason(reasons: any[]): { rule?: string; summary?: string } {
   let best: any
@@ -96,19 +126,27 @@ export function classify(obj: any): ClassifiedEvent {
     const subject = describeSubject(obj.subject, obj.context)
     const top = topReason(reasons)
     const message = String(obj.message ?? '')
-    const searchText = [
-      message,
-      subject.path ?? '',
-      subject.name,
-      subject.dir ?? '',
-      module,
-      ...reasons.map((r) => `${r?.signature?.rule_name ?? ''} ${String(r?.summary ?? '').slice(0, 240)}`)
-    ]
-      .join('\n')
-      .toLowerCase()
+    let budget = MATCHED_TOTAL
+    const searchText = foldText(
+      [
+        message,
+        subject.path ?? '',
+        subject.name,
+        subject.dir ?? '',
+        module,
+        lineOf(obj.subject),
+        ...reasons.map((r, i) => {
+          const matched = i < MATCHED_REASONS && budget > 0 ? matchedOf(r, budget) : ''
+          budget -= matched.length
+          return `${r?.signature?.rule_name ?? ''} ${String(r?.summary ?? '').slice(0, 240)}${matched}`
+        })
+      ].join('\n')
+    ).toLowerCase()
+    const hashText = foldText(hashesOf(obj.subject).join('\n')).toLowerCase()
     return {
       kind: 'finding',
       searchText,
+      hashText,
       row: {
         severity: level as Severity,
         score: typeof obj.score === 'number' ? obj.score : undefined,
@@ -119,7 +157,8 @@ export function classify(obj: any): ClassifiedEvent {
         reasonCount: typeof obj.reason_count === 'number' ? obj.reason_count : reasons.length,
         topRule: top.rule,
         topSummary: top.summary,
-        hasIssues: Array.isArray(obj.issues) && obj.issues.length > 0
+        hasIssues: Array.isArray(obj.issues) && obj.issues.length > 0,
+        issueNotes: issueNotes(obj.issues)
       }
     }
   }

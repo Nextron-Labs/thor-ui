@@ -3,6 +3,7 @@
 // channel (see fake-command-server.cjs). Every argument and every command it receives is recorded in the output directory so the
 // tests can check what the application asked for. Environment: FAKE_MS (how long the "scan" takes), FAKE_COMMAND_DELAY (ms until it
 // dials the command pipe, as THOR does after initializing), FAKE_NO_COMMAND (behave like a build that does not know --command-pipe),
+// FAKE_FINDINGS (JSON: "THOR assessment" records that the scan reports one after the other, FAKE_FINDING_MS apart, 250 by default),
 // FAKE_TASKS (JSON: stacks of tasks that Status reports as the workers' work; CancelTask flags a task and what depends on it, and
 // THOR drops the stack a moment later. A task with `element: null` is one of THOR's own, like "Walking files under /ev": the command
 // channel sends `null` for it and only the progress stream has its words, which are the task's `text`).
@@ -33,6 +34,16 @@ const pipe = val('--command-pipe')
 fs.writeFileSync(path.join(out, 'args.json'), JSON.stringify(args))
 const log = (level, module, message, fields) => fs.appendFileSync(json, JSON.stringify({ type: 'THOR message', meta: { level, module, time: new Date().toISOString() }, message, ...(fields ? { fields } : {}) }) + '\n')
 log('Info', 'Init', 'start')
+
+// Findings that arrive while the scan runs, as THOR reports them: one line of the log each.
+if (process.env.FAKE_FINDINGS) {
+  const findings = JSON.parse(process.env.FAKE_FINDINGS)
+  let next = 0
+  const timer = setInterval(() => {
+    if (next >= findings.length) return clearInterval(timer)
+    fs.appendFileSync(json, JSON.stringify(findings[next++]) + '\n')
+  }, Number(process.env.FAKE_FINDING_MS ?? 250))
+}
 
 let stacks = process.env.FAKE_TASKS ? JSON.parse(process.env.FAKE_TASKS) : []
 const find = (id) => stacks.findIndex((s) => s.some((t) => t.id === id))

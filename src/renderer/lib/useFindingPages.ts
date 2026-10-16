@@ -1,31 +1,48 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FindingQuery, FindingRow } from '../../shared/types'
 
 export const PAGE = 100
 export type BaseQuery = Omit<FindingQuery, 'offset' | 'limit' | 'upTo'>
 
+type Pages = Map<number, FindingRow[]>
+const NONE: Pages = new Map()
+
 interface Data {
+  /** What is listed: the query and its snapshot. Another list starts empty. */
+  list: string
+  /** The query and the revision of the reader's decisions the pages were read at. */
   key: string
-  pages: Map<number, FindingRow[]>
+  pages: Pages
+  /** Pages of the same list from an older revision. They stay on screen until the new ones arrive, so a mark or a filter does not blank the list. */
+  stale: Pages
   filtered: number
   snapshotTotal: number
   modules: string[]
+  relevant: number
+  hidden: number
   ready: boolean
 }
 
+const EMPTY: Data = { list: '', key: '', pages: NONE, stale: NONE, filtered: 0, snapshotTotal: 0, modules: [], relevant: 0, hidden: 0, ready: false }
+
 /**
- * Pages of one query, fetched on demand from the main process. Sorting, filtering and searching run over the
- * complete run there; this hook only caches the pages the viewport asks for. `upTo` freezes the list so that
- * findings arriving while the user reads do not move rows.
+ * Pages of one query, fetched on demand from the main process. Sorting, filtering, searching and the reader's decisions (hidden and relevant
+ * findings) run over the complete run there; this hook only caches the pages the viewport asks for. `upTo` freezes the list so that findings
+ * arriving while the user reads do not move rows. `rev` is the revision of the decisions: when it changes the list is read again, and the
+ * rows that were on screen stay until their pages are replaced.
  */
-export function useFindingPages(runId: string, base: BaseQuery, upTo: number) {
-  const key = [runId, base.severity, base.module, base.search, base.sort, base.dir, upTo].join('\u0001')
-  const [data, setData] = useState<Data>({ key: '', pages: new Map(), filtered: 0, snapshotTotal: 0, modules: [], ready: false })
+export function useFindingPages(runId: string, base: BaseQuery, upTo: number, rev: number) {
+  const list = [runId, base.severity, base.module, base.search, base.sort, base.dir, base.relevantOnly ? 1 : 0, base.hiddenBy ?? '', upTo].join('\u0001')
+  const key = `${list}\u0002${rev}`
+  const [data, setData] = useState<Data>(EMPTY)
   const keyRef = useRef(key)
   keyRef.current = key
+  const listRef = useRef(list)
   const baseRef = useRef(base)
   baseRef.current = base
   const inflight = useRef(new Set<string>())
+  /** The pages the grid asked for last, so that a new revision reads those first and not only the top. */
+  const range = useRef<[number, number]>([0, 0])
 
   const load = useCallback(
     (page: number) => {
@@ -39,9 +56,15 @@ export function useFindingPages(runId: string, base: BaseQuery, upTo: number) {
           inflight.current.delete(id)
           setData((d) => {
             if (keyRef.current !== k) return d
-            const pages = d.key === k ? new Map(d.pages) : new Map<number, FindingRow[]>()
-            pages.set(page, res.rows)
-            return { key: k, pages, filtered: res.filtered, snapshotTotal: res.snapshotTotal, modules: res.modules, ready: true }
+            const meta = { filtered: res.filtered, snapshotTotal: res.snapshotTotal, modules: res.modules, relevant: res.relevant, hidden: res.hidden, ready: true }
+            if (d.key === k) {
+              const pages = new Map(d.pages)
+              pages.set(page, res.rows)
+              return { ...d, ...meta, pages }
+            }
+            // The first page of this revision: what was there before is kept, for the same list, until it is replaced.
+            const sameList = d.list === k.slice(0, k.indexOf('\u0002'))
+            return { ...d, ...meta, list: k.slice(0, k.indexOf('\u0002')), key: k, pages: new Map([[page, res.rows]]), stale: sameList ? new Map([...d.stale, ...d.pages]) : NONE }
           })
         })
         .catch(() => inflight.current.delete(id))
@@ -50,18 +73,47 @@ export function useFindingPages(runId: string, base: BaseQuery, upTo: number) {
   )
 
   useEffect(() => {
-    load(0)
-  }, [key, load])
+    // Another list (a new query) starts at the top; a new revision of the same list reads the part that is on screen.
+    const sameList = listRef.current === list
+    listRef.current = list
+    const [a, b] = sameList ? range.current : [0, 0]
+    const wanted = new Set<number>([0])
+    for (let p = Math.floor(Math.max(0, a) / PAGE); p <= Math.floor(Math.max(0, b) / PAGE); p++) wanted.add(p)
+    for (const p of wanted) load(p)
+  }, [key, list, load])
 
-  const current = data.key === key
-  const getRow = useCallback((i: number) => (current ? data.pages.get(Math.floor(i / PAGE))?.[i % PAGE] : undefined), [current, data.pages])
+  const sameList = data.list === list
+  const fresh = data.key === key
+  const shown = useMemo(() => {
+    if (!sameList) return { now: NONE, before: NONE }
+    return fresh ? { now: data.pages, before: data.stale } : { now: NONE, before: new Map([...data.stale, ...data.pages]) }
+  }, [sameList, fresh, data.pages, data.stale])
+
+  const getRow = useCallback(
+    (i: number) => {
+      const p = Math.floor(i / PAGE)
+      return (shown.now.get(p) ?? shown.before.get(p))?.[i % PAGE]
+    },
+    [shown]
+  )
   const ensure = useCallback(
     (first: number, last: number) => {
+      range.current = [first, last]
       for (let p = Math.floor(Math.max(0, first) / PAGE); p <= Math.floor(Math.max(0, last) / PAGE); p++) {
         if (!(data.key === keyRef.current && data.pages.has(p))) load(p)
       }
     },
     [data, load]
   )
-  return { getRow, ensure, filtered: data.filtered, snapshotTotal: data.snapshotTotal, modules: data.modules, ready: data.ready, loading: !current }
+  return {
+    getRow,
+    ensure,
+    filtered: sameList ? data.filtered : 0,
+    snapshotTotal: data.snapshotTotal,
+    modules: data.modules,
+    relevant: sameList ? data.relevant : 0,
+    hidden: sameList ? data.hidden : 0,
+    ready: data.ready,
+    loading: !sameList
+  }
 }
