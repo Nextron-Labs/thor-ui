@@ -1,0 +1,77 @@
+/**
+ * What an exclusion filter is made of. Used by the main process (which applies the filters to the whole scan) and by the page (which
+ * checks a selection before offering it as a filter), so both read a text the same way.
+ */
+
+/** A part shorter than this is found in far too many findings to be a decision about any of them. */
+export const MIN_PART_CHARS = 3
+/** The hashes of a file are looked in only by a part this long: a short one is found in half of all hashes by chance. */
+export const MIN_HASH_CHARS = 8
+export const MAX_FILTER_PARTS = 8
+export const MAX_FILTER_CHARS = 1000
+export const MAX_FILTERS = 200
+
+/** Soft hyphens and zero-width characters that a page can put into text without anyone seeing them. */
+const INVISIBLE = /[\u00ad\u200b-\u200d\u2060\ufeff]/g
+const NBSP = new RegExp(String.fromCharCode(0xa0), 'g')
+/**
+ * Where a text breaks into parts that a finding must all contain: line breaks and tabs (a selection over the lines of a row, or over
+ * several cells) and the "…" that a shortened path shows in its middle, which stands for text that was left out.
+ */
+const SEPARATORS = /[\r\n\t\u2028\u2029\u2026]+/
+
+/**
+ * What a text is reduced to before it is looked for or looked in: what nobody can see is dropped (soft hyphens, zero-width characters,
+ * which a name can hold without anyone noticing) and a no-break space is a space. Applied to what a person selects or types and to the
+ * text of a finding alike, so that a selection finds the name it was taken from.
+ */
+export const foldText = (s: string): string => s.replace(INVISIBLE, '').replace(NBSP, ' ')
+
+export type FilterText = { ok: true; text: string; parts: string[] } | { ok: false; error: string }
+
+/**
+ * Reads the text of a filter: a selection from the page or something typed. The result is what is applied, so what the person sees in
+ * the list of filters is what hides findings. Case is kept for display; matching ignores it.
+ */
+export function parseFilterText(raw: string): FilterText {
+  const pieces = foldText(String(raw ?? ''))
+    .split(SEPARATORS)
+    .map((p) => p.trim())
+    .filter(Boolean)
+  const usable = pieces.filter((p) => p.length >= MIN_PART_CHARS)
+  if (usable.length === 0) return { ok: false, error: pieces.length > 0 ? `Use at least ${MIN_PART_CHARS} characters.` : 'There is no text to filter out.' }
+  const seen = new Set<string>()
+  const parts: string[] = []
+  for (const p of usable) {
+    const k = p.toLowerCase()
+    if (seen.has(k)) continue
+    seen.add(k)
+    parts.push(p)
+  }
+  const text = parts.join('\n')
+  if (parts.length > MAX_FILTER_PARTS || text.length > MAX_FILTER_CHARS) {
+    return { ok: false, error: `That is too much text for a filter (at most ${MAX_FILTER_PARTS} lines and ${MAX_FILTER_CHARS.toLocaleString()} characters). Select less.` }
+  }
+  return { ok: true, text, parts }
+}
+
+/** The parts of a saved filter, lower case, ready to be looked for in a finding's search text. */
+export const lowerParts = (text: string): string[] => text.split('\n').filter(Boolean).map((p) => p.toLowerCase())
+
+/** Two filters are the same when they ask for the same parts, whatever their case or order. */
+export const filterKey = (text: string): string => lowerParts(text).sort().join('\n')
+
+/** A part is in a finding when its search text has it, or, for a part long enough to be a hash or the start of one, the hashes of its file. */
+export const containsPart = (search: string, hashes: string, part: string): boolean => search.includes(part) || (part.length >= MIN_HASH_CHARS && hashes.includes(part))
+
+/** A finding is hidden by a filter when it contains every part. Texts are lower case. */
+export const containsAll = (search: string, hashes: string, parts: readonly string[]): boolean => {
+  for (const p of parts) if (!containsPart(search, hashes, p)) return false
+  return true
+}
+
+/** The text of a filter on one line, for messages and tooltips. */
+export const filterLabel = (text: string): string => text.split('\n').join(' + ')
+
+/** "a filter that hides findings" / "3 filters that hide findings", for what says why a relevant finding is still in the list. */
+export const hidingFilters = (n: number): string => (n === 1 ? 'a filter that hides findings' : `${n.toLocaleString()} filters that hide findings`)

@@ -1,0 +1,191 @@
+import { Eye, EyeOff, Plus, X } from 'lucide-react'
+import { useState, type FormEvent } from 'react'
+import { formatCount, plural } from '../../../shared/format'
+import { filterLabel, parseFilterText } from '../../../shared/triage'
+import type { ExclusionFilterInfo, Severity, TriageState } from '../../../shared/types'
+import { Banner } from '../../ui/Banner'
+import { Button } from '../../ui/Button'
+import { Ic } from '../../ui/Ic'
+
+/**
+ * The button in the filter bar that says the list is filtered by text, and how many filters do it. It is there with no filters too, so
+ * the feature can be found; with filters it is marked, because a list with findings left out must never look like the whole scan.
+ * `ringing`: it lights up for a moment, when the message about a filter has gone, to say that the filters can be looked at here.
+ */
+export function HiddenButton({ state, open, onToggle, controls, ringing }: { state: TriageState | null; open: boolean; onToggle(): void; controls: string; ringing?: boolean }) {
+  const filters = state?.filters.length ?? 0
+  const hidden = state?.hidden ?? 0
+  const title =
+    filters === 0
+      ? 'Hide findings by text. Select text in a finding and choose Filter out.'
+      : `${plural(filters, 'filter')} hide${filters === 1 ? 's' : ''} ${plural(hidden, 'finding')}. Show the filters, to look at them or remove one.`
+  return (
+    <button
+      type="button"
+      className="btn btn--sm xbtn"
+      data-active={filters > 0 || undefined}
+      data-ringing={ringing || undefined}
+      aria-expanded={open}
+      aria-controls={controls}
+      aria-label={state ? `Hidden by ${plural(filters, 'filter')}` : 'Hidden by filters'}
+      title={title}
+      onClick={onToggle}
+    >
+      <Ic as={EyeOff} />
+      Hidden
+      {state && <span className="n">{formatCount(filters)}</span>}
+    </button>
+  )
+}
+
+/** The findings of a filter by level, in words: "3 Alerts, 5 Warnings, 120 Notices". */
+export const bySeverityText = (s: Record<Severity, number>): string =>
+  (['Alert', 'Warning', 'Notice'] as const)
+    .filter((k) => s[k] > 0)
+    .map((k) => `${formatCount(s[k])} ${k}${s[k] === 1 ? '' : 's'}`)
+    .join(', ')
+
+/** One filter: its text (one line per part), how many findings contain it, a way to look at them, and a way to remove it. */
+function FilterChip({ filter, reviewing, onReview, onRemove }: { filter: ExclusionFilterInfo; reviewing: boolean; onReview(f: ExclusionFilterInfo): void; onRemove(f: ExclusionFilterInfo): void }) {
+  const parts = filter.text.split('\n')
+  const label = filterLabel(filter.text)
+  return (
+    <li className="xchip" data-reviewing={reviewing || undefined}>
+      <span className="xchip__text" title={`Hides findings that contain ${parts.length > 1 ? 'all of: ' : ''}${label}`}>
+        {parts.map((p, i) => (
+          <span key={i}>
+            {i > 0 && <span className="xchip__and"> + </span>}
+            <code>{p}</code>
+          </span>
+        ))}
+      </span>
+      <span className="xchip__n num" title={`${plural(filter.hides, 'finding')} contain${filter.hides === 1 ? 's' : ''} this text${filter.hides > 0 ? `: ${bySeverityText(filter.bySeverity)}` : ''}`}>
+        {formatCount(filter.hides)}
+      </span>
+      <button
+        type="button"
+        className="xchip__x"
+        aria-pressed={reviewing}
+        aria-label={`Show the findings that ${label} hides`}
+        title={reviewing ? 'Back to the list' : 'Show the findings this filter hides, to check them or to mark one relevant'}
+        disabled={filter.hides === 0}
+        onClick={() => onReview(filter)}
+      >
+        <Ic as={Eye} size={14} />
+      </button>
+      <button type="button" className="xchip__x" aria-label={`Remove the filter ${label}`} title="Remove this filter: the findings it hides are listed again" onClick={() => onRemove(filter)}>
+        <Ic as={X} size={14} />
+      </button>
+    </li>
+  )
+}
+
+/**
+ * The filters in force, one under the other as chips, each with the number of findings it hides and an X; a field to add one by typing
+ * (the keyboard way to do what Filter out does with a selection); how many findings are hidden; and what the saved file says if it
+ * could not be used. It opens under the filter bar and closes again, so the expressions take room only while they are looked at.
+ */
+export function ExclusionPanel({
+  id,
+  state,
+  reviewing,
+  onAdd,
+  onReview,
+  onRemove,
+  onClear
+}: {
+  id: string
+  state: TriageState
+  /** The filter whose findings the list shows now. */
+  reviewing: string | null
+  onAdd(text: string): Promise<string | undefined>
+  onReview(f: ExclusionFilterInfo): void
+  onRemove(f: ExclusionFilterInfo): void
+  onClear(): void
+}) {
+  const [text, setText] = useState('')
+  const [error, setError] = useState<string | undefined>()
+  const [busy, setBusy] = useState(false)
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    const parsed = parseFilterText(text)
+    if (!parsed.ok) return setError(parsed.error)
+    setBusy(true)
+    const problem = await onAdd(text)
+    setBusy(false)
+    setError(problem)
+    if (!problem) setText('')
+  }
+  const { filters, hidden, keptVisible } = state
+  return (
+    <section id={id} className="xpanel" aria-label="Filters that hide findings" data-noselmenu>
+      <div className="xpanel__head">
+        <h2 className="xpanel__title">Hidden by filters</h2>
+        <p className="meta xpanel__sub">
+          <span role="status">{filters.length === 0 ? 'No filters.' : `${plural(hidden, 'finding')} hidden by ${plural(filters.length, 'filter')}.`}</span> A finding that contains the text of a filter is left out of the list.
+          Findings you marked relevant are never left out.
+        </p>
+        {filters.length > 1 && (
+          <Button variant="ghost" size="sm" onClick={onClear}>
+            Remove all
+          </Button>
+        )}
+      </div>
+      {filters.length === 0 ? (
+        <p className="muted xpanel__empty">Select text in the list or in the details of a finding and choose <strong>Filter out</strong>: every finding that contains it is hidden. You can also type a text below.</p>
+      ) : (
+        <ul className="xlist" aria-label="Filters">
+          {filters.map((f) => (
+            <FilterChip key={f.id} filter={f} reviewing={reviewing === f.id} onReview={onReview} onRemove={onRemove} />
+          ))}
+        </ul>
+      )}
+      <form className="xadd" onSubmit={submit}>
+        <input
+          className="input input--sm"
+          aria-label="Text to hide"
+          aria-invalid={!!error || undefined}
+          aria-describedby={error ? `${id}-error` : undefined}
+          placeholder="Hide findings that contain…"
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value)
+            setError(undefined)
+          }}
+          maxLength={1000}
+        />
+        <Button type="submit" size="sm" icon={Plus} loading={busy} disabled={text.trim().length === 0}>
+          Hide
+        </Button>
+      </form>
+      {error && (
+        <p className="field__error" id={`${id}-error`} role="alert">
+          {error}
+        </p>
+      )}
+      <p className="meta xpanel__note">
+        Not case sensitive, at least 3 characters. The text is looked for where the search box looks: the path, name and folder, THOR’s message, the module, the rules and reasons (with the first strings THOR matched), the line of a log finding and, from 8 characters on, the hashes. A text over several lines needs all of them.
+      </p>
+      {keptVisible > 0 && (
+        <p className="meta xpanel__note">
+          {plural(keptVisible, 'relevant finding')} contain{keptVisible === 1 ? 's' : ''} the text of a filter and stay{keptVisible === 1 ? 's' : ''} in the list. They are marked with <Ic as={EyeOff} size={12} />.
+        </p>
+      )}
+      {state.unmatched > 0 && (
+        <p className="meta xpanel__note">
+          {plural(state.unmatched, 'relevant mark')} belong{state.unmatched === 1 ? 's' : ''} to findings that are not in this scan’s log. They are kept in the saved file.
+        </p>
+      )}
+      {state.problem && (
+        <div className="xpanel__banner">
+          <Banner tone="warning">{state.problem}</Banner>
+        </div>
+      )}
+      {state.saveError && (
+        <div className="xpanel__banner">
+          <Banner tone="error">{state.saveError} What you decide holds until the application is closed.</Banner>
+        </div>
+      )}
+    </section>
+  )
+}

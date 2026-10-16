@@ -1,6 +1,7 @@
-import { Archive, ArrowDown, ArrowUp, CircleAlert } from 'lucide-react'
+import { Archive, ArrowDown, ArrowUp, CircleAlert, EyeOff, Star } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { formatCount } from '../../../shared/format'
+import { hidingFilters } from '../../../shared/triage'
 import type { FindingRow, FindingSort } from '../../../shared/types'
 import { SeverityBadge } from '../../ui/Badges'
 import { Ic } from '../../ui/Ic'
@@ -12,16 +13,37 @@ const OVERSCAN = 6
 
 export type PanelTab = 'object' | 'reasons' | 'context' | 'raw'
 
+/** The word under a point of the page, as a double click selects it: its text node and where it lies in it. */
+function wordAt(x: number, y: number): { node: Text; start: number; end: number; word: string } | null {
+  const pos = document.caretPositionFromPoint?.(x, y)
+  let node: Node | null | undefined = pos?.offsetNode
+  let offset = pos?.offset ?? 0
+  if (!node) {
+    const r = document.caretRangeFromPoint?.(x, y)
+    node = r?.startContainer
+    offset = r?.startOffset ?? 0
+  }
+  if (!node || node.nodeType !== Node.TEXT_NODE) return null
+  for (const seg of new Intl.Segmenter(undefined, { granularity: 'word' }).segment((node as Text).data)) {
+    if (seg.isWordLike && offset >= seg.index && offset < seg.index + seg.segment.length) return { node: node as Text, start: seg.index, end: seg.index + seg.segment.length, word: seg.segment }
+  }
+  return null
+}
+
 interface RowProps {
   row: FindingRow
   index: number
   selected: boolean
   active: boolean
-  onClick(row: FindingRow, index: number): void
+  /** The last of the relevant findings that open the list: a line under it separates them from the rest. */
+  lastRelevant: boolean
+  onClick(row: FindingRow, index: number, e: React.MouseEvent): void
   onReasons(row: FindingRow, index: number): void
+  onRelevant(row: FindingRow, index: number): void
 }
 
-const Row = memo(function Row({ row, index, selected, active, onClick, onReasons }: RowProps) {
+const Row = memo(function Row({ row, index, selected, active, lastRelevant, onClick, onReasons, onRelevant }: RowProps) {
+  const relevant = row.relevant
   return (
     <div
       id={`frow-${row.seq}`}
@@ -30,13 +52,33 @@ const Row = memo(function Row({ row, index, selected, active, onClick, onReasons
       aria-rowindex={index + 2}
       aria-selected={selected}
       data-active={active}
+      data-relevant={relevant ? 'true' : undefined}
+      data-relevant-end={lastRelevant ? 'true' : undefined}
       style={{ top: index * ROW_H, height: ROW_H }}
-      onClick={() => onClick(row, index)}
+      onClick={(e) => onClick(row, index, e)}
     >
-      <div role="gridcell" className="fcell">
+      <div role="gridcell" className="fcell fcell--mark" data-noselmenu>
+        <button
+          type="button"
+          tabIndex={-1}
+          className="markbtn"
+          aria-pressed={!!relevant}
+          aria-label={`Relevant: ${row.name}`}
+          title={relevant ? 'Relevant: listed first. Click to take the mark off (M)' : 'Mark as relevant: it is then listed first (M)'}
+          // The list keeps the keyboard: M, the arrows and Enter go on working after a click on the star.
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => {
+            e.stopPropagation()
+            onRelevant(row, index)
+          }}
+        >
+          <Ic as={Star} size={16} />
+        </button>
+      </div>
+      <div role="gridcell" className="fcell" data-noselmenu>
         <SeverityBadge severity={row.severity} />
       </div>
-      <div role="gridcell" className="fcell fcell--score num">
+      <div role="gridcell" className="fcell fcell--score num" data-noselmenu>
         {row.score ?? '–'}
       </div>
       <div role="gridcell" className="fcell">
@@ -56,6 +98,11 @@ const Row = memo(function Row({ row, index, selected, active, onClick, onReasons
               <Ic as={CircleAlert} size={14} aria-label="THOR reported an issue for this finding" />
             </span>
           )}
+          {!!relevant?.excludedBy && (
+            <span className="flag flag--kept" title={`It contains the text of ${hidingFilters(relevant.excludedBy)}. It stays visible because it is relevant.`}>
+              <Ic as={EyeOff} size={14} aria-label="A filter would hide it, but it is relevant" />
+            </span>
+          )}
         </div>
         <div className="l2 l2--row">
           {row.topRule ? (
@@ -72,7 +119,7 @@ const Row = memo(function Row({ row, index, selected, active, onClick, onReasons
           )}
         </div>
       </div>
-      <div role="gridcell" className="fcell fcell--reasons">
+      <div role="gridcell" className="fcell fcell--reasons" data-noselmenu>
         <button type="button" tabIndex={-1} className="reasoncount" aria-label={`${formatCount(row.reasonCount)} ${row.reasonCount === 1 ? 'reason' : 'reasons'}, show reasons`} onClick={(e) => { e.stopPropagation(); onReasons(row, index) }}>
           {formatCount(row.reasonCount)}
         </button>
@@ -84,7 +131,8 @@ const Row = memo(function Row({ row, index, selected, active, onClick, onReasons
   )
 })
 
-const COLUMNS: { key: FindingSort | 'summary'; label: string; className?: string }[] = [
+const COLUMNS: { key: FindingSort | 'summary' | 'mark'; label: string; className?: string }[] = [
+  { key: 'mark', label: 'Relevant' },
   { key: 'level', label: 'Level' },
   { key: 'score', label: 'Score', className: 'right' },
   { key: 'object', label: 'Object' },
@@ -103,6 +151,10 @@ interface Props {
   onSort(k: FindingSort): void
   selectedSeq: number | null
   onOpen(row: FindingRow, tab?: PanelTab): void
+  /** Marks the finding relevant, or takes the mark off (the star, or M on the active row). */
+  onRelevant(row: FindingRow): void
+  /** How many rows at the start of the list are relevant. */
+  relevantCount: number
   onEscape(): void
   /** Changes whenever the query changes, so the list returns to the top. */
   resetKey: string
@@ -113,13 +165,46 @@ interface Props {
 
 /**
  * Virtualized findings grid. One tab stop for the whole grid (aria-activedescendant); arrow keys move the
- * active row, Enter or Space opens it. Only the rows in view exist in the DOM, so very large runs stay responsive.
+ * active row, Enter or Space opens it, M marks it relevant. Only the rows in view exist in the DOM, so very large runs stay responsive.
  */
-export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort, selectedSeq, onOpen, onEscape, resetKey, scrollerRef, onActivity, empty }: Props) {
+export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort, selectedSeq, onOpen, onRelevant, relevantCount, onEscape, resetKey, scrollerRef, onActivity, empty }: Props) {
   const [scrollTop, setScrollTop] = useState(0)
   const [viewH, setViewH] = useState(480)
   const [activeIndex, setActiveIndex] = useState(0)
   const raf = useRef(0)
+  /**
+   * Where a double click was aimed. Its first click opens the details, which moves the text of the list (or, in a narrow window, covers
+   * it), so the second click would select something else or close the details again: the word under the pointer at the first press is
+   * remembered, and is what the double click selects.
+   */
+  const aimed = useRef<{ node: Text; start: number; end: number; word: string; at: number; x: number; y: number } | null>(null)
+  /** Where the pointer went down last, to tell a click from a drag over text. */
+  const down = useRef<{ x: number; y: number } | null>(null)
+  useEffect(() => {
+    const finish = (e: MouseEvent) => {
+      const a = aimed.current
+      if (e.detail !== 2 || !a) return
+      aimed.current = null
+      // Only the second click of the double click that began at that word: close in time and in place (the pointer may not have moved).
+      if (e.timeStamp - a.at > 900 || Math.hypot(e.clientX - a.x, e.clientY - a.y) > 10) return
+      // After the events of the second click are over, so that the selection it made is the one replaced.
+      window.setTimeout(() => {
+        if (!a.node.isConnected || a.node.data.slice(a.start, a.end) !== a.word) return
+        try {
+          const range = document.createRange()
+          range.setStart(a.node, a.start)
+          range.setEnd(a.node, a.end)
+          const sel = window.getSelection()
+          sel?.removeAllRanges()
+          sel?.addRange(range)
+        } catch {
+          /* the text changed under it: the browser's own selection stays */
+        }
+      }, 0)
+    }
+    document.addEventListener('mouseup', finish, true)
+    return () => document.removeEventListener('mouseup', finish, true)
+  }, [])
 
   useLayoutEffect(() => {
     const el = scrollerRef.current
@@ -185,12 +270,33 @@ export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort,
         }
         return
       }
+      case 'm':
+      case 'M': {
+        if (e.ctrlKey || e.metaKey || e.altKey) return
+        const row = getRow(activeIndex)
+        if (row) {
+          e.preventDefault()
+          onRelevant(row)
+        }
+        return
+      }
       case 'Escape':
         return onEscape()
     }
   }
 
-  const click = useCallback((row: FindingRow, index: number) => {
+  const onMouseDown = (e: React.MouseEvent) => {
+    down.current = { x: e.clientX, y: e.clientY }
+    if (e.button !== 0 || e.detail !== 1) return
+    // Not on a button or a heading, and not on a value that is not text of the finding (level, score, count): nothing to select there.
+    const w = (e.target as Element).closest('button, a, input, [data-noselmenu]') ? null : wordAt(e.clientX, e.clientY)
+    aimed.current = w && { ...w, at: e.timeStamp, x: e.clientX, y: e.clientY }
+  }
+  const click = useCallback((row: FindingRow, index: number, e: React.MouseEvent) => {
+    // A click that ends a drag over text is the end of a selection, not a request to open the finding: the pointer went somewhere between
+    // pressing and letting go. (A click on text that is selected already opens it, as any click does.)
+    const d = down.current
+    if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) >= 4) return
     setActiveIndex(index)
     onOpen(row)
   }, [onOpen])
@@ -198,16 +304,25 @@ export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort,
     setActiveIndex(index)
     onOpen(row, 'reasons')
   }, [onOpen])
+  const relevant = useCallback((row: FindingRow, index: number) => {
+    setActiveIndex(index)
+    onRelevant(row)
+  }, [onRelevant])
 
   const activeRow = getRow(activeIndex)
   const rows: ReactNode[] = []
+  // While a page of the list is read again after a decision, old and new pages are on screen together, and one finding can be in both.
+  const drawn = new Set<number>()
   for (let i = first; i <= last; i++) {
-    const row = getRow(i)
+    let row = getRow(i)
+    if (row && drawn.has(row.seq)) row = undefined
+    if (row) drawn.add(row.seq)
     rows.push(
       row ? (
-        <Row key={row.seq} row={row} index={i} selected={row.seq === selectedSeq} active={i === activeIndex} onClick={click} onReasons={reasons} />
+        <Row key={row.seq} row={row} index={i} selected={row.seq === selectedSeq} active={i === activeIndex} lastRelevant={relevantCount > 0 && i === relevantCount - 1} onClick={click} onReasons={reasons} onRelevant={relevant} />
       ) : (
         <div key={`s${i}`} className="frow frow--loading" role="row" aria-rowindex={i + 2} aria-busy="true" style={{ top: i * ROW_H, height: ROW_H }}>
+          <div />
           <div className="skel" style={{ width: 70 }} />
           <div />
           <div className="skel" style={{ width: '60%' }} />
@@ -229,12 +344,21 @@ export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort,
         data-has-active={!!activeRow}
         tabIndex={0}
         onScroll={onScroll}
+        onMouseDown={onMouseDown}
         onKeyDown={onKeyDown}
         onPointerMove={onActivity}
         onWheel={onActivity}
       >
-        <div className="fgrid__head" role="row" aria-rowindex={1}>
+        <div className="fgrid__head" role="row" aria-rowindex={1} data-noselmenu>
           {COLUMNS.map((c) => {
+            if (c.key === 'mark') {
+              return (
+                <div key={c.key} role="columnheader" className="fhead--mark" title="Relevant: findings you marked are listed first, whatever the sort, and no filter hides them">
+                  <Ic as={Star} size={14} />
+                  <span className="sr-only">{c.label}</span>
+                </div>
+              )
+            }
             const sortable = c.key !== 'summary'
             const active = sortable && sort === c.key
             return (

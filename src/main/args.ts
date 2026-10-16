@@ -12,6 +12,8 @@ export interface RunPaths {
   progress: string
   usage: string
   skipped: string
+  /** What the reader decided about the findings: exclusion filters and relevant marks (see triage.ts). */
+  triage: string
   audit: string
   stdout: string
 }
@@ -25,6 +27,7 @@ export function runPaths(cfg: RunConfig): RunPaths {
     progress: path.join(cfg.outputDir, 'progress.jsonl'),
     usage: path.join(cfg.outputDir, 'usage.jsonl'),
     skipped: path.join(cfg.outputDir, 'skipped-elements.jsonl'),
+    triage: path.join(cfg.outputDir, 'triage.json'),
     audit: path.join(cfg.outputDir, 'audit.jsonl.gz'),
     stdout: path.join(cfg.outputDir, 'process-output.txt')
   }
