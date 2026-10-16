@@ -3,10 +3,11 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { CUSTOM_FLAGS_MAX_CHARS, checkFlagsText, thorSaid } from '../shared/customFlags'
 import { excludeIssues } from '../shared/excludes'
 import { isOpenableLink } from '../shared/links'
 import { clampThreads } from '../shared/resources'
-import type { Capabilities, FindingQuery, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
+import type { Capabilities, FindingQuery, FlagCheck, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { inferTargetOs, validateScope } from './pathmap'
 import { RunManager } from './runner'
@@ -15,7 +16,7 @@ import { lookup, PORTAL_URL, SetupError } from './portal'
 import { install, installForLicenseFile } from './setup'
 import { splashEnabled } from './splash'
 import { defaultWindowSize, WINDOW_MIN } from './windowSize'
-import { findBinary, getThorInfo, importLicenseFile, killHelpers, licenseProbe } from './thor'
+import { checkCustomFlags, findBinary, getThorInfo, importLicenseFile, killHelpers, licenseProbe } from './thor'
 import { UPDATE_URL } from './update'
 import { cancelUtil, runThorUtil, utilRunning } from './util'
 import { cpuCores } from './usage'
@@ -75,7 +76,8 @@ const defaults = (): Settings => ({
   // The CPU budget starts at every core: a single scan uses the whole computer unless the user lowers it.
   threadBudget: cpuCores(),
   // Off: the audit trail needs 400 MB to 8 GB of disk per scanned system.
-  auditTrail: false
+  auditTrail: false,
+  customFlags: ''
 })
 let settings: Settings
 function loadSettings() {
@@ -86,13 +88,20 @@ function loadSettings() {
     settings.resultsDir = fromStoredPath(settings.resultsDir, portable?.root)
     // Settings can travel with a portable drive to a computer with fewer cores.
     settings.threadBudget = clampThreads(settings.threadBudget, cpuCores())
+    // The file can be edited by hand: anything but text is no flags.
+    settings.customFlags = typeof settings.customFlags === 'string' ? settings.customFlags : ''
   } catch {
     settings = defaults()
   }
 }
 // Settings never hold secrets; API keys live in memory only (OS credential store is a later step).
 function saveSettings(s: Settings) {
-  settings = { ...s, threadBudget: clampThreads(s.threadBudget, cpuCores()), maxConcurrent: Math.max(1, Math.floor(s.maxConcurrent) || 1) }
+  settings = {
+    ...s,
+    threadBudget: clampThreads(s.threadBudget, cpuCores()),
+    maxConcurrent: Math.max(1, Math.floor(s.maxConcurrent) || 1),
+    customFlags: typeof s.customFlags === 'string' ? s.customFlags.trim().slice(0, CUSTOM_FLAGS_MAX_CHARS) : ''
+  }
   s = settings
   const stored = { ...s, thorDir: toStoredPath(s.thorDir, portable?.root, path, resolveReal), resultsDir: toStoredPath(s.resultsDir, portable?.root, path, resolveReal) }
   fs.writeFileSync(settingsFile(), JSON.stringify(stored, null, 2))
@@ -130,6 +139,14 @@ async function prepare(draft: ScanDraft) {
   }
   // An exclusion that matches the evidence directory itself leaves THOR nothing to scan, and it says nothing about that.
   issues.push(...excludeIssues(draft.excludePaths, roots.map((r) => ({ path: r.path, real: real(r.path) }))))
+  // The custom flags (Settings → Advanced): THOR UI refuses the ones it sets itself, and THOR, which reads all its flags before it acts on
+  // any, says whether it understands the rest. One flag it refuses would fail every scan, so that is found here and not in a failed run.
+  const flags = checkFlagsText(settings.customFlags ?? '')
+  for (const message of flags.problems) issues.push({ field: 'customFlags', message: `Custom flags in Settings: ${message}` })
+  if (!flags.problems.length && flags.args.length && settings.thorDir && !utilRunning()) {
+    const check = await checkCustomFlags(settings.thorDir, flags.args)
+    if (check.status === 'rejected') issues.push({ field: 'customFlags', message: `THOR does not accept the custom flags in Settings → Advanced. ${thorSaid(check.message ?? '')}${check.hint ? ` ${check.hint}` : ''}` })
+  }
   // A thread count chosen for this scan is used as given; without one, the scan gets the CPU budget. More threads than cores can
   // help on slow storage, so this only guards against nonsense.
   const manual = draft.threads
@@ -171,6 +188,8 @@ async function prepare(draft: ScanDraft) {
     threadsAuto: manual === undefined,
     fileSizeLimit: draft.fileSizeLimit || undefined,
     excludePaths: draft.excludePaths.filter(Boolean),
+    // Kept with the scan, split into arguments: a scan that waits in the queue still starts with what was set when it was created.
+    customFlags: flags.args.length && !flags.problems.length ? flags.args : undefined,
     // The audit trail is part of some editions only (THOR Lite has none).
     auditTrail: (draft.auditTrail ?? settings.auditTrail) && caps?.auditTrail !== false,
     outputDir,
@@ -323,6 +342,13 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('util:cancel', () => cancelUtil())
   ipcMain.handle('setup:cancel', () => setupRun?.abort())
+  // Settings → Advanced asks while the flags are typed. THOR UI's own objections are the page's to show (it has the same function); this is THOR's.
+  ipcMain.handle('flags:check', async (_e, text: unknown): Promise<FlagCheck> => {
+    const { args, problems } = checkFlagsText(typeof text === 'string' ? text : '')
+    if (problems.length) return { status: 'unchecked', message: problems[0] }
+    if (utilRunning()) return { status: 'unchecked', message: 'thor-util is replacing files in the THOR folder. Try again when it has finished.' }
+    return checkCustomFlags(settings.thorDir, args)
+  })
   ipcMain.handle('scan:validate', async (_e, d: ScanDraft) => (await prepare(d)).issues)
   ipcMain.handle('scan:start', async (_e, d: ScanDraft) => {
     const { config, issues } = await prepare(d)

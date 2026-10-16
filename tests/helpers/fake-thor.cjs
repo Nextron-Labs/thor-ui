@@ -6,7 +6,9 @@
 // FAKE_FINDINGS (JSON: "THOR assessment" records that the scan reports one after the other, FAKE_FINDING_MS apart, 250 by default),
 // FAKE_TASKS (JSON: stacks of tasks that Status reports as the workers' work; CancelTask flags a task and what depends on it, and
 // THOR drops the stack a moment later. A task with `element: null` is one of THOR's own, like "Walking files under /ev": the command
-// channel sends `null` for it and only the progress stream has its words, which are the task's `text`).
+// channel sends `null` for it and only the progress stream has its words, which are the task's `text`). FAKE_BAD_FLAGS (comma separated)
+// are flags it does not know and FAKE_BAD_ARGS (comma separated) are arguments that belong to no flag: like THOR it reads all its flags
+// before it acts on any (so `--version <flags>` refuses them too), prints its flag list, then "Usage Error" with the problem, and exits 1.
 const fs = require('node:fs')
 const path = require('node:path')
 const { startFakeThorCommand, startFakeThorServer } = require('./fake-command-server.cjs')
@@ -14,6 +16,23 @@ const { startFakeThorCommand, startFakeThorServer } = require('./fake-command-se
 const args = process.argv.slice(2)
 const has = (f) => args.includes(f)
 const val = (f) => (args.includes(f) ? args[args.indexOf(f) + 1] : undefined)
+
+const list = (name) => (process.env[name] ?? '').split(',').filter(Boolean)
+const badFlag = list('FAKE_BAD_FLAGS').find((f) => args.some((a) => a === f || a.startsWith(`${f}=`)))
+const badArg = list('FAKE_BAD_ARGS').find((a) => has(a))
+if (badFlag || badArg) {
+  console.log('> Scan Options ----------------------------------------------------------------')
+  console.log(' -p, --path <path1,path2,...>                  Specify a file or directory to scan.')
+  if (badFlag) {
+    console.log('> Usage Error -----------------------------------------------------------------')
+    console.log('Thor could not parse the command line flags and arguments provided.')
+    console.log(`Got: "./thor-macosx ${args.join(' ')}"`)
+    console.log(`Problem: unknown flag: ${badFlag}`)
+  } else {
+    console.log(`Positional arguments specified, but THOR only uses flags: [${badArg}]`)
+  }
+  process.exit(1)
+}
 
 if (has('--version')) {
   if (has('--progress-output') && process.env.FAKE_NO_PROGRESS) {

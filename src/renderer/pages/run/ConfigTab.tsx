@@ -1,4 +1,5 @@
 import { FolderOpen } from 'lucide-react'
+import { showFlags } from '../../../shared/customFlags'
 import { formatShortDateTime } from '../../../shared/format'
 import { modeName, rewritesHostname, scanModeOf } from '../../../shared/mode'
 import { describeSizeLimit, SIZE_LIMIT_COVERAGE, type SizeLimitInfo } from '../../../shared/sizelimit'
@@ -114,6 +115,17 @@ export function ConfigTab({ run }: { run: RunSummary }) {
                 </>
               )}
             </dd>
+            {c.customFlags && c.customFlags.length > 0 && (
+              <>
+                <dt>Custom flags</dt>
+                <dd>
+                  <div className="mono" style={{ userSelect: 'text', overflowWrap: 'anywhere' }}>
+                    {showFlags(c.customFlags)}
+                  </div>
+                  <div className="meta">Added at the end of the command from Settings → Advanced when the scan was created.</div>
+                </dd>
+              </>
+            )}
             <dt>Audit trail</dt>
             <dd>{c.auditTrail ? 'Written' : 'Not written'}</dd>
             <dt>Created</dt>

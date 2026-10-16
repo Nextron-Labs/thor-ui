@@ -7,9 +7,11 @@ import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
 import { Checkbox, Field } from '../ui/Field'
 import { BreakablePath } from '../ui/BreakablePath'
+import { CustomFlagsField } from '../ui/CustomFlags'
 import { Ic } from '../ui/Ic'
 import { LicenseFirst } from '../ui/LicenseFirst'
 import { DevelopmentOption, DownloadedLine, DownloadOptions, LicenseOriginNote, PortalSetup } from '../ui/PortalSetup'
+import { checkFlagsText } from '../../shared/customFlags'
 import { cpuCeiling } from '../../shared/resources'
 import { versionWarning } from '../../shared/version'
 import { formatBytes } from '../../shared/format'
@@ -174,6 +176,7 @@ export function SettingsPage() {
   const [maxConcurrent, setMaxConcurrent] = useState(String(settings.maxConcurrent))
   const [threadBudget, setThreadBudget] = useState(String(settings.threadBudget))
   const [auditTrail, setAuditTrail] = useState(settings.auditTrail)
+  const [customFlags, setCustomFlags] = useState(settings.customFlags ?? '')
   const [saved, setSaved] = useState(false)
   const [saveError, setSaveError] = useState<string>()
   const [details, setDetails] = useState(false)
@@ -199,12 +202,14 @@ export function SettingsPage() {
     resultsDir !== settings.resultsDir ||
     maxConcurrent !== String(settings.maxConcurrent) ||
     threadBudget !== String(settings.threadBudget) ||
-    auditTrail !== settings.auditTrail
+    auditTrail !== settings.auditTrail ||
+    customFlags.trim() !== (settings.customFlags ?? '')
   const free = useAsync(() => window.lab.freeSpace(resultsDir), [resultsDir])
   // Without lab mode scans run one at a time, whatever the setting says.
   const together = view.oneAtATime ? 1 : Math.max(1, Number(maxConcurrent) || 1)
   const lowSpace = free.data !== undefined && free.data < AUDIT_MAX_BYTES * together
-  const invalid = !!draftErrors.maxConcurrent || !!draftErrors.threadBudget || !thorDir || !resultsDir
+  // What THOR UI itself refuses in the custom flags blocks saving; THOR's own opinion does not (it can only be had for a saved THOR folder).
+  const invalid = !!draftErrors.maxConcurrent || !!draftErrors.threadBudget || !thorDir || !resultsDir || checkFlagsText(customFlags).problems.length > 0
 
   const pick = async (title: string, set: (v: string) => void) => {
     const p = await window.lab.pickFolder(title)
@@ -213,7 +218,7 @@ export function SettingsPage() {
   const save = async () => {
     setSaveError(undefined)
     try {
-      const s: Settings = { thorDir, resultsDir, maxConcurrent: Number(maxConcurrent), threadBudget: Number(threadBudget), auditTrail }
+      const s: Settings = { thorDir, resultsDir, maxConcurrent: Number(maxConcurrent), threadBudget: Number(threadBudget), auditTrail, customFlags: customFlags.trim() }
       await lab.saveSettings(s)
       setSaved(true)
       window.setTimeout(() => setSaved(false), 4000)
@@ -227,6 +232,7 @@ export function SettingsPage() {
     setMaxConcurrent(String(settings.maxConcurrent))
     setThreadBudget(String(settings.threadBudget))
     setAuditTrail(settings.auditTrail)
+    setCustomFlags(settings.customFlags ?? '')
   }
   const doImport = async () => {
     setLicMsg(undefined)
@@ -477,6 +483,10 @@ export function SettingsPage() {
           </h3>
           <PortalSetup needsProgram={!scannerReady} />
         </div>
+      </Section>
+
+      <Section title="Advanced" hint="For people who know THOR’s command line.">
+        <CustomFlagsField value={customFlags} onChange={setCustomFlags} canAsk={scannerReady && thorDir === settings.thorDir} again={`${scanner?.binary}|${scanner?.version}`} />
       </Section>
 
       <Section title="About">
