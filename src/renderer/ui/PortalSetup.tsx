@@ -2,7 +2,7 @@ import { CircleAlert, KeyRound } from 'lucide-react'
 import { useEffect, useId, useState } from 'react'
 import type { DownloadRecord, PortalLookup, SetupPick, SetupProgress } from '../../shared/types'
 import { formatBytes, formatShortDateTime } from '../../shared/format'
-import { cleanError } from '../lib/hooks'
+import { cleanError, useReportBusy } from '../lib/hooks'
 import { useLab } from '../lib/store'
 import { BreakablePath } from './BreakablePath'
 import { Button } from './Button'
@@ -121,7 +121,7 @@ export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; o
   const keyId = useId()
   const busy = phase === 'looking' || phase === 'installing'
 
-  useEffect(() => onBusy?.(busy), [busy, onBusy])
+  useReportBusy(busy, onBusy)
   useEffect(() => window.lab.onSetupProgress(setProgress), [])
 
   const install = async (pick: SetupPick, lookup: PortalLookup) => {

@@ -1,7 +1,7 @@
 import { CircleAlert, Download, Upload } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { SetupProgress } from '../../shared/types'
-import { cleanError } from '../lib/hooks'
+import { cleanError, useReportBusy } from '../lib/hooks'
 import { useLab } from '../lib/store'
 import { Button } from './Button'
 import { Ic } from './Ic'
@@ -21,7 +21,7 @@ export function LicenseFirst({ onBusy }: { onBusy?: (busy: boolean) => void }) {
   const [progress, setProgress] = useState<SetupProgress>()
   const [error, setError] = useState<string>()
 
-  useEffect(() => onBusy?.(busy), [busy, onBusy])
+  useReportBusy(busy, onBusy)
   useEffect(() => window.lab.onSetupProgress(setProgress), [])
 
   // The user chose a THOR folder after choosing the license: put the license there.

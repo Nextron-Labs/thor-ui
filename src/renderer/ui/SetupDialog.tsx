@@ -34,7 +34,10 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
   const view = useLicenseView()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  // A download runs in one of them; while it does, the dialog stays open (its progress is shown here).
   const [portalBusy, setPortalBusy] = useState(false)
+  const [fileBusy, setFileBusy] = useState(false)
+  const downloading = portalBusy || fileBusy
   const primary = useRef<HTMLButtonElement>(null)
   const dialog = useRef<HTMLDivElement>(null)
   const folderOk = !!scanner?.ok
@@ -54,6 +57,12 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
     ;(primary.current ?? dialog.current)?.focus()
     return () => opener?.focus?.()
   }, [])
+  // A part of the dialog can go away with the keyboard focus in it: the download for a license file takes its buttons along when the
+  // THOR folder starts to work. The focus would then be on the page behind, where Escape and Tab do nothing for the dialog.
+  useEffect(() => {
+    const at = document.activeElement
+    if (!at || at === document.body) (primary.current ?? dialog.current)?.focus()
+  })
 
   const choose = async () => {
     setError(undefined)
@@ -81,7 +90,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
   const onKey = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.stopPropagation()
-      if (!portalBusy) onClose()
+      if (!downloading) onClose()
     }
     if (e.key === 'Tab') {
       const f = [...e.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled])')]
@@ -151,7 +160,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
             {!folderOk ? (
               <>
                 <p className="muted">Choose the THOR folder first; if it already holds a license for this workstation, nothing more is needed. Without a THOR folder, choose a license file and download THOR for it.</p>
-                <LicenseFirst onBusy={setPortalBusy} />
+                <LicenseFirst onBusy={setFileBusy} />
               </>
             ) : checking ? (
               <p>
@@ -205,7 +214,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
           </p>
         )}
         <div className="dialog__actions">
-          <Button disabled={portalBusy} onClick={onClose}>
+          <Button disabled={downloading} onClick={onClose}>
             {ready ? 'Close' : 'Set up later'}
           </Button>
           {ready && (
