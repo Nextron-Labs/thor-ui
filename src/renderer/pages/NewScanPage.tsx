@@ -5,8 +5,10 @@ import { DEEP_FILE_SIZE_LIMIT, SIZE_LIMIT_HELP } from '../../shared/sizelimit'
 import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
 import { unavailableReason } from '../../shared/mode'
 import { versionWarning } from '../../shared/version'
+import { cleanError } from '../lib/hooks'
 import { hrefFor, navigate } from '../lib/router'
 import { readScanForm, writeScanForm } from '../lib/scanForm'
+import { bannerIssues } from '../lib/scanIssues'
 import { useCustomFlags } from '../lib/useCustomFlags'
 import { useLab, useLicenseView } from '../lib/store'
 import { Banner } from '../ui/Banner'
@@ -67,8 +69,11 @@ export function NewScanPage() {
   const [issues, setIssues] = useState<ValidationIssue[]>([])
   const [attempted, setAttempted] = useState(false)
   const [busy, setBusy] = useState(false)
+  /** Why the last Start failed before the main process could say what is wrong with the scan (a results folder that cannot be created). */
+  const [startError, setStartError] = useState<string>()
   const hostRef = useRef<HTMLInputElement>(null)
   const flagsRef = useRef<HTMLDivElement>(null)
+  const refusedRef = useRef<HTMLDivElement>(null)
   // The custom flags of Settings → Advanced come with every scan; when they cannot be used the banner says so (and why) before Start is pressed.
   const flags = useCustomFlags(settings.customFlags ?? '', issues)
 
@@ -111,6 +116,7 @@ export function NewScanPage() {
     setExcludes('')
     setAudit(settings.auditTrail)
     setIssues([])
+    setStartError(undefined)
     setAttempted(false)
     setRestored(false)
     // The button goes away with the content it clears; keep the keyboard where the form starts.
@@ -120,8 +126,19 @@ export function NewScanPage() {
   // After the first attempt, keep messages current while the user fixes things.
   useEffect(() => {
     if (!attempted) return
-    const t = window.setTimeout(() => window.lab.validate(draft).then(setIssues), 250)
-    return () => window.clearTimeout(t)
+    let current = true
+    const t = window.setTimeout(
+      () =>
+        window.lab
+          .validate(draft)
+          .then((found) => current && setIssues(found))
+          .catch(() => undefined), // only a hint while typing: Start asks again and says what failed
+      250
+    )
+    return () => {
+      current = false
+      window.clearTimeout(t)
+    }
   }, [attempted, draft])
 
   const blocked = !scanner?.ok ? 'scanner' : license.status === 'invalid' ? 'license' : null
@@ -131,23 +148,35 @@ export function NewScanPage() {
 
   const pick = async (title: string) => window.lab.pickFolder(title)
 
+  // The banners are at the top of a long form, and Start is at the bottom.
+  const showAtTop = (ref: React.RefObject<HTMLDivElement | null>) => window.requestAnimationFrame(() => ref.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+
   const start = async () => {
     setAttempted(true)
+    setStartError(undefined)
     if (!threadsOk) {
       setAdvanced(true)
       return
     }
     setBusy(true)
-    const r = await window.lab.start(draft)
-    setBusy(false)
+    let r: Awaited<ReturnType<typeof window.lab.start>>
+    try {
+      r = await window.lab.start(draft)
+    } catch (e) {
+      setStartError(cleanError(e))
+      showAtTop(refusedRef)
+      return
+    } finally {
+      setBusy(false)
+    }
     if (r.summary) navigate({ name: 'run', id: r.summary.config.id, tab: 'findings' })
     else {
       setIssues(r.issues)
       if (r.issues.some((i) => i.field === 'sourceHostname')) hostRef.current?.focus()
       // The exclusions are in the Advanced section, which would otherwise hide what is wrong.
       if (r.issues.some((i) => i.field === 'excludes')) setAdvanced(true)
-      // The banner about the custom flags is at the top of a long form, and Start is at the bottom.
-      if (r.issues.some((i) => i.field === 'customFlags')) window.requestAnimationFrame(() => flagsRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' }))
+      if (bannerIssues(r.issues, { mappings: view.pathRemap }).length > 0) showAtTop(refusedRef)
+      else if (r.issues.some((i) => i.field === 'customFlags')) showAtTop(flagsRef)
     }
   }
 
@@ -155,7 +184,9 @@ export function NewScanPage() {
   const excludeIssues = issues.filter((i) => i.field === 'excludes')
   const excludeError = excludeIssues.length === 0 ? undefined : excludeIssues.length === 1 ? excludeIssues[0].message : `${excludeIssues[0].message} ${excludeIssues.length - 1} more of the patterns have the same problem.`
 
-  const problemCount = issues.length + (threadsOk ? 0 : 1)
+  // What the main process refused that has no place of its own on the form (the license, thor-util at work), and why Start failed.
+  const refused = [...(startError ? [startError] : []), ...bannerIssues(issues, { mappings: view.pathRemap }).map((i) => i.message)]
+  const problemCount = issues.length + (threadsOk ? 0 : 1) + (startError ? 1 : 0)
   const rootsForMap = roots.map((r) => r.trim()).filter(Boolean)
 
   return (
@@ -192,6 +223,15 @@ export function NewScanPage() {
         <div style={{ marginBottom: 'var(--s-4)' }}>
           <Banner tone="error" title="No usable license for this workstation" actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>}>
             THOR can’t start a scan on {scanner?.workstationHostname} without a valid license. Import one in Settings.
+          </Banner>
+        </div>
+      )}
+      {refused.length > 0 && (
+        <div ref={refusedRef} style={{ marginBottom: 'var(--s-4)' }}>
+          <Banner tone="error" title={startError ? 'The scan could not be started' : 'This scan cannot start yet'} actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>}>
+            {refused.map((m, i) => (
+              <div key={i}>{m}</div>
+            ))}
           </Banner>
         </div>
       )}

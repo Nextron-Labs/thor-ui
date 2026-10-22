@@ -210,7 +210,12 @@ export class RunManager extends EventEmitter {
 
   enqueue(cfg: RunConfig): RunSummary {
     buildArgs(cfg) // throws on invalid scope before anything is created
-    fs.mkdirSync(cfg.outputDir, { recursive: true })
+    try {
+      fs.mkdirSync(cfg.outputDir, { recursive: true })
+    } catch (e: any) {
+      // A results folder on a drive that is gone, or one this user may not write to. Said so that the page can show it as it is.
+      throw new Error(`The folder for this scan’s results could not be created (${e?.code ?? e?.message ?? e}): ${cfg.outputDir}. Check the results folder in Settings.`)
+    }
     const summary: RunSummary = {
       config: cfg,
       state: 'Queued',
