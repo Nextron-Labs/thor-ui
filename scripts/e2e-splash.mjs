@@ -35,6 +35,9 @@ console.log('the logo at the start')
 let { app, page } = await start({ THORLAB_SPLASH: '1' })
 try {
   await watch(page)
+  // The first frame of the video arrives some tens of milliseconds after the application has loaded (up to about 100 ms were seen): look only when it is there.
+  // A video that never gets one is reported by the check "it has loaded" below.
+  await waitFor(() => page.evaluate(() => (document.querySelector('.splash video')?.readyState ?? 0) >= 2), { timeout: 3000, interval: 50, label: 'the first frame of the logo video' }).catch(() => {})
   const first = await page.evaluate(() => {
     const splash = document.querySelector('.splash')
     const img = splash?.querySelector('video')
