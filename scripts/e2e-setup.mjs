@@ -33,6 +33,15 @@ exit 0`
 const crashing = `#!/bin/sh
 echo "SIGSEGV: segmentation violation"
 exit 2`
+// A THOR that starts and turns the license down, as it does a license issued for another host name.
+const rejecting = `#!/bin/sh
+for a in "$@"; do if [ "$a" = "--version" ]; then echo "THOR 11.0.0-rc.1"; echo "Build standin (2026-01-01 00:00:00) (darwin, arm64)"; exit 0; fi; done
+J=""; while [ $# -gt 0 ]; do case "$1" in --json) J="$2";; esac; shift; done
+D=$(cd "$(dirname "$0")" && pwd)
+L=$(ls "$D"/*.lic | head -1)
+[ -n "$J" ] && printf '%s\\n' '{"type":"THOR message","meta":{"time":"2026-10-12T15:00:00+02:00","level":"Info","module":"Init","scan_id":"","hostname":"license-check"},"message":"License file found","fields":{"file":{"path":"'"$L"'","type":"Forensic Lab","valid":false,"reason":"The license was issued for OTHER-HOST. It cannot be used on this host."}},"log_version":"v3.0.0"}' >> "$J"
+[ -n "$J" ] && printf '%s\\n' '{"type":"THOR message","meta":{"time":"2026-10-12T15:00:00+02:00","level":"Error","module":"Init","scan_id":"","hostname":"license-check"},"message":"No valid license file found","fields":{},"log_version":"v3.0.0"}' >> "$J"
+exit 1`
 const buildZip = (script) =>
   new Promise((resolve) => {
     const z = new yazl.ZipFile()
@@ -222,7 +231,43 @@ const ok = [
         if (asked.some((a) => a.endsWith('|development'))) throw new Error('the development release was asked without being chosen')
       }
     }
-  )
+  ),
+  // THOR is downloaded for the chosen license and then turns it down. The part of the dialog that ran the download is gone by then
+  // (the THOR folder works); the dialog must still be possible to close, to import another license later.
+  await (async () => {
+    zip = await buildZip(rejecting)
+    return flow(
+      'rejected',
+      async ({ app, page, sb }) => {
+        const lic = path.join(sb.base, 'my-own.lic')
+        fs.writeFileSync(lic, LIC)
+        await app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }) }, lic)
+        await page.click('text=Choose license file…')
+        await page.getByLabel('Development release').first().check()
+        await page.click('text=Download THOR for this license')
+      },
+      {
+        verify: async ({ page, snap }) => {
+          await page.locator('.setupstep').nth(1).and(page.locator('.setupstep--problem')).waitFor({ timeout: 30000 })
+          const step2 = (await page.locator('.setupstep').nth(1).innerText()).replace(/\s+/g, ' ')
+          console.log('step 2     :', step2)
+          await snap('rejected')
+          if (!step2.includes('THOR did not accept the license')) throw new Error('the rejection is not shown')
+          const later = page.getByRole('button', { name: 'Set up later' })
+          await later.waitFor()
+          if (!(await later.isEnabled())) throw new Error('"Set up later" stays switched off after the download')
+          console.log('set up later: enabled')
+          // The button that started the download is gone with its part of the dialog; the keyboard must still be in the dialog.
+          const focus = await page.evaluate(() => (document.activeElement?.closest('.dialog--setup') ? 'in the dialog' : document.activeElement?.tagName))
+          console.log('focus      :', focus)
+          if (focus !== 'in the dialog') throw new Error(`the keyboard focus left the dialog (${focus})`)
+          await page.keyboard.press('Escape')
+          await page.waitForSelector('.dialog--setup', { state: 'detached', timeout: 5000 })
+          console.log('escape     : closes the dialog')
+        }
+      }
+    )
+  })()
 ].every(Boolean)
 server.close()
 process.exit(ok ? 0 : 1)
