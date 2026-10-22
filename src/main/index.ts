@@ -5,11 +5,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { CUSTOM_FLAGS_MAX_CHARS, checkFlagsText, thorSaid } from '../shared/customFlags'
 import { excludeIssues } from '../shared/excludes'
+import { plural } from '../shared/format'
 import { isOpenableLink } from '../shared/links'
 import { clampThreads } from '../shared/resources'
 import type { Capabilities, FindingQuery, FlagCheck, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { inferTargetOs, validateScope } from './pathmap'
+import { createQuitGuard } from './quitGuard'
 import { RunManager } from './runner'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
 import { lookup, PORTAL_URL, SetupError } from './portal'
@@ -200,7 +202,30 @@ async function prepare(draft: ScanDraft) {
 
 let win: BrowserWindow | null = null
 let runs: RunManager
-let quitting = false
+
+/** Tells the page something. Once the window has been closed there is nobody to tell, and a closed window must not be touched. */
+function send(channel: string, ...args: unknown[]) {
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(channel, ...args)
+}
+
+/** Closing the window and quitting ask first while scans run (see quitGuard.ts). */
+const quitGuard = createQuitGuard({
+  activeCount: () => runs?.activeCount() ?? 0,
+  ask: async (active) => {
+    const options = {
+      type: 'warning' as const,
+      message: `${plural(active, 'scan')} ${active === 1 ? 'is' : 'are'} still running.`,
+      detail: 'Exiting cancels them; what they found so far is kept. Or keep the application open until they have finished.',
+      buttons: ['Keep open', 'Cancel scans and exit'],
+      defaultId: 0,
+      cancelId: 0
+    }
+    const r = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)
+    return r.response === 1
+  },
+  cancelAll: () => runs.cancelAll(),
+  exit: () => app.quit()
+})
 
 /**
  * The window and taskbar icon on Linux and Windows (macOS shows the icon of the app bundle). It is read into memory because the
@@ -236,6 +261,12 @@ async function createWindow() {
     return { action: 'deny' }
   })
   win.webContents.on('will-navigate', (e) => e.preventDefault())
+  win.on('close', (e) => {
+    if (!quitGuard.allow()) e.preventDefault()
+  })
+  win.on('closed', () => {
+    win = null
+  })
   // The page shows the logo at the start when its address says so (ui/Splash.tsx).
   const splash = splashEnabled(process.env, !!smoke)
   if (process.env.ELECTRON_RENDERER_URL) await win.loadURL(splash ? `${process.env.ELECTRON_RENDERER_URL}?splash=1` : process.env.ELECTRON_RENDERER_URL)
@@ -268,7 +299,7 @@ app.whenReady().then(async () => {
   loadSettings()
   // THORLAB_NO_COMMAND=1 runs scans without the live command channel (the CPU limit is then fixed when a scan starts).
   runs = new RunManager(() => settings, { command: process.env.THORLAB_NO_COMMAND !== '1' })
-  runs.on('update', (s) => win?.webContents.send('runs:update', s))
+  runs.on('update', (s) => send('runs:update', s))
   await restoreRuns()
 
   ipcMain.handle('settings:get', () => settings)
@@ -303,7 +334,7 @@ app.whenReady().then(async () => {
     const abort = (setupRun = new AbortController())
     const program = !(settings.thorDir && findBinary(settings.thorDir))
     try {
-      const r = await work({ thorDir: program ? defaultThorDir() : settings.thorDir, program, signal: abort.signal, onProgress: (p) => win?.webContents.send('setup:progress', p) })
+      const r = await work({ thorDir: program ? defaultThorDir() : settings.thorDir, program, signal: abort.signal, onProgress: (p) => send('setup:progress', p) })
       if (program) saveSettings({ ...settings, thorDir: r.thorDir })
       return r
     } finally {
@@ -338,7 +369,7 @@ app.whenReady().then(async () => {
     if (action !== 'update' && action !== 'upgrade') return { ok: false, output: '', error: 'Unknown action.' }
     // The program and the signatures are in use while a scan runs.
     if (runs.activeCount() > 0) return { ok: false, output: '', error: 'A scan is running. Wait until it has finished.' }
-    return runThorUtil(settings.thorDir, action, !!development, (line) => win?.webContents.send('util:progress', line))
+    return runThorUtil(settings.thorDir, action, !!development, (line) => send('util:progress', line))
   })
   ipcMain.handle('util:cancel', () => cancelUtil())
   ipcMain.handle('setup:cancel', () => setupRun?.abort())
@@ -395,26 +426,7 @@ app.whenReady().then(async () => {
 })
 
 app.on('before-quit', (e) => {
-  if (quitting || !runs || runs.activeCount() === 0) return
-  e.preventDefault()
-  const choice = dialog.showMessageBoxSync({
-    type: 'warning',
-    message: `${runs.activeCount()} scan(s) are still running.`,
-    detail: 'Cancel them and exit, or keep the application open.',
-    buttons: ['Keep open', 'Cancel scans and exit'],
-    defaultId: 0,
-    cancelId: 0
-  })
-  if (choice === 1) {
-    runs.cancelAll()
-    const wait = setInterval(() => {
-      if (runs.activeCount() === 0) {
-        clearInterval(wait)
-        quitting = true
-        app.quit()
-      }
-    }, 300)
-  }
+  if (!quitGuard.allow()) e.preventDefault()
 })
 
 app.on('will-quit', killHelpers)
