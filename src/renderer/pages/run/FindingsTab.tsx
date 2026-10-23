@@ -142,6 +142,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
     if (initialFinding === undefined) return
     let cancelled = false
     setLinkError('')
+    setSelected(null)
     window.lab.finding(id, initialFinding).then(detail => {
       if (cancelled) return
       if (initialKey && detail.recordKey !== initialKey) { setLinkError('This search result no longer identifies the same finding. Search again.'); return }
