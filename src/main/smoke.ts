@@ -50,6 +50,7 @@ export async function runSmokeTest(win: BrowserWindow, file: string, ctx: SmokeC
   }
   const source = await sourceProbe.check(app.getPath('userData'))
   info.sourceProbe = source.status
+  info.sourceProbeDetail = source.detail
   const ok = sourceAvailable(source) && !!info.shell && !!info.bridge && !!info.ipc && !ctx.portableError && errors.length === 0
   fs.writeFileSync(file, JSON.stringify({ ok, ...base(), dataDir: ctx.dataDir, portableError: ctx.portableError, ...info, errors }, null, 2))
   return ok

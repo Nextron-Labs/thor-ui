@@ -13,6 +13,22 @@ interface ProbeProcess {
   unref?(): void
 }
 
+/** UtilityProcess emits exit before its stdout necessarily finishes. Match ChildProcess's close semantics. */
+export function utilityProbeProcess(child: ProbeProcess): ProbeProcess {
+  return {
+    stdout: child.stdout,
+    kill: () => child.kill(),
+    once(event, listener) {
+      if (event !== 'close') return child.once(event, listener)
+      let exited = false, drained = !child.stdout, called = false
+      const finish = () => { if (exited && drained && !called) { called = true; listener() } }
+      const drain = () => { drained = true; finish() }
+      child.stdout?.once('end', drain)
+      child.stdout?.once('close', drain)
+      return child.once('exit', () => { exited = true; finish() })
+    }
+  }
+}
 
 export const sourceAvailable = (s: SourceHealth) => s.status === 'available' || s.status === 'empty'
 

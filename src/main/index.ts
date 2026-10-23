@@ -13,7 +13,7 @@ import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, re
 import { inferTargetOs, validateScope } from './pathmap'
 import { createQuitGuard } from './quitGuard'
 import { RunManager } from './runner'
-import { sourceProbe, sourceAvailable } from './sourceHealth'
+import { sourceProbe, sourceAvailable, utilityProbeProcess } from './sourceHealth'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
 import { lookup, PORTAL_URL, SetupError } from './portal'
 import { install, installForLicenseFile } from './setup'
@@ -297,11 +297,7 @@ app.whenReady().then(async () => {
   // Utility processes work with the release's runAsNode fuse disabled.
   sourceProbe.setLauncher((root) => {
     const child = utilityProcess.fork(path.join(__dirname, 'source-probe.js'), [root], { stdio: ['ignore', 'pipe', 'ignore'], serviceName: 'Evidence source check' })
-    return {
-      stdout: child.stdout,
-      once: (event, listener) => event === 'close' ? child.once('exit', listener) : child.once('error', listener),
-      kill: () => child.kill()
-    }
+    return utilityProbeProcess(child)
   })
   loadSettings()
   // THORLAB_NO_COMMAND=1 runs scans without the live command channel (the CPU limit is then fixed when a scan starts).

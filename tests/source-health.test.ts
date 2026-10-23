@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { SourceProbe, compareSource } from '../src/main/sourceHealth'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { SourceProbe, compareSource, utilityProbeProcess } from '../src/main/sourceHealth'
 import { RunManager } from '../src/main/runner'
 import type { RunConfig, SourceHealth } from '../src/shared/types'
 
@@ -31,6 +33,16 @@ it('times out a blocked helper and shares overlapping checks', async () => {
     expect(p.check('/blocked')).toBe(first)
     expect((await first).status).toBe('timeout')
   } finally { p.close() }
+})
+
+it('drains utility-process stdout when exit arrives before the response', async () => {
+  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill: () => true })
+  const probe = new SourceProbe()
+  probe.setLauncher(() => utilityProbeProcess(child))
+  const result = probe.check('/source')
+  child.emit('exit', 0)
+  child.stdout.end(JSON.stringify({ status: 'empty' }))
+  expect((await result).status).toBe('empty')
 })
 
 describe.skipIf(process.platform === 'win32')('runner source health', () => {
