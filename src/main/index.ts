@@ -12,6 +12,7 @@ import type { Capabilities, FindingQuery, FlagCheck, RunActionResult, RunConfig,
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { inferTargetOs, validateScope } from './pathmap'
 import { createQuitGuard } from './quitGuard'
+import { handoverHtml } from './handover'
 import { RunManager } from './runner'
 import { sourceProbe, sourceAvailable, utilityProbeProcess } from './sourceHealth'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
@@ -401,6 +402,30 @@ app.whenReady().then(async () => {
   ipcMain.handle('run:filter:remove', (_e, id: unknown, filterId: unknown) => (typeof id === 'string' && typeof filterId === 'string' ? runs.removeFilter(id, filterId.slice(0, 80)) : undefined))
   ipcMain.handle('run:filter:clear', (_e, id: unknown) => (typeof id === 'string' ? runs.clearFilters(id) : undefined))
   ipcMain.handle('run:relevant', (_e, id: unknown, seq: unknown, on: unknown) => (typeof id === 'string' && typeof seq === 'number' && typeof on === 'boolean' ? runs.setRelevant(id, seq, on) : undefined))
+  ipcMain.handle('run:note', (_e, id: string, seq: number) => runs.note(id, seq))
+  ipcMain.handle('run:note:set', (_e, id: unknown, seq: unknown, key: unknown, text: unknown, expectedAt: unknown) => {
+    if (typeof id !== 'string' || !Number.isInteger(seq) || typeof key !== 'string' || typeof text !== 'string' || (expectedAt !== undefined && typeof expectedAt !== 'string')) throw new Error('Invalid note')
+    return runs.setNote(id, seq as number, key, text, expectedAt as string | undefined)
+  })
+  ipcMain.handle('run:handover', async (_e, id: string, format: string) => {
+    if (format !== 'html' && format !== 'json') return { ok: false, error: 'Unknown export format.' }
+    try {
+      const data = await runs.handover(id)
+      const file = await dialog.showSaveDialog(win!, { title: 'Export analyst handover', defaultPath: `handover-${id}.${format}`, filters: [{ name: format === 'html' ? 'HTML handover' : 'JSON handover', extensions: [format] }] })
+      if (file.canceled || !file.filePath) return { ok: false, cancelled: true }
+      const dest = path.resolve(file.filePath)
+      const actual = path.join(real(path.dirname(dest)), path.basename(dest))
+      const under = (root: string) => { const rel = path.relative(root, actual); return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)) }
+      if (data.scan.config.roots.some(r => under(path.resolve(r.path)) || under(data.scan.config.sourceBaseline?.find(s => s.path === r.path)?.identity?.realPath ?? path.resolve(r.path)))) throw new Error('Choose an export destination outside the evidence directories.')
+      // Never replace a scan log, manifest, notes or another operational file.
+      if (under(real(data.scan.config.outputDir)) && !/^handover[-.].*\.(html|json)$/i.test(path.basename(dest))) throw new Error('Use a filename beginning with handover- inside the scan results folder.')
+      const body = format === 'html' ? handoverHtml(data) : JSON.stringify(data, null, 2) + '\n'
+      const tmp = `${dest}.${crypto.randomBytes(6).toString('hex')}.tmp`
+      try { await fs.promises.writeFile(tmp, body, { flag: 'wx' }); await fs.promises.rename(tmp, dest) }
+      finally { await fs.promises.rm(tmp, { force: true }).catch(() => undefined) }
+      return { ok: true, path: dest }
+    } catch (e: any) { return { ok: false, error: e.message } }
+  })
   ipcMain.handle('run:reasons', (_e, id: string, seq: number, q: { search?: string; offset: number; limit: number }) => runs.reasons(id, seq, q))
   ipcMain.handle('run:raw', (_e, id: string, seq: number) => runs.raw(id, seq))
   ipcMain.handle('run:diagnostics', (_e, id: string) => runs.diagnostics(id))

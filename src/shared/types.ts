@@ -238,6 +238,10 @@ export interface RelatedObject {
   relations: string[]
 }
 
+export interface AnalystNote { text: string; updatedAt: string }
+export interface NoteState { key: string; note?: AnalystNote; problem?: string }
+export interface HandoverResult { ok: boolean; cancelled?: boolean; path?: string; error?: string }
+
 export interface FindingDetail {
   row: FindingRow
   /** Where the object lives on this workstation, derived from the run's path mappings (undefined without a matching mapping). */

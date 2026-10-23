@@ -10,6 +10,7 @@ import { Button } from '../../ui/Button'
 import { CopyButton, CopyValue } from '../../ui/CopyButton'
 import { Ic } from '../../ui/Ic'
 import { Tabs } from '../../ui/Tabs'
+import { NoteEditor } from './NoteEditor'
 import { ReasonsList } from './ReasonsList'
 import type { PanelTab } from './FindingGrid'
 
@@ -192,7 +193,7 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
       e.stopPropagation()
       onClose()
     } else if (mode === 'drawer' && e.key === 'Tab') {
-      const f = [...(ref.current?.querySelectorAll<HTMLElement>('button, a[href], input, [tabindex="0"]') ?? [])].filter((el) => !el.hasAttribute('disabled'))
+      const f = [...(ref.current?.querySelectorAll<HTMLElement>('button, a[href], input, textarea, select, [tabindex="0"]') ?? [])].filter((el) => !el.hasAttribute('disabled'))
       if (!f.length) return
       if (e.shiftKey && document.activeElement === f[0]) {
         e.preventDefault()
@@ -310,6 +311,7 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
               { key: 'object', label: 'Object' },
               { key: 'reasons', label: 'Reasons', count: row?.reasonCount },
               { key: 'context', label: 'Context' },
+              { key: 'notes', label: 'Analyst note' },
               { key: 'raw', label: 'Raw JSON' }
             ]}
           />
@@ -321,6 +323,8 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
             <ObjectTab d={detail} />
           ) : tab === 'reasons' ? (
             <ReasonsList runId={runId} seq={seq} total={detail.row.reasonCount} />
+          ) : tab === 'notes' ? (
+            <NoteEditor key={`${runId}:${seq}`} runId={runId} seq={seq} />
           ) : tab === 'context' ? (
             <ContextTab d={detail} />
           ) : (

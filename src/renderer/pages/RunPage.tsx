@@ -23,6 +23,7 @@ import { ConfigTab } from './run/ConfigTab'
 import { DiagnosticsTab } from './run/DiagnosticsTab'
 import { FindingsTab } from './run/FindingsTab'
 import { IssuesTab } from './run/IssuesTab'
+import { HandoverButton } from './run/HandoverButton'
 import { ActivityTab } from './run/ActivityTab'
 
 /** One plain-language sentence about what the state means for the results. */
@@ -103,6 +104,7 @@ export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
             <Button size="sm" icon={FolderOpen} onClick={() => window.lab.open(id, 'folder')}>
               Open results folder
             </Button>
+            <HandoverButton runId={id} />
             {run.reportPath && isFinished(run.state) && (
               <Button size="sm" icon={FileText} onClick={() => window.lab.open(id, 'report')}>
                 Open report

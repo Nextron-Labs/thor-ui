@@ -136,6 +136,8 @@ export class FindingStore {
     return mark ? { ...e.row, relevant: { at: mark.at, ...(e.hid > 0 ? { excludedBy: e.hid } : {}) } } : e.row
   }
 
+  key(seq: number): string | undefined { return this.entries[seq]?.key }
+
   location(seq: number): { offset: number; length: number } | undefined {
     const e = this.entries[seq]
     return e && { offset: e.offset, length: e.length }
