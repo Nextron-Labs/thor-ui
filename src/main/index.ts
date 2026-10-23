@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell, utilityProcess } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -294,6 +294,15 @@ app.whenReady().then(async () => {
     dialog.showErrorBox('THOR UI cannot start', portableProblem)
     return app.quit()
   }
+  // Utility processes work with the release's runAsNode fuse disabled.
+  sourceProbe.setLauncher((root) => {
+    const child = utilityProcess.fork(path.join(__dirname, 'source-probe.js'), [root], { stdio: ['ignore', 'pipe', 'ignore'], serviceName: 'Evidence source check' })
+    return {
+      stdout: child.stdout,
+      once: (event, listener) => event === 'close' ? child.once('exit', listener) : child.once('error', listener),
+      kill: () => child.kill()
+    }
+  })
   loadSettings()
   // THORLAB_NO_COMMAND=1 runs scans without the live command channel (the CPU limit is then fixed when a scan starts).
   runs = new RunManager(() => settings, { command: process.env.THORLAB_NO_COMMAND !== '1' })

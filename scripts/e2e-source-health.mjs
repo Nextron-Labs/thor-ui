@@ -29,4 +29,4 @@ try {
   await page.screenshot({ path: '/tmp/thor-source-health.png' })
   assertClean(page)
   console.log('Source health: missing/empty preflight, persisted warning and Activity UI passed')
-} finally { await closeApp(app); fs.rmSync(sb.base, { recursive: true, force: true }) }
+} finally { await closeApp(app, page); fs.rmSync(sb.base, { recursive: true, force: true }) }

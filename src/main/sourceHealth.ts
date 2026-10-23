@@ -1,22 +1,18 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import type { SourceHealth } from '../shared/types'
 
 // All evidence I/O stays in a disposable process: even stat/opendir can block indefinitely on a dead network mount.
 // Read just one directory entry. Never walk the source, read file contents, or write to evidence.
-const PROBE = `
-const fs = require('node:fs');
-const p = process.argv[1];
-try {
-  const realPath = fs.realpathSync(p);
-  const s = fs.statSync(p, { bigint: true });
-  if (!s.isDirectory()) throw new Error('Not a directory');
-  fs.accessSync(p, fs.constants.R_OK);
-  const d = fs.opendirSync(p);
-  let empty;
-  try { empty = d.readSync() === null; } finally { d.closeSync(); }
-  process.stdout.write(JSON.stringify({ status: empty ? 'empty' : 'available', identity: { realPath, device: String(s.dev), inode: String(s.ino) } }));
-} catch (e) { process.stdout.write(JSON.stringify({ status: 'unavailable', detail: e.code || e.message })); }
-`
+import { inspectSource } from './sourceProbeWorker'
+const PROBE = `process.stdout.write(JSON.stringify((${inspectSource.toString()})(process.argv[1])))`
+
+interface ProbeProcess {
+  stdout: NodeJS.ReadableStream | null
+  once(event: string, listener: (...args: any[]) => void): unknown
+  kill(signal?: NodeJS.Signals): unknown
+  unref?(): void
+}
+
 
 export const sourceAvailable = (s: SourceHealth) => s.status === 'available' || s.status === 'empty'
 
@@ -30,7 +26,10 @@ export function compareSource(current: SourceHealth, baseline?: SourceHealth): S
 }
 
 export class SourceProbe {
-  private active = new Map<string, { promise: Promise<SourceHealth>; child: ChildProcess }>()
+  private active = new Map<string, { promise: Promise<SourceHealth>; child: ProbeProcess }>()
+
+  private launcher?: (path: string) => ProbeProcess
+  setLauncher(launch: (path: string) => ProbeProcess) { this.launcher = launch }
 
   constructor(private executable = process.execPath, private timeoutMs = 5000, private script = PROBE) {}
 
@@ -40,7 +39,7 @@ export class SourceProbe {
     const result = (status: SourceHealth['status'], detail: string): SourceHealth => ({ path, status, detail, checkedAt: new Date().toISOString() })
     // Keep timed-out, unkillable probes in this limit until they really exit. Never accumulate blocked mount accesses.
     if (this.active.size >= 32) return Promise.resolve(result('timeout', 'Source checks are busy. Try again shortly.'))
-    const child = spawn(this.executable, ['-e', this.script, '--', path], {
+    const child: ProbeProcess = this.launcher ? this.launcher(path) : spawn(this.executable, ['-e', this.script, '--', path], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '' },
       stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
     })
@@ -55,7 +54,7 @@ export class SourceProbe {
       const timer = setTimeout(() => {
         done(result('timeout', 'The source did not respond within 5 seconds.'))
         child.kill('SIGKILL')
-        child.unref()
+        child.unref?.()
       }, this.timeoutMs)
       child.stdout?.on('data', (chunk: Buffer) => {
         output += chunk.toString('utf8')
@@ -66,7 +65,7 @@ export class SourceProbe {
       })
       child.once('error', (e) => {
         this.active.delete(path)
-        done(result('unavailable', e.message))
+        done(result('unavailable', e?.message ?? String(e)))
       })
       child.once('close', () => {
         this.active.delete(path)
