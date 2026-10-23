@@ -1317,3 +1317,6 @@
 .analyst-note { width: 100%; resize: vertical; min-height: 160px; }
 .note-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-3); margin-top: var(--s-3); }
 .handover-path { overflow-wrap: anywhere; }
+.notification-options, .notification-fields { display: grid; gap: var(--s-3); }
+.notification-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.notification-fields:disabled { opacity: .65; }

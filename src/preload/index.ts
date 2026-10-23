@@ -3,6 +3,13 @@ import { contextBridge, ipcRenderer } from 'electron'
 const call = (ch: string, ...a: unknown[]) => ipcRenderer.invoke(ch, ...a)
 
 contextBridge.exposeInMainWorld('lab', {
+  testNotification: () => call('notifications:test'),
+  notificationStatus: () => call('notifications:status'),
+  onOpenRun: (cb: (id: string) => void) => {
+    const handler = (_: unknown, id: string) => cb(id)
+    ipcRenderer.on('app:openRun', handler)
+    return () => ipcRenderer.removeListener('app:openRun', handler)
+  },
   getSettings: () => call('settings:get'),
   setSettings: (s: unknown) => call('settings:set', s),
   thorInfo: (withLicenses: boolean, force?: boolean) => call('thor:info', withLicenses, force),

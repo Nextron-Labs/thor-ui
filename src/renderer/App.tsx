@@ -4,7 +4,7 @@ import { LinkButton } from './ui/Button'
 import { ErrorBoundary } from './ui/ErrorBoundary'
 import { SetupDialog } from './ui/SetupDialog'
 import { Splash } from './ui/Splash'
-import { hrefFor, useRoute } from './lib/router'
+import { hrefFor, navigate, useRoute } from './lib/router'
 import { LabProvider, useLab } from './lib/store'
 import { NewScanPage } from './pages/NewScanPage'
 import { RunPage } from './pages/RunPage'
@@ -13,6 +13,7 @@ import { SettingsPage } from './pages/SettingsPage'
 
 function Shell() {
   const route = useRoute()
+  useEffect(() => window.lab.onOpenRun(id => navigate({ name: 'run', id, tab: 'findings' })), [])
   const { loaded, runs, settings, scanner } = useLab()
   const main = useRef<HTMLElement>(null)
   // Decided once, when the app has loaded, and then only closed by the person: importing a license must not make it vanish before

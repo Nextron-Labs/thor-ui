@@ -510,7 +510,20 @@ export interface RunDiagnostics {
   logResets: number
 }
 
+export interface NotificationSettings {
+  enabled: boolean
+  completed: boolean
+  failed: boolean
+  sources: boolean
+  lowDisk: boolean
+  lowDiskGiB: number
+  findingLevel: 'off' | Severity
+  findingCount: number
+  showHostnames: boolean
+}
+
 export interface Settings {
+  notifications?: NotificationSettings
   thorDir: string
   resultsDir: string
   maxConcurrent: number
@@ -675,6 +688,7 @@ export interface SetupResult {
 }
 
 export interface Capabilities {
+  notifications?: boolean
   /** Where "Get THOR and a license" puts the program when no THOR folder is set. */
   defaultThorDir: string
   /** Set in strict portable mode: the folder (beside the application) that holds settings and results. */
