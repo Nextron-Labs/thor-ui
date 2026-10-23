@@ -53,7 +53,7 @@ export function ReasonsList({ runId, seq, total }: { runId: string; seq: number;
         {filtered > PAGE && (
           <span style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <Button size="sm" iconOnly icon={ChevronLeft} aria-label="Previous reasons" disabled={page === 0} onClick={() => go(page - 1)} />
-            <span className="num">
+            <span className="num pager__range">
               {formatCount(from)}–{formatCount(to)} of {formatCount(filtered)}
             </span>
             <Button size="sm" iconOnly icon={ChevronRight} aria-label="Next reasons" disabled={page >= pages - 1} onClick={() => go(page + 1)} />

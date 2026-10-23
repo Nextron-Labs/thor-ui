@@ -109,10 +109,10 @@
 }
 
 /* ---------- Scans overview ---------- */
+/* The name that opens a row: the same size and weight as the object name in the findings list. */
 .scans .cell-name {
   font-weight: 500;
   color: var(--text);
-  font-size: 15px;
 }
 .scans .cell-name:hover {
   color: var(--accent);
@@ -149,6 +149,14 @@
   display: flex;
   align-items: center;
   gap: var(--s-2);
+}
+/* A value and its unit stay on one line; the sparkline gives way instead. */
+.rescell__mem .num {
+  white-space: nowrap;
+}
+.rescell__mem .spark {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 /*
  * Column widths of the table. The evidence column takes what is left, so the others always have room for their content (the state
@@ -485,9 +493,10 @@
 .fcell {
   min-width: 0;
 }
+/* Numbers sit on the right edge of their column, and so do their headings. */
 .fcell--score,
 .fcell--reasons,
-.fhead--right {
+.fgrid__head .right {
   text-align: right;
   justify-content: flex-end;
 }
@@ -528,6 +537,7 @@
 }
 .reasoncount {
   padding: 2px 6px;
+  margin-right: -6px; /* the digit, not the button's padding, lines up with the column edge and its heading */
   border: 0;
   border-radius: var(--r-1);
   background: none;
@@ -683,14 +693,13 @@
 .dpanel__actions .btn--sm:not(.btn--icon) {
   padding-inline: 10px;
 }
+/* A section of the details is labelled like every other small caps label (.overline, column headings). */
 .dsection > .h2 {
   margin-bottom: var(--s-2);
-  font-size: 14px;
+  font: 500 12px/16px var(--font-body);
   color: var(--text-2);
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  font-weight: 500;
-  font-family: var(--font-body);
 }
 .hashes {
   display: flex;
@@ -750,7 +759,8 @@
   font-size: 13px;
   color: var(--text-2);
 }
-.pager .num {
+/* Only the range between the arrows is centred; the count before it starts on the content edge. */
+.pager__range {
   min-width: 90px;
   text-align: center;
 }
@@ -818,6 +828,10 @@
   gap: var(--s-6);
   max-width: 1600px;
 }
+/* The column's gap spaces its sections; the budget's own margin (for the Scans page) would add to it. */
+.tabcols .budget {
+  margin-bottom: 0;
+}
 .codeblock {
   position: relative;
   padding: var(--s-3);
@@ -843,17 +857,6 @@
 }
 
 /* ---------- Settings ---------- */
-.savebar {
-  position: sticky;
-  bottom: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--s-3);
-  padding: var(--s-3) var(--s-6);
-  margin: var(--s-6) calc(-1 * var(--s-6)) calc(-1 * var(--s-6));
-  background: var(--surface);
-  border-top: 1px solid var(--line-strong);
-}
 .row2 {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
@@ -872,6 +875,8 @@
   height: var(--h-control);
   color: var(--text-3);
 }
+/* The bar with a form's actions at the bottom of the window: New scan, and Settings with unsaved changes. One look for both. */
+.savebar,
 .formactions {
   position: sticky;
   bottom: 0;
@@ -880,7 +885,7 @@
   gap: var(--s-3);
   padding: var(--s-3) var(--s-6);
   margin: var(--s-4) calc(-1 * var(--s-6)) calc(-1 * var(--s-6));
-  background: var(--bg);
+  background: var(--surface);
   border-top: 1px solid var(--line-strong);
 }
 .formactions__msg {
@@ -1075,7 +1080,7 @@
   margin-bottom: var(--s-2);
   padding: var(--s-3) var(--s-4);
   border: 1px solid var(--line-strong);
-  border-radius: var(--r-2);
+  border-radius: var(--r-3); /* a panel on the page, like the CPU budget and the chart cards */
   background: var(--surface);
 }
 .xpanel__head {
@@ -1184,6 +1189,12 @@
   display: flex;
   gap: var(--s-2);
   max-width: 560px;
+}
+/* What the text field accepts, and its error, sit right under it as a field's help does (.field), apart from the notes below. */
+.xadd + .field__error,
+.xadd + .xpanel__note,
+.xadd + .field__error + .xpanel__note {
+  margin-top: calc(var(--s-1) - var(--s-3));
 }
 .xquote {
   font-family: var(--font-mono);

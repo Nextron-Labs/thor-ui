@@ -583,9 +583,11 @@
   gap: var(--s-2);
   min-width: 0;
 }
+/* The first line of the value is centred on the 28 px copy button beside it, like a label on its control. */
 .valuebox__text {
   flex: 0 1 auto;
   min-width: 0;
+  padding-block: calc((var(--h-control-sm) - 20px) / 2);
   overflow-wrap: anywhere;
   user-select: text;
 }
