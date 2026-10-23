@@ -19,7 +19,7 @@ try {
   await page.locator('.search-results tbody a').first().click()
   await page.locator('.dpanel').waitFor()
   await page.getByRole('tab', { name: 'Reasons', exact: false }).click()
-  assert.match(await page.getByRole('tabpanel').innerText(), /MAL_Evil_Loader/)
+  await page.getByRole('tabpanel').getByText('MAL_Evil_Loader', { exact: true }).first().waitFor()
   await page.getByRole('link', { name: 'Search', exact: true }).click()
   assert.equal(await page.getByLabel('Search text', { exact: true }).inputValue(), 'MAL_Evil_Loader')
   assert.equal(await page.locator('.search-results tbody tr').count(), 12)
