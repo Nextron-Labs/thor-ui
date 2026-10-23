@@ -18,8 +18,9 @@ export function writeSmokeFailure(file: string, ctx: SmokeContext) {
 }
 
 /**
- * Probes an application directory in the packaged utility process and waits for the real UI to render, checks the preload bridge and an IPC round trip, writes a JSON
- * report and returns whether it passed. Needs no debugger, so it also works on builds with Electron fuses switched on.
+ * Starts no scan: waits for the real UI to render, checks the preload bridge and an IPC round trip, has the packaged utility process
+ * probe the data folder (the evidence source check), writes a JSON report and returns whether it passed. Needs no debugger, so it
+ * also works on builds with Electron fuses switched on.
  */
 export async function runSmokeTest(win: BrowserWindow, file: string, ctx: SmokeContext): Promise<boolean> {
   const errors: string[] = []
