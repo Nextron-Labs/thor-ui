@@ -1,7 +1,7 @@
 import { Search } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { CrossScanQuery, CrossScanResult, Severity } from '../../shared/types'
-import { formatCount, formatShortDateTime } from '../../shared/format'
+import { formatCount, formatShortDateTime, plural } from '../../shared/format'
 import { hrefFor } from '../lib/router'
 import { useLab } from '../lib/store'
 import { SeverityBadge } from '../ui/Badges'
@@ -68,7 +68,7 @@ export function SearchPage() {
             <td>{row.hostname}<div className="meta">{row.runId} · {row.state}{row.archived ? ' · Archived' : ''}</div></td>
             <td><SeverityBadge severity={row.finding.severity} />{row.finding.score !== undefined && <div className="meta">Score {row.finding.score}</div>}</td>
             <td><a href={hrefFor({ name: 'run', id: row.runId, tab: 'findings', finding: row.finding.seq, findingKey: row.key })}>{row.finding.name}</a><div className="meta">{row.finding.path ?? row.finding.dir}</div><div>{row.finding.message}</div></td>
-            <td>{row.finding.topRule ?? row.finding.module}<div className="meta">{row.finding.reasonCount} reasons</div></td>
+            <td>{row.finding.topRule ?? row.finding.module}<div className="meta">{plural(row.finding.reasonCount, 'reason')}</div></td>
             <td>{row.hidden ? 'Hidden by triage' : row.finding.relevant ? 'Relevant' : 'Visible'}</td>
           </tr>)}
         </tbody></table></div>
