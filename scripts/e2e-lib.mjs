@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url'
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 export const HOME = os.homedir()
 export const THOR_DIR = process.env.THOR_DIR ?? path.join(HOME, 'Downloads', 'thor-osx-11.0.0')
-export const REAL_RUN = process.env.REAL_RUN ?? path.join(HOME, 'Documents', 'THOR Lab Results', fs.readdirSync(path.join(HOME, 'Documents', 'THOR Lab Results')).find((d) => d.startsWith('test_')) ?? '')
+const earlierResults = path.join(HOME, 'Documents', 'THOR Lab Results')
+// An earlier real scan to copy, when there is one; fixture-only scripts (and CI) run without it.
+export const REAL_RUN = process.env.REAL_RUN ?? path.join(earlierResults, (fs.existsSync(earlierResults) ? fs.readdirSync(earlierResults) : []).find((d) => d.startsWith('test_')) ?? '')
 
 export function makeSandbox({ seedRealRun = true, settings = {} } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-e2e-'))

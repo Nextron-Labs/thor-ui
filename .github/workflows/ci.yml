@@ -32,8 +32,6 @@ jobs:
       - run: npm test
       - name: Build and exercise analyst workflows
         if: runner.os == 'Linux'
-        env:
-          REAL_RUN: /tmp/unused-thor-fixture
         run: |
           npm run build
           xvfb-run -a node scripts/e2e-source-health.mjs
@@ -43,6 +41,7 @@ jobs:
         if: runner.os == 'Linux' && always()
         with:
           name: analyst-workflow-screenshots
+          retention-days: 7
           path: /tmp/thor-*.png
           if-no-files-found: ignore
 
