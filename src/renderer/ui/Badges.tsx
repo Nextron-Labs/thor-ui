@@ -59,6 +59,10 @@ export function PartialBadge() {
   return <span className="badge badge--outline">Partial results</span>
 }
 
+export function ArchivedBadge() {
+  return <span className="badge badge--outline">Archived</span>
+}
+
 /** An element that has been in progress for 15 minutes or more: THOR may be stuck on it. A question, not a verdict. */
 export function HangingBadge({ title }: { title?: string }) {
   return (

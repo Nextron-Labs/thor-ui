@@ -1,16 +1,17 @@
-import { ChevronRight, CircleAlert, CircleCheck, CircleX, FolderOpen, Plus, Radar, Settings as SettingsIcon, X } from 'lucide-react'
-import { useState } from 'react'
+import { Archive, ArchiveRestore, ChevronRight, CircleAlert, CircleCheck, CircleX, FolderOpen, Plus, Radar, Settings as SettingsIcon, Trash2, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { formatMiB, formatShortDateTime, formatThreads, plural } from '../../shared/format'
 import type { RunSummary } from '../../shared/types'
 import { useNow } from '../lib/hooks'
 import { hrefFor } from '../lib/router'
-import { elapsedText, isActive, mappingText, matchesFilter, type StateFilter } from '../lib/runs'
-import { filesText, hasTotal, percentText } from '../lib/progress'
+import { elapsedText, isActive, isFinished, mappingText, matchesFilter, type StateFilter } from '../lib/runs'
+import { barPercent, filesText, hasTotal, percentText, scanStep } from '../lib/progress'
 import { useLab } from '../lib/store'
 import { Button, LinkButton } from '../ui/Button'
 import { Sparkline } from '../ui/Charts'
 import { FilterChips } from '../ui/Chips'
 import { CpuBudget } from '../ui/CpuBudget'
+import { DeleteScanDialog } from '../ui/DeleteScanDialog'
 import { ConfirmDialog } from '../ui/Dialog'
 import { EmptyState } from '../ui/EmptyState'
 import { FreeLicenseNotice } from '../ui/FreeLicenseNotice'
@@ -77,13 +78,45 @@ function ResourceCell({ run }: { run: RunSummary }) {
   )
 }
 
+/** "WKS007 (23 Oct, 11:43)": a host is often scanned more than once, so the time tells the scans apart. */
+const scanName = (r: RunSummary) => `${r.config.sourceHostname} (${formatShortDateTime(r.startedAt ?? r.config.createdAt)})`
+
 export function ScansPage() {
-  const { runs, scanner } = useLab()
+  const { runs, scanner, capabilities, reloadRuns } = useLab()
   const [filter, setFilter] = useState<StateFilter>('all')
   const [confirm, setConfirm] = useState<RunSummary | null>(null)
+  const [removing, setRemoving] = useState<RunSummary | null>(null)
+  // What the last archive or delete did, with a way back where there is one.
+  const [done, setDone] = useState<{ text: string; tone?: 'err'; undo?: () => void } | null>(null)
   const now = useNow(runs.some((r) => isActive(r.state)))
   const count = (f: StateFilter) => runs.filter((r) => matchesFilter(r, f)).length
   const shown = runs.filter((r) => matchesFilter(r, filter))
+  const trash = capabilities.platform === 'win32' ? 'Recycle Bin' : 'Trash'
+
+  useEffect(() => {
+    if (!done || done.tone === 'err') return
+    const t = setTimeout(() => setDone(null), 10_000)
+    return () => clearTimeout(t)
+  }, [done])
+
+  const archive = async (r: RunSummary, on: boolean) => {
+    const res = await window.lab.archive(r.config.id, on)
+    if (!res.ok) return setDone({ text: res.error ?? 'The scan could not be archived.', tone: 'err' })
+    setDone({ text: on ? `Archived ${scanName(r)}.` : `${scanName(r)} is back in the list of scans.`, undo: () => void archive(r, !on) })
+  }
+
+  const doneLine = done && (
+    <p className="notice-line scans__done" role="status">
+      <Ic as={done.tone === 'err' ? CircleX : CircleCheck} size={16} className={done.tone === 'err' ? 'status--err' : 'status--ok'} />
+      <span>{done.text}</span>
+      {done.undo && (
+        <button type="button" className="linkbtn" onClick={done.undo}>
+          Undo
+        </button>
+      )}
+      <Button variant="ghost" size="sm" iconOnly icon={X} aria-label="Close this message" title="Close" onClick={() => setDone(null)} />
+    </p>
+  )
 
   if (runs.length === 0) {
     const ready = !!scanner?.ok
@@ -92,6 +125,7 @@ export function ScansPage() {
         <div className="page-head">
           <h1 className="h1">Scans</h1>
         </div>
+        {doneLine}
         <FreeLicenseNotice />
         <EmptyState
           icon={Radar}
@@ -123,18 +157,26 @@ export function ScansPage() {
           value={filter}
           onChange={setFilter}
           options={[
-            { value: 'all', label: 'All', count: runs.length },
+            { value: 'all', label: 'All', count: count('all') },
             { value: 'running', label: 'Running', count: count('running') },
             { value: 'queued', label: 'Queued', count: count('queued') },
             { value: 'completed', label: 'Completed', count: count('completed') },
-            { value: 'stopped', label: 'Stopped', count: count('stopped') }
+            { value: 'stopped', label: 'Stopped', count: count('stopped') },
+            { value: 'archived', label: 'Archived', count: count('archived') }
           ]}
         />
       </div>
+      {doneLine}
       <FreeLicenseNotice />
       {runs.some((r) => isActive(r.state) || r.state === 'Queued') && <CpuBudget />}
       {shown.length === 0 ? (
-        <EmptyState icon={Radar} title="No scans in this state" actions={<Button onClick={() => setFilter('all')}>Show all scans</Button>} />
+        filter === 'all' ? (
+          <EmptyState icon={Archive} title="All scans are archived" actions={<Button onClick={() => setFilter('archived')}>Show archived scans</Button>} />
+        ) : (
+          <EmptyState icon={Radar} title={filter === 'archived' ? 'No archived scans' : 'No scans in this state'} actions={<Button onClick={() => setFilter('all')}>Show all scans</Button>}>
+            {filter === 'archived' ? 'Archive a scan that has ended to take it out of the list. Its results stay where they are.' : undefined}
+          </EmptyState>
+        )
       ) : (
         <table className="table">
           <caption className="sr-only">Scans</caption>
@@ -168,6 +210,9 @@ export function ScansPage() {
               const more = c.roots.length - 1
               const active = isActive(r.state)
               const cancellable = r.state === 'Queued' || r.state === 'Starting' || r.state === 'Running'
+              const step = scanStep(r)
+              // The badge says Running; what THOR is doing before the first file is done is said next to the time.
+              const stepLabel = r.state === 'Running' && step && step.step !== 'scanning' ? (step.short ?? step.label) : undefined
               return (
                 <tr key={c.id}>
                   <td>
@@ -195,9 +240,9 @@ export function ScansPage() {
                       {active && (
                         <ActivityBar
                           width={96}
-                          label={`Scanning ${c.sourceHostname}`}
-                          percent={hasTotal(r.progress) ? r.progress.percent : undefined}
-                          valueText={hasTotal(r.progress) ? filesText(r.progress) : undefined}
+                          label={`${step?.label ?? 'Scanning'} ${c.sourceHostname}`}
+                          percent={barPercent(r)}
+                          valueText={barPercent(r) !== undefined ? filesText(r.progress) : undefined}
                           stale={r.progress.reporting && r.progress.stale}
                         />
                       )}
@@ -206,11 +251,13 @@ export function ScansPage() {
                           <HangingBadge />
                         </a>
                       )}
-                      <span className="meta num">
+                      <span className="meta num" title={stepLabel ? step?.hint : undefined}>
                         {r.state === 'Queued'
                           ? 'Waiting for a free slot'
                           : active
-                            ? [hasTotal(r.progress) ? percentText(r.progress) : undefined, elapsedText(r, now), hasTotal(r.progress) ? undefined : r.progress.phase].filter(Boolean).join(' · ')
+                            ? stepLabel
+                              ? [stepLabel, elapsedText(r, now)].filter(Boolean).join(' · ')
+                              : [hasTotal(r.progress) ? percentText(r.progress) : undefined, elapsedText(r, now), hasTotal(r.progress) ? undefined : r.progress.phase].filter(Boolean).join(' · ')
                             : [elapsedText(r, now), r.partial && hasTotal(r.progress) ? `reached ${percentText(r.progress)}` : undefined].filter(Boolean).join(' · ')}
                       </span>
                     </div>
@@ -237,6 +284,21 @@ export function ScansPage() {
                       <Button variant="ghost" size="sm" iconOnly icon={FolderOpen} aria-label={`Open results folder for ${c.sourceHostname}`} title="Open results folder" onClick={() => window.lab.open(c.id, 'folder')} />
                       {cancellable ? (
                         <Button variant="danger" size="sm" iconOnly icon={X} aria-label={`Cancel scan ${c.sourceHostname}`} title="Cancel scan" onClick={() => setConfirm(r)} />
+                      ) : isFinished(r.state) ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          iconOnly
+                          icon={r.archivedAt ? ArchiveRestore : Archive}
+                          aria-label={`${r.archivedAt ? 'Unarchive' : 'Archive'} scan ${scanName(r)}`}
+                          title={r.archivedAt ? 'Unarchive: back to the list of scans' : 'Archive: take it out of the list, keep the results'}
+                          onClick={() => void archive(r, !r.archivedAt)}
+                        />
+                      ) : (
+                        <span className="actions__slot" aria-hidden="true" />
+                      )}
+                      {isFinished(r.state) ? (
+                        <Button variant="ghost" size="sm" iconOnly icon={Trash2} aria-label={`Delete scan ${scanName(r)}`} title={`Delete: move the results folder to the ${trash}`} onClick={() => setRemoving(r)} />
                       ) : (
                         <span className="actions__slot" aria-hidden="true" />
                       )}
@@ -247,6 +309,17 @@ export function ScansPage() {
             })}
           </tbody>
         </table>
+      )}
+      {removing && (
+        <DeleteScanDialog
+          run={removing}
+          onClose={() => setRemoving(null)}
+          onDeleted={(permanently) => {
+            setDone({ text: permanently ? `Deleted ${scanName(removing)} for good.` : `Moved ${scanName(removing)} to the ${trash}.` })
+            setRemoving(null)
+            void reloadRuns()
+          }}
+        />
       )}
       {confirm && (
         <ConfirmDialog

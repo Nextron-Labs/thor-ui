@@ -16,9 +16,12 @@ export const elapsedText = (r: RunSummary, now: number) => {
 
 export const totalFindings = (r: RunSummary) => r.counts.Alert + r.counts.Warning + r.counts.Notice
 
-export type StateFilter = 'all' | 'running' | 'queued' | 'completed' | 'stopped'
+export type StateFilter = 'all' | 'running' | 'queued' | 'completed' | 'stopped' | 'archived'
 
+/** Archived scans are listed only under Archived; every other filter, All included, leaves them out. */
 export function matchesFilter(r: RunSummary, f: StateFilter): boolean {
+  if (f === 'archived') return !!r.archivedAt
+  if (r.archivedAt) return false
   switch (f) {
     case 'running':
       return isActive(r.state)

@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/3b411505-d6d8-4e44-9d2b-2e448443963d
 
 THOR on the command line is powerful, but a forensic lab run is long, and while it runs the console tells you little: lines scroll past, the findings are in a log you have to open or grep, and you cannot tell what the scanner is busy with or whether it is stuck. Running several images in parallel means several terminals competing for the same CPU. This app keeps THOR doing the scanning and adds what the console cannot give you:
 
-- **One place for all your scans.** Queue, run, cancel and reopen scans of several images side by side. Each scan has its own results folder with predictable file names, and earlier scans are still listed after a restart.
+- **One place for all your scans.** Queue, run, cancel and reopen scans of several images side by side. Each scan has its own results folder with predictable file names, and earlier scans are still listed after a restart. Archive the ones you are done with, or move them to the Trash ([details](#archiving-and-deleting-scans)).
 - **See findings while the scan runs.** Alerts, warnings and notices appear as THOR logs them, sortable and filterable, each with its reasons and the raw record. No waiting for the HTML report, no `jq` on a JSONL file.
 - **Know where the scan stands.** Progress, elapsed time, findings counts and scan issues at a glance, for every scan.
 - **Control the CPU of running scans.** THOR fixes the number of threads at start. The app gives all scans one shared CPU budget that you can change while they run.
@@ -38,7 +38,7 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
 | **A stuck element** | wait, or kill the whole scan | **Skip** that one element (or its whole archive) from one thread; the skip is recorded under Scan issues ([details](#skipping-an-element-a-thread-is-stuck-on)) |
 | **Findings** | scroll the console, open the report, or grep the JSON log | live findings table: filter by level and module, search, sort by score; a details panel with reasons, context and raw JSON; a circled ! after the message when THOR reported an issue for that finding (for example a log line it had to cut off), which the tooltip and the top of the details spell out; **hide what is noise** (select text, Filter out) and **mark what matters** (relevant findings come first), both saved with the scan ([details](#hiding-noise-and-marking-what-matters)) |
 | **Scan issues** | mixed into the log | errors and warnings about the scan itself, kept apart from findings |
-| **Progress** | text lines | a progress bar that counts files, never claims 100 % early, and keeps the reached coverage after a cancel |
+| **Progress** | text lines | a progress bar that counts files, never claims 100 % early, and keeps the reached coverage after a cancel; before the first file is done it says what THOR is doing: *Loading signatures*, *Counting files*, *Gathering file information* |
 | **Evidence paths** | write `--path-remap` by hand | pick the mounted folder and its original location; findings show the original paths |
 | **Reproducibility** | your shell history | each scan keeps its configuration, the exact THOR command (copyable), THOR's console output and a manifest |
 | **Set-up** | find THOR, place the license | a first-start dialog checks the THOR folder, imports and verifies the license, and finds out what it covers (Forensic Lab or THOR Lite) |
@@ -247,6 +247,27 @@ Each scan has its own folder under the results folder, with explicit file names 
 | `triage.json` | what you decided about the findings: the filters that hide findings and the findings you marked relevant, only once you decided something ([details](#hiding-noise-and-marking-what-matters)) |
 | `run.json`, `process-output.txt` | the app's manifest and THOR's console output |
 
+### What a scan does before the counter moves
+THOR reports a file as done only once it has checked it, and that starts late. Measured on a mounted image of 282,948 files (THOR 11.0.0-rc.3, lab mode, 15 threads), with the names the scan page and the Scans table use:
+
+| Step | What THOR does | Time |
+| --- | --- | --- |
+| *Starting THOR* | the app checks which hidden flags this THOR build knows and starts it; THOR has not reported progress yet | seconds (10 s in a test under a CPU limit) |
+| *Loading signatures* | reads and compiles its YARA rules, Sigma rules and IOCs (THOR's own module name is *Initializing*) | 12 s |
+| *Counting files* | counts the files and folders it is going to scan; there is no total yet, so the bar has no end | 8 s |
+| *Gathering file information* (*Gathering file info* in the Scans table) | walks the folders again and reads the name, size and type of every file into batches, which it checks before it scans the contents; the total is known (*282,948 files to scan*), nothing is done yet | 78 s |
+| *Scanning* | the counter moves (*0 % · 108 of 282,948 files*) | the rest |
+
+The bar keeps moving until the first file is done: an empty bar would look stuck. A THOR build without the progress stream reports none of this, and its scans say *Scanning* from the start.
+
+## Archiving and deleting scans
+A scan that has ended has two more buttons in its row of the Scans table, and on its own page:
+
+- **Archive** takes it out of the list. It is then listed only under the **Archived** filter, where **Unarchive** brings it back. Nothing is moved: the mark is kept in the scan's `run.json`, so the scan stays archived after a restart and its folder stays where it is. A message after archiving has **Undo**.
+- **Delete** moves the scan's results folder to the Trash (the Recycle Bin on Windows), after a question that names the scan, the folder, its size and what goes with it (the findings, THOR's log and report, and the decisions saved in `triage.json`). Put back from the Trash, the scan is listed again the next time the app starts. When the Trash cannot take the folder (some network and removable drives have none), the question says why and offers **Delete for good**, which cannot be undone; nothing is deleted for good without that second click.
+
+A scan that is queued or running has neither: cancel it first. The app deletes only a folder that holds the scan's own `run.json`, never the results folder itself.
+
 ## Where the app keeps its data
 **Settings → the line under the title** shows the exact settings file and has a button that opens its folder. The file holds the THOR folder, the results folder, the CPU budget, the concurrency limit, whether to write an audit trail and the custom flags; it holds no secrets (the flags that carry them are refused), and it is read when the app starts.
 
@@ -307,6 +328,8 @@ Exclusions and evidence paths: `scripts/e2e-excludes.mjs` (a pattern that matche
 Custom flags: `scripts/capture-customflags.mjs` takes the two screenshots above from the real THOR (`THOR_DIR=<THOR folder with a usable license>`), and `scripts/e2e-customflags.mjs` (Settings → Advanced: what is refused at once and why, how the text is read into arguments, THOR's answer to good and bad flags, saving and discarding, the common flags and their Add buttons, the line on New scan and the banner for flags that cannot be used, the flags at the end of a scan's command and on its Configuration tab, a setting that changed later leaving a finished scan alone, a hand-edited settings file; the first part against a stand-in scanner, the second, when `THOR_DIR` or `~/Downloads/thor11-macos-tp` holds a THOR with a usable license, against the real THOR including a real scan with `--no-html --no-csv`; `SKIP_REAL=1` leaves that out, `SHOTS=<folder>` saves screenshots).
 
 The Activity tab: `scripts/e2e-activity.mjs` (the list of threads is the last section, below the charts; THOR's own work such as reading the directory tree is called an internal task, has no Skip and is not counted as a scan thread; a thread opening an archive skips the archive; a stand-in scanner, no real THOR needed).
+
+What a scan does before the counter moves, archiving and deleting: `scripts/e2e-scan-steps.mjs` (a real THOR scan with a CPU budget of 4 threads, `THOR_DIR=<THOR folder with a usable license>`, `DATA=<folder to scan>`, default `/opt/homebrew/Cellar`: the step names on the scan page and in the Scans table in THOR's order, then archiving with Undo and the Archived filter, still archived after a restart, the delete question, Keep it, Move to Trash, and on macOS a folder the Trash refuses, deleted for good; it takes its own folders out of the Trash again; `SHOTS=<folder>` saves screenshots).
 
 Leaving while scans run: `scripts/e2e-quit.mjs` (closing the window and Quit both ask first; Keep open keeps the window and the scan, Cancel scans and exit stops THOR and then leaves; a stand-in scanner, no real THOR needed).
 

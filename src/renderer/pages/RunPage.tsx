@@ -1,15 +1,16 @@
-import { Ban, ChevronRight, CircleAlert, CircleCheck, CircleX, Clock, Cpu, FileText, FolderOpen, HardDrive, LoaderCircle, MemoryStick, Radar, Unplug, X, type LucideIcon } from 'lucide-react'
+import { Archive, ArchiveRestore, Ban, ChevronRight, CircleAlert, CircleCheck, CircleX, Clock, Cpu, FileText, FolderOpen, HardDrive, LoaderCircle, MemoryStick, Radar, Trash2, Unplug, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { formatDuration, formatMiB, formatThreads, plural } from '../../shared/format'
+import { formatCount, formatDuration, formatMiB, formatThreads, plural } from '../../shared/format'
 import { paceOf } from '../../shared/workers'
 import type { RunSummary } from '../../shared/types'
 import { useNow } from '../lib/hooks'
-import { hrefFor, type RunTab } from '../lib/router'
-import { COUNTS_NOTE, filesText, hasTotal, moduleText, percentText, secondsSince } from '../lib/progress'
+import { hrefFor, navigate, type RunTab } from '../lib/router'
+import { barPercent, COUNTS_NOTE, filesText, hasTotal, moduleText, percentText, scanStep, secondsSince } from '../lib/progress'
 import { elapsedText, isActive, isFinished, totalFindings } from '../lib/runs'
 import { useLab } from '../lib/store'
-import { HangingBadge, PartialBadge, StateBadge } from '../ui/Badges'
+import { ArchivedBadge, HangingBadge, PartialBadge, StateBadge } from '../ui/Badges'
 import { Button, LinkButton } from '../ui/Button'
+import { DeleteScanDialog } from '../ui/DeleteScanDialog'
 import { ConfirmDialog } from '../ui/Dialog'
 import { EmptyState } from '../ui/EmptyState'
 import { Ic } from '../ui/Ic'
@@ -22,8 +23,6 @@ import { DiagnosticsTab } from './run/DiagnosticsTab'
 import { FindingsTab } from './run/FindingsTab'
 import { IssuesTab } from './run/IssuesTab'
 import { ActivityTab } from './run/ActivityTab'
-
-const ACTIVITY: Record<string, string> = { Starting: 'Starting THOR', Running: 'Scanning', Finalizing: 'Finalizing results', Cancelling: 'Stopping' }
 
 /** One plain-language sentence about what the state means for the results. */
 function stateNote(run: RunSummary): { icon: LucideIcon; tone: string; text: ReactNode } | null {
@@ -53,6 +52,9 @@ export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
   const run = runs.find((r) => r.config.id === id)
   const now = useNow(!!run && isActive(run.state))
   const [confirm, setConfirm] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const [archiveError, setArchiveError] = useState<string>()
+  useEffect(() => setArchiveError(undefined), [id])
   // A link can arrive before the run list does; look once more before saying the scan is gone.
   const [looked, setLooked] = useState(false)
   useEffect(() => {
@@ -80,6 +82,8 @@ export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
   const href = (t: RunTab) => hrefFor({ name: 'run', id, tab: t })
   const longest = run.progress.longest ?? (run.progress.activity ? { element: run.progress.activity, startedAt: undefined } : undefined)
   const pace = paceOf(longest?.startedAt, now)
+  const step = scanStep(run)
+  const percent = barPercent(run)
 
   return (
     <div className="runpage">
@@ -93,6 +97,7 @@ export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
           <h1 className="h1">{c.sourceHostname}</h1>
           <StateBadge state={run.state} />
           {run.partial && !active && <PartialBadge />}
+          {run.archivedAt && <ArchivedBadge />}
           <div className="runhead__actions">
             <Button size="sm" icon={FolderOpen} onClick={() => window.lab.open(id, 'folder')}>
               Open results folder
@@ -107,6 +112,25 @@ export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
                 <span className="runhead__sep" aria-hidden="true" />
                 <Button variant="danger" size="sm" icon={X} onClick={() => setConfirm(true)}>
                   Cancel scan
+                </Button>
+              </>
+            )}
+            {isFinished(run.state) && (
+              <>
+                <span className="runhead__sep" aria-hidden="true" />
+                <Button
+                  size="sm"
+                  icon={run.archivedAt ? ArchiveRestore : Archive}
+                  title={run.archivedAt ? 'Back to the list of scans' : 'Take it out of the list of scans; the results stay where they are'}
+                  onClick={async () => {
+                    const r = await window.lab.archive(id, !run.archivedAt)
+                    setArchiveError(r.ok ? undefined : r.error)
+                  }}
+                >
+                  {run.archivedAt ? 'Unarchive' : 'Archive'}
+                </Button>
+                <Button variant="dangerOutline" size="sm" icon={Trash2} onClick={() => setRemoving(true)}>
+                  Delete
                 </Button>
               </>
             )}
@@ -141,25 +165,41 @@ export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
             </a>
           )}
         </div>
+        {archiveError && (
+          <p className="notice-line" role="alert" style={{ marginBottom: 'var(--s-3)' }}>
+            <Ic as={CircleX} size={16} className="status--err" />
+            <span className="status--err">{archiveError}</span>
+          </p>
+        )}
         {active ? (
           <div className="runstatus">
-            <span className="status status--busy">
+            <span className="status status--busy" title={step?.hint}>
               <Ic as={LoaderCircle} className="spinner" />
-              {run.state === 'Running' && run.progress.phase === 'Initializing' ? 'Initializing' : ACTIVITY[run.state]}
+              {step?.label}
             </span>
             <ActivityBar
-              label={ACTIVITY[run.state]}
+              label={step?.label}
               width={180}
-              percent={hasTotal(run.progress) ? run.progress.percent : undefined}
-              valueText={hasTotal(run.progress) ? filesText(run.progress) : undefined}
+              percent={percent}
+              valueText={step?.step === 'gathering' ? `${formatCount(run.progress.total ?? 0)} files to scan` : hasTotal(run.progress) ? filesText(run.progress) : undefined}
               stale={run.progress.reporting && run.progress.stale}
             />
-            {hasTotal(run.progress) ? (
+            {step?.step === 'gathering' ? (
+              <span className="num" title={COUNTS_NOTE}>
+                {formatCount(run.progress.total ?? 0)} files to scan
+              </span>
+            ) : hasTotal(run.progress) ? (
               <span className="num" title={COUNTS_NOTE}>
                 <strong>{percentText(run.progress)}</strong> · {filesText(run.progress)}
               </span>
             ) : null}
-            {moduleText(run.progress) && run.progress.phase !== 'Initializing' && <span className="meta">{hasTotal(run.progress) ? moduleText(run.progress) : `Module: ${moduleText(run.progress)}`}</span>}
+            {step?.note ? (
+              <span className="meta" title={step.hint}>
+                {step.note}
+              </span>
+            ) : (
+              moduleText(run.progress) && run.progress.phase !== 'Initializing' && <span className="meta">{hasTotal(run.progress) ? moduleText(run.progress) : `Module: ${moduleText(run.progress)}`}</span>
+            )}
             {run.progress.reporting && run.progress.stale && <span className="meta status--warn">No update for {secondsSince(run.progress.lastUpdate, now)} s</span>}
             {longest && !run.progress.stale && (
               <span className="meta runstatus__now" title={`${longest.element}\nThe element that has been in progress longest. It explains a counter that does not move.`}>
@@ -240,6 +280,16 @@ export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
         <div className="runbody">
           <DiagnosticsTab run={run} />
         </div>
+      )}
+      {removing && (
+        <DeleteScanDialog
+          run={run}
+          onClose={() => setRemoving(false)}
+          onDeleted={() => {
+            navigate({ name: 'scans' })
+            void reloadRuns()
+          }}
+        />
       )}
       {confirm && (
         <ConfirmDialog

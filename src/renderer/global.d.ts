@@ -9,6 +9,7 @@ import type {
   PortalLookup,
   ProgressDetail,
   ReasonsPage,
+  RunActionResult,
   RunDiagnostics,
   RunSummary,
   ScanDraft,
@@ -73,6 +74,12 @@ export interface LabApi {
   skip(id: string, taskId: string): Promise<SkipResult>
   command(id: string): Promise<string | undefined>
   open(id: string, what: 'folder' | 'report'): Promise<void>
+  /** Archives a scan that has ended (on) or takes it out of the archive (off). */
+  archive(id: string, on: boolean): Promise<RunActionResult>
+  /** Bytes in the results folder of a scan; undefined when it cannot be read. */
+  folderBytes(id: string): Promise<number | undefined>
+  /** Moves the results folder of a scan that has ended to the Trash, or with `permanently` deletes it for good, and drops the scan from the list. */
+  remove(id: string, permanently: boolean): Promise<RunActionResult>
   copy(text: string): Promise<void>
   capabilities(): Promise<Capabilities>
   /** Shows the settings file in the file manager. */

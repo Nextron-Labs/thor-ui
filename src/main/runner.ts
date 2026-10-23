@@ -15,6 +15,7 @@ import type {
   IssueRow,
   ProgressDetail,
   ReasonsPage,
+  RunActionResult,
   RunConfig,
   RunDiagnostics,
   RunResources,
@@ -364,7 +365,8 @@ export class RunManager extends EventEmitter {
     this.emit('update', h.summary)
   }
 
-  private persist(h: Handle) {
+  /** Writes run.json. Returns why it could not be written; most callers carry on regardless (the output folder may be gone). */
+  private persist(h: Handle): string | undefined {
     try {
       // The memory trail is for small charts while the scan is shown; the samples themselves are in usage.jsonl.
       const resources = h.summary.resources ? { ...h.summary.resources, trail: undefined } : undefined
@@ -372,8 +374,8 @@ export class RunManager extends EventEmitter {
         path.join(h.summary.config.outputDir, 'run.json'),
         JSON.stringify({ ...h.summary, resources, extraIssues: h.issues.filter(isOwnIssue) }, null, 2)
       )
-    } catch {
-      /* output dir may be gone */
+    } catch (e: any) {
+      return e?.code ?? e?.message ?? String(e)
     }
   }
 
@@ -852,6 +854,71 @@ export class RunManager extends EventEmitter {
 
   cancelAll() {
     for (const id of this.runs.keys()) this.cancel(id)
+  }
+
+  // ---- Archiving and deleting scans that have ended ----
+
+  private ended(h: Handle) {
+    return h.summary.state !== 'Queued' && !ACTIVE.includes(h.summary.state)
+  }
+
+  /** Moves a scan that has ended into the archive, or back. The mark is kept in its run.json, so the scan stays archived after a restart. */
+  archive(id: string, on: boolean): RunActionResult {
+    const h = this.runs.get(id)
+    if (!h) return { ok: false, error: 'This scan is not available.' }
+    if (on && !this.ended(h)) return { ok: false, error: 'Only a scan that has ended can be archived.' }
+    const before = h.summary.archivedAt
+    h.summary.archivedAt = on ? new Date().toISOString() : undefined
+    const error = this.persist(h)
+    if (error) {
+      h.summary.archivedAt = before
+      return { ok: false, error: `The scan could not be ${on ? 'archived' : 'taken out of the archive'}: its run.json could not be written (${error}).` }
+    }
+    this.emit('update', h.summary)
+    return { ok: true }
+  }
+
+  /**
+   * The folder that deleting a scan removes. Only a scan that has ended, and only a folder that holds this scan's own run.json: a manifest
+   * that names some other folder (the results folder, the top of a drive) is never followed. `gone` when the folder no longer exists.
+   */
+  removableFolder(id: string): { dir: string; gone?: boolean } | { error: string } {
+    const h = this.runs.get(id)
+    if (!h) return { error: 'This scan is not available.' }
+    if (!this.ended(h)) return { error: 'This scan has not ended. Cancel it first.' }
+    const dir = path.resolve(h.summary.config.outputDir)
+    if (!fs.existsSync(dir)) return { dir, gone: true }
+    if (path.dirname(dir) === dir || dir === path.resolve(this.getSettings().resultsDir)) return { error: `${dir} is not the folder of one scan, so it is not deleted.` }
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8'))
+      if (m?.config?.id !== id) return { error: `${dir} holds the results of another scan, so it is not deleted.` }
+    } catch (e: any) {
+      return { error: `The results folder could not be checked (${e?.code ?? e?.message ?? e}), so it is not deleted: ${dir}` }
+    }
+    return { dir }
+  }
+
+  /** Bytes in the results folder of a scan, for the question before it is deleted. Undefined when the folder cannot be read. */
+  async folderBytes(id: string): Promise<number | undefined> {
+    const h = this.runs.get(id)
+    if (!h) return
+    const size = async (p: string): Promise<number> => {
+      const st = await fs.promises.lstat(p)
+      if (!st.isDirectory()) return st.size
+      let sum = 0
+      for (const e of await fs.promises.readdir(p)) sum += await size(path.join(p, e))
+      return sum
+    }
+    return size(h.summary.config.outputDir).catch(() => undefined)
+  }
+
+  /** Drops a scan whose folder has been deleted. Nothing of it is written afterwards. */
+  forget(id: string) {
+    const h = this.runs.get(id)
+    if (!h) return
+    this.runs.delete(id)
+    this.dirty.delete(h)
+    this.records.clear()
   }
 
   findings(id: string, q: FindingQuery): FindingPage {
