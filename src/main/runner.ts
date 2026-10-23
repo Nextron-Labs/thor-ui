@@ -15,6 +15,7 @@ import type {
   IssueRow,
   ProgressDetail,
   ReasonsPage,
+  RunActionResult,
   RunConfig,
   RunDiagnostics,
   RunResources,
@@ -43,6 +44,18 @@ import { cpuCores, formatUsageLine, loadUsage, platformSampler, sampleIntervalMs
 const ACTIVE: RunState[] = ['Starting', 'Running', 'Finalizing', 'Cancelling']
 /** Issues this application recorded itself (not read from THOR's log), which have to be stored with the run. */
 const isOwnIssue = (i: IssueRow) => i.origin === 'process' || i.origin === 'launcher' || i.origin === 'user'
+
+/** Bytes in a folder and everything below it (symbolic links are counted, not followed). Undefined when it cannot be read. */
+async function folderSize(dir: string): Promise<number | undefined> {
+  const size = async (p: string): Promise<number> => {
+    const st = await fs.promises.lstat(p)
+    if (!st.isDirectory()) return st.size
+    let sum = 0
+    for (const e of await fs.promises.readdir(p)) sum += await size(path.join(p, e)).catch(() => 0)
+    return sum
+  }
+  return size(dir).catch(() => undefined)
+}
 
 interface Handle {
   summary: RunSummary
@@ -185,6 +198,7 @@ export class RunManager extends EventEmitter {
           s.partial = false
           s.state = h.issues.length > 0 ? 'Completed with issues' : 'Completed'
         }
+        s.diskBytes = await folderSize(d)
         // The manifest only holds progress from the last state change; the progress file has the last report (an interrupted run keeps its coverage).
         const progressFile = runPaths(s.config).progress
         if (fs.existsSync(progressFile)) {
@@ -364,16 +378,18 @@ export class RunManager extends EventEmitter {
     this.emit('update', h.summary)
   }
 
-  private persist(h: Handle) {
+  /** Writes run.json. Returns why it could not be written; most callers carry on regardless (the output folder may be gone). */
+  private persist(h: Handle): string | undefined {
     try {
-      // The memory trail is for small charts while the scan is shown; the samples themselves are in usage.jsonl.
+      // The memory trail is for small charts while the scan is shown; the samples themselves are in usage.jsonl. The size of the folder is
+      // measured at every start, and would make the manifest change whenever anything else in the folder does.
       const resources = h.summary.resources ? { ...h.summary.resources, trail: undefined } : undefined
       fs.writeFileSync(
         path.join(h.summary.config.outputDir, 'run.json'),
-        JSON.stringify({ ...h.summary, resources, extraIssues: h.issues.filter(isOwnIssue) }, null, 2)
+        JSON.stringify({ ...h.summary, resources, diskBytes: undefined, extraIssues: h.issues.filter(isOwnIssue) }, null, 2)
       )
-    } catch {
-      /* output dir may be gone */
+    } catch (e: any) {
+      return e?.code ?? e?.message ?? String(e)
     }
   }
 
@@ -461,10 +477,13 @@ export class RunManager extends EventEmitter {
     // Progress is best effort and independent of the process state and of the finding log: a problem here never fails a scan.
     h.progress = h.summary.progressFile ? new ProgressReader(h.summary.progressFile, (d) => this.onProgress(h, d)) : undefined
     const pollProgress = () => (h.progress ? h.progress.poll().catch(() => undefined) : Promise.resolve())
+    let ticks = 0
     h.timer = setInterval(() => {
       poll()
       void pollProgress()
       if (markStale(h.summary.progress)) this.markDirty(h)
+      // The results folder grows while THOR writes; a few files, so a look every 5 seconds costs nothing.
+      if (ticks++ % 5 === 0) void this.measureFolder(h)
     }, 1000)
     try {
       h.watcher = fs.watch(cfg.outputDir, () => {
@@ -529,6 +548,7 @@ export class RunManager extends EventEmitter {
         }
         this.setState(h, h.issues.length > 0 || hardIssues ? 'Completed with issues' : 'Completed')
       }
+      void this.measureFolder(h)
       this.pump()
     }
     child.once('exit', (code, signal) => {
@@ -852,6 +872,93 @@ export class RunManager extends EventEmitter {
 
   cancelAll() {
     for (const id of this.runs.keys()) this.cancel(id)
+  }
+
+  // ---- Archiving and deleting scans that have ended ----
+
+  private ended(h: Handle) {
+    return h.summary.state !== 'Queued' && !ACTIVE.includes(h.summary.state)
+  }
+
+  /** Moves a scan that has ended into the archive, or back. The mark is kept in its run.json, so the scan stays archived after a restart. */
+  archive(id: string, on: boolean): RunActionResult {
+    const h = this.runs.get(id)
+    if (!h) return { ok: false, error: 'This scan is not available.' }
+    if (on && !this.ended(h)) return { ok: false, error: 'Only a scan that has ended can be archived.' }
+    const before = h.summary.archivedAt
+    h.summary.archivedAt = on ? new Date().toISOString() : undefined
+    const error = this.persist(h)
+    if (error) {
+      h.summary.archivedAt = before
+      return { ok: false, error: `The scan could not be ${on ? 'archived' : 'taken out of the archive'}: its run.json could not be written (${error}).` }
+    }
+    this.emit('update', h.summary)
+    return { ok: true }
+  }
+
+  /**
+   * The folder that deleting a scan removes for good. Only a scan that has ended, and only a folder that holds this scan's own run.json: a manifest
+   * that names some other folder (the results folder, the top of a drive) is never followed. `gone` when the folder no longer exists.
+   */
+  removableFolder(id: string): { dir: string; gone?: boolean } | { error: string } {
+    const h = this.runs.get(id)
+    if (!h) return { error: 'This scan is not available.' }
+    if (!this.ended(h)) return { error: 'This scan has not ended. Cancel it first.' }
+    const dir = path.resolve(h.summary.config.outputDir)
+    if (!fs.existsSync(dir)) return { dir, gone: true }
+    if (path.dirname(dir) === dir || dir === path.resolve(this.getSettings().resultsDir)) return { error: `${dir} is not the folder of one scan, so it is not deleted.` }
+    try {
+      const m = JSON.parse(fs.readFileSync(path.join(dir, 'run.json'), 'utf8'))
+      if (m?.config?.id !== id) return { error: `${dir} holds the results of another scan, so it is not deleted.` }
+    } catch (e: any) {
+      return { error: `The results folder could not be checked (${e?.code ?? e?.message ?? e}), so it is not deleted: ${dir}` }
+    }
+    return { dir }
+  }
+
+  /** Bytes in the results folder of a scan, measured now (for the question before it is deleted). Undefined when the folder cannot be read. */
+  async folderBytes(id: string): Promise<number | undefined> {
+    const h = this.runs.get(id)
+    return h && folderSize(h.summary.config.outputDir)
+  }
+
+  /** Measures the results folder of a scan again, for the Size column, and announces a change. */
+  private async measureFolder(h: Handle) {
+    const bytes = await folderSize(h.summary.config.outputDir)
+    // A scan deleted while it was being measured is not brought back.
+    if (bytes === undefined || bytes === h.summary.diskBytes || this.runs.get(h.summary.config.id) !== h) return
+    h.summary.diskBytes = bytes
+    this.markDirty(h)
+  }
+
+  /**
+   * Deletes the results folder of a scan that has ended, for good, and drops the scan. Its run.json goes last: a deletion that stops half
+   * way (a file in use, no permission) leaves the scan listed with what is left, and trying again finds its manifest and finishes the job.
+   */
+  async remove(id: string): Promise<RunActionResult> {
+    const target = this.removableFolder(id)
+    if ('error' in target) return { ok: false, error: target.error }
+    if (!target.gone) {
+      try {
+        for (const e of await fs.promises.readdir(target.dir)) if (e !== 'run.json') await fs.promises.rm(path.join(target.dir, e), { recursive: true, force: true })
+        await fs.promises.rm(target.dir, { recursive: true, force: true })
+      } catch (e: any) {
+        const h = this.runs.get(id)
+        if (h) void this.measureFolder(h)
+        return { ok: false, error: `The folder could not be deleted completely (${e?.code ?? e?.message ?? e}). What is left is still listed, and you can try again: ${target.dir}` }
+      }
+    }
+    this.forget(id)
+    return { ok: true }
+  }
+
+  /** Drops a scan whose folder has been deleted. Nothing of it is written afterwards. */
+  forget(id: string) {
+    const h = this.runs.get(id)
+    if (!h) return
+    this.runs.delete(id)
+    this.dirty.delete(h)
+    this.records.clear()
   }
 
   findings(id: string, q: FindingQuery): FindingPage {

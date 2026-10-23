@@ -8,7 +8,7 @@ import { excludeIssues } from '../shared/excludes'
 import { plural } from '../shared/format'
 import { isOpenableLink } from '../shared/links'
 import { clampThreads } from '../shared/resources'
-import type { Capabilities, FindingQuery, FlagCheck, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
+import type { Capabilities, FindingQuery, FlagCheck, RunActionResult, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { inferTargetOs, validateScope } from './pathmap'
 import { createQuitGuard } from './quitGuard'
@@ -415,6 +415,10 @@ app.whenReady().then(async () => {
     else return shell.openPath(path.dirname(file)) // nothing has been saved yet: the folder it will be in
   })
   ipcMain.handle('app:freeSpace', (_e, dir: string) => freeSpace(String(dir)))
+  ipcMain.handle('run:archive', (_e, id: unknown, on: unknown): RunActionResult => (typeof id === 'string' && typeof on === 'boolean' ? runs.archive(id, on) : { ok: false, error: 'That is not a scan.' }))
+  ipcMain.handle('run:folderBytes', (_e, id: unknown) => (typeof id === 'string' ? runs.folderBytes(id) : undefined))
+  // For good: Archive is the way to keep a scan out of the list. The page asks first and says that it cannot be undone.
+  ipcMain.handle('run:delete', (_e, id: unknown): Promise<RunActionResult> | RunActionResult => (typeof id === 'string' ? runs.remove(id) : { ok: false, error: 'That is not a scan.' }))
   ipcMain.handle('run:open', async (_e, id: string, what: 'folder' | 'report') => {
     const s = runs.get(id)
     if (!s) return

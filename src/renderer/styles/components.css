@@ -44,6 +44,12 @@
 .btn--ghost:hover {
   color: var(--text);
 }
+/* A quiet icon that turns red when it is about to be used: Delete in a list where every row has one. */
+.btn--delete:hover,
+.btn--delete:focus-visible {
+  background: var(--alert-bg);
+  color: var(--alert);
+}
 .btn--danger {
   border-color: transparent;
   color: var(--alert);

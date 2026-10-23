@@ -133,7 +133,7 @@
   justify-content: flex-end;
   gap: var(--s-1);
 }
-/* Keeps the folder and cancel icons in the same place whether or not a scan can be cancelled. */
+/* Keeps the icons in the same places whether a scan can be cancelled, or archived and deleted. */
 .actions__slot {
   flex: none;
   width: var(--h-control-sm);
@@ -169,8 +169,14 @@
 .scans .col-res {
   width: 148px;
 }
+.scans .col-size {
+  width: 84px;
+}
 .scans .col-actions {
-  width: 168px;
+  width: 200px;
+}
+.scans__done {
+  margin: 0 0 var(--s-3);
 }
 .scans .scanmeta__sep {
   display: none;
