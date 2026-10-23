@@ -174,9 +174,13 @@ export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: Run
             <span className="status--err">{archiveError}</span>
           </p>
         )}
-        {run.sourceCoverageUncertain && <Banner tone="warning" title="Evidence source problems may have limited coverage">
-          Check Scan issues. Reconnecting a source does not recover missed files. Automatic resume is not available.
-        </Banner>}
+        {run.sourceCoverageUncertain && (
+          <div style={{ marginBottom: 'var(--s-3)' }}>
+            <Banner tone="warning" title="Evidence source problems may have limited coverage">
+              Check Scan issues. Reconnecting a source does not recover missed files. Automatic resume is not available.
+            </Banner>
+          </div>
+        )}
         {active ? (
           <div className="runstatus">
             <span className="status status--busy" title={step?.hint}>
