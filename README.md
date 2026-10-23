@@ -250,6 +250,12 @@ A finding's **Analyst note** tab saves a plain-text note with the scan, separate
 
 **Export handover** exports every finding marked relevant, regardless of the current search or filters, as a standalone HTML report or JSON data. It includes the complete THOR records (all reasons and hashes), notes, configuration, versions and scan issues. It is a snapshot of selected findings, not the full report or a complete inventory of unread files. Exports are limited to 5,000 selected findings and 64 MB of source records. The save dialog chooses the destination; evidence directories and operational scan files are protected from accidental overwrite. HTML treats all evidence and analyst content as text and loads no scripts or external resources.
 
+## Search across scans
+
+**Search** looks across the findings already loaded in THOR UI. Search paths, rule names (including later reasons), messages, and file hashes. Words use AND matching and ignore case; matching inside hashes requires at least eight characters. Limit the search by severity or selected scans, and optionally include archived scans. Findings hidden by triage filters are included by default and labelled; findings marked relevant remain visible when hidden findings are excluded.
+
+Results identify the scan even when several scans have the same host name. Each link opens the original finding and checks its record identity. Returning to Search preserves the query and results during this app session. Results are a snapshot; search again for new findings or changed triage decisions. The first 5,000 matches are shown with pagination, newest scans first, and a truncation notice when more match. Searches use the existing in-memory finding index, not clean files in audit trails or a separate persistent database.
+
 ## Results of a scan
 Each scan has its own folder under the results folder, with explicit file names so the app never has to guess them from THOR's host-name-and-time-stamp defaults:
 

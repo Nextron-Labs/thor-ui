@@ -33,7 +33,8 @@ export function makeSandbox({ seedRealRun = true, settings = {} } = {}) {
 
 export async function launch(sb, { hidden = true, env = {} } = {}) {
   const app = await electron.launch({
-    args: [root],
+    // Match the packaged smoke test on CI runners that restrict unprivileged user namespaces.
+    args: [root, ...(process.platform === 'linux' && process.env.CI ? ['--no-sandbox'] : [])],
     cwd: root,
     env: { ...process.env, THORLAB_USER_DATA: sb.user, ...(hidden ? { THORLAB_E2E_HIDDEN: '1' } : {}), ...env }
   })

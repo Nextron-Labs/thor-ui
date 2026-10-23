@@ -446,6 +446,7 @@ app.whenReady().then(async () => {
     if (issues.length) return { issues }
     return { summary: runs.enqueue(config), issues: [] }
   })
+  ipcMain.handle('runs:search', (_e, query) => runs.search(query))
   ipcMain.handle('runs:list', () => runs.list())
   ipcMain.handle('run:cancel', (_e, id: string) => runs.cancel(id))
   ipcMain.handle('run:findings', (_e, id: string, q: FindingQuery) => runs.findings(id, q))

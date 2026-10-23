@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('lab', {
   checkFlags: (text: string) => call('flags:check', text),
   validate: (d: unknown) => call('scan:validate', d),
   start: (d: unknown) => call('scan:start', d),
+  searchRuns: (query: unknown) => call('runs:search', query),
   runs: () => call('runs:list'),
   cancel: (id: string) => call('run:cancel', id),
   findings: (id: string, q: unknown) => call('run:findings', id, q),
