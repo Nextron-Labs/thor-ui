@@ -232,7 +232,7 @@ export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; o
               onChange={(e) => setKey(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && key.trim() && look()}
             />
-            <Button size="sm" icon={KeyRound} loading={phase === 'looking'} disabled={!key.trim() || busy} onClick={look}>
+            <Button icon={KeyRound} loading={phase === 'looking'} disabled={!key.trim() || busy} onClick={look}>
               Get {what}
             </Button>
           </div>

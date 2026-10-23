@@ -100,7 +100,7 @@ export function DiagnosticsTab({ run }: { run: RunSummary }) {
               <tr>
                 <th scope="col" style={{ width: 170 }}>File</th>
                 <th scope="col">Location</th>
-                <th scope="col" style={{ width: 90 }}>Size</th>
+                <th scope="col" style={{ width: 112 }}>Size</th>
               </tr>
             </thead>
             <tbody>
