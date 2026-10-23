@@ -1,10 +1,12 @@
 // Cross-scan search, stable links and notification preferences through the real UI over simulated logs.
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import assert from 'node:assert/strict'
 import { launch, makeSandbox, go, closeApp, assertClean, waitFor } from './e2e-lib.mjs'
 import { writeFixtureRun } from './triage-fixture.mjs'
-const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: '' } })
+// Settings cannot be saved without a THOR folder; this one holds no scanner (nothing here starts a scan).
+const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: os.tmpdir() } })
 writeFixtureRun(sb.results, { id: 'first', name: 'HOST-ONE' })
 writeFixtureRun(sb.results, { id: 'second', name: 'HOST-TWO' })
 const { app, page } = await launch(sb)
