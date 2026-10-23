@@ -23,6 +23,7 @@ import type {
   RunSummary,
   Settings,
   SkipResult,
+  SourceHealth,
   TriageState,
   UsageSeries,
   WorkersSnapshot
@@ -34,6 +35,7 @@ import { buildDetail, buildReasons, RecordCache } from './detail'
 import { classify, isScanModule } from './events'
 import { FindingStore, recordKey } from './findings'
 import { applyProgress, idleProgress, markStale, ProgressReader } from './progress'
+import { compareSource, sourceAvailable, sourceProbe } from './sourceHealth'
 import { localPathFor } from './localpath'
 import { JsonlTailer } from './tailer'
 import { newId, readTriage, writeTriage } from './triage'
@@ -90,6 +92,7 @@ interface Handle {
   triageSaveError?: string
   /** The saved decisions exist and could not be read: they are not written over (see StoredTriage.locked). */
   triageLocked?: boolean
+  sourceCheck?: Promise<boolean>
 }
 
 export interface RunManagerOptions {
@@ -100,6 +103,8 @@ export interface RunManagerOptions {
   sampleMs?: number
   /** false runs scans without the live command channel. */
   command?: boolean
+  sourceCheck?: (path: string) => Promise<SourceHealth>
+  sourceCheckMs?: number
 }
 
 export class RunManager extends EventEmitter {
@@ -195,7 +200,7 @@ export class RunManager extends EventEmitter {
         await this.replay(h)
         // THOR keeps running when the app is killed or crashes. If its own completion message is in the log, it finished the scan by itself.
         if (wasActive && h.sawFinished) {
-          s.partial = false
+          s.partial = !!s.sourceCoverageUncertain
           s.state = h.issues.length > 0 ? 'Completed with issues' : 'Completed'
         }
         s.diskBytes = await folderSize(d)
@@ -400,6 +405,39 @@ export class RunManager extends EventEmitter {
     this.pump()
   }
 
+  private checkSources(h: Handle, beforeLaunch = false): Promise<boolean> {
+    if (h.sourceCheck) return h.sourceCheck
+    const work = async () => {
+      const baseline = h.summary.config.sourceBaseline
+      const previous = h.summary.sourceHealth ?? []
+      const checked = await Promise.all(h.summary.config.roots.map(async (r) =>
+        compareSource(await (this.opts.sourceCheck ?? ((p) => sourceProbe.check(p)))(r.path), baseline?.find((s) => s.path === r.path))))
+      h.summary.sourceHealth = checked
+      if (!baseline && checked.every(sourceAvailable)) h.summary.config.sourceBaseline = checked
+      for (const source of checked) {
+        const old = previous.find((s) => s.path === source.path)
+        if (!sourceAvailable(source)) {
+          h.summary.sourceCoverageUncertain = true
+          h.summary.partial = true
+          if (old?.status !== source.status) this.addIssue(h, {
+            origin: 'launcher', level: 'Warning', module: 'Source health',
+            message: `Evidence source ${source.status}: ${source.path}`,
+            detail: `${source.detail ?? ''} ${beforeLaunch ? 'THOR was not started.' : 'Coverage may be incomplete. Reconnecting does not recover files already missed. You can cancel this scan; automatic resume is not available.'}`,
+            time: source.checkedAt
+          })
+        } else if (old && !sourceAvailable(old)) {
+          this.addIssue(h, { origin: 'launcher', level: 'Warning', module: 'Source health', message: `Evidence source available again: ${source.path}`,
+            detail: 'Earlier source problems still limit confidence in scan coverage. This scan was not resumed or restarted.', time: source.checkedAt })
+        }
+      }
+      this.persist(h)
+      this.markDirty(h)
+      return checked.every(sourceAvailable)
+    }
+    h.sourceCheck = work().finally(() => { h.sourceCheck = undefined })
+    return h.sourceCheck
+  }
+
   private async start(h: Handle) {
     const cfg = h.summary.config
     const thorDir = this.getSettings().thorDir
@@ -407,6 +445,9 @@ export class RunManager extends EventEmitter {
     h.summary.startedAt = new Date().toISOString()
     this.setState(h, 'Starting')
     if (!bin) return this.fail(h, 'THOR executable not found. Check the THOR folder in Settings.')
+    const sourcesReady = await this.checkSources(h, true)
+    if (h.cancelRequested) return this.cancelBeforeLaunch(h)
+    if (!sourcesReady) return this.fail(h, 'Evidence sources could not be verified. Check Scan issues before starting a new scan.')
     // The progress stream and the command channel are hidden flags: they are used only when this build understands them,
     // otherwise the scan runs without them.
     const [useProgress, useCommand] = await Promise.all([
@@ -478,8 +519,13 @@ export class RunManager extends EventEmitter {
     h.progress = h.summary.progressFile ? new ProgressReader(h.summary.progressFile, (d) => this.onProgress(h, d)) : undefined
     const pollProgress = () => (h.progress ? h.progress.poll().catch(() => undefined) : Promise.resolve())
     let ticks = 0
+    let lastSourceCheck = Date.now()
     h.timer = setInterval(() => {
       poll()
+      if (Date.now() - lastSourceCheck >= (this.opts.sourceCheckMs ?? 15000)) {
+        lastSourceCheck = Date.now()
+        void this.checkSources(h).catch(() => undefined)
+      }
       void pollProgress()
       if (markStale(h.summary.progress)) this.markDirty(h)
       // The results folder grows while THOR writes; a few files, so a look every 5 seconds costs nothing.
@@ -490,6 +536,7 @@ export class RunManager extends EventEmitter {
         poll()
         void pollProgress()
       }) // hint only; the timer reconciles
+      h.watcher.on('error', () => { h.watcher?.close(); h.watcher = undefined })
     } catch {
       /* optional */
     }
@@ -513,7 +560,7 @@ export class RunManager extends EventEmitter {
       if (h.killTimer) clearTimeout(h.killTimer)
       const wasCancelling = !!h.cancelRequested
       this.setState(h, 'Finalizing')
-      await Promise.all([poll(), pollProgress()])
+      await Promise.all([poll(), pollProgress(), this.checkSources(h)])
       if (tailer.partial.trim()) {
         this.addIssue(h, { origin: 'parser', level: 'Warning', message: 'Log ends with an incomplete record', detail: tailer.partial.slice(0, 500), time: new Date().toISOString() })
       }

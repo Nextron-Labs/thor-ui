@@ -9,6 +9,7 @@ import { barPercent, COUNTS_NOTE, filesText, hasTotal, moduleText, percentText, 
 import { elapsedText, isActive, isFinished, totalFindings } from '../lib/runs'
 import { useLab } from '../lib/store'
 import { ArchivedBadge, HangingBadge, PartialBadge, StateBadge } from '../ui/Badges'
+import { Banner } from '../ui/Banner'
 import { Button, LinkButton } from '../ui/Button'
 import { DeleteScanDialog } from '../ui/DeleteScanDialog'
 import { ConfirmDialog } from '../ui/Dialog'
@@ -171,6 +172,9 @@ export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
             <span className="status--err">{archiveError}</span>
           </p>
         )}
+        {run.sourceCoverageUncertain && <Banner tone="warning" title="Evidence source problems may have limited coverage">
+          Check Scan issues. Reconnecting a source does not recover missed files. Automatic resume is not available.
+        </Banner>}
         {active ? (
           <div className="runstatus">
             <span className="status status--busy" title={step?.hint}>
