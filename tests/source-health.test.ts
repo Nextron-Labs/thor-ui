@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
-import { SourceProbe, compareSource, utilityProbeProcess } from '../src/main/sourceHealth'
+import { SourceProbe, compareSource, explainSourceError, utilityProbeProcess } from '../src/main/sourceHealth'
 import { RunManager } from '../src/main/runner'
 import type { RunConfig, SourceHealth } from '../src/shared/types'
 
@@ -19,11 +19,19 @@ it('distinguishes an empty directory, a readable source, a missing source and a 
     fs.writeFileSync(path.join(dir, 'evidence'), 'sample')
     expect(compareSource(await p.check(dir), empty).status).toBe('available')
     fs.renameSync(dir, dir + '-old')
-    expect((await p.check(dir)).status).toBe('unavailable')
+    const missing = await p.check(dir)
+    expect(missing.status).toBe('unavailable')
+    expect(missing.detail).toBe('The directory does not exist or is no longer mounted (ENOENT).')
     fs.mkdirSync(dir)
     expect(compareSource(await p.check(dir), empty).status).toBe('changed')
     expect((await p.check(path.join(dir + '-old', 'evidence'))).status).toBe('unavailable')
   } finally { p.close(); fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(dir + '-old', { recursive: true, force: true }) }
+})
+
+it('says in words why a source cannot be read', () => {
+  expect(explainSourceError('EACCES')).toBe('THOR UI is not allowed to read this directory (EACCES).')
+  expect(explainSourceError('EWHATEVER')).toBe('The directory could not be read (EWHATEVER).')
+  expect(explainSourceError('Not a directory')).toBe('Not a directory.')
 })
 
 it('times out a blocked helper and shares overlapping checks', async () => {
