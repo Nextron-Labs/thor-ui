@@ -32,11 +32,29 @@ export function utilityProbeProcess(child: ProbeProcess): ProbeProcess {
 
 export const sourceAvailable = (s: SourceHealth) => s.status === 'available' || s.status === 'empty'
 
+const REASONS: Record<string, string> = {
+  ENOENT: 'The directory does not exist or is no longer mounted',
+  ENOTDIR: 'This is not a directory',
+  EACCES: 'THOR UI is not allowed to read this directory',
+  EPERM: 'THOR UI is not allowed to read this directory',
+  EIO: 'The directory could not be read (input/output error)',
+  ESTALE: 'The network location no longer recognises this directory',
+  ENOTCONN: 'The network location is not connected',
+  ETIMEDOUT: 'The network location did not respond',
+  EHOSTDOWN: 'The network location is not reachable',
+  EHOSTUNREACH: 'The network location is not reachable',
+  ENETDOWN: 'The network location is not reachable',
+  ENETUNREACH: 'The network location is not reachable'
+}
+
+/** What a system error code from the probe means for the reader; the code stays in brackets for support. */
+export const explainSourceError = (code: string): string => (REASONS[code] ? `${REASONS[code]} (${code}).` : /^E[A-Z0-9]+$/.test(code) ? `The directory could not be read (${code}).` : `${code.replace(/\.$/, '')}.`)
+
 export function compareSource(current: SourceHealth, baseline?: SourceHealth): SourceHealth {
   if (!sourceAvailable(current) || !baseline?.identity || !current.identity) return current
   const a = baseline.identity, b = current.identity
   if (a.realPath !== b.realPath || a.device !== b.device || a.inode !== b.inode) {
-    return { ...current, status: 'changed', detail: 'The directory or filesystem at this path changed since the scan was created.' }
+    return { ...current, status: 'changed', detail: 'The directory or filesystem at this path is not the one the scan was created for. This also happens when the same disk was disconnected and connected again.' }
   }
   return current
 }
@@ -88,7 +106,7 @@ export class SourceProbe {
         try {
           const data = JSON.parse(output)
           if (!['empty', 'available', 'unavailable'].includes(data.status)) throw new Error('Invalid response')
-          done({ ...data, path, checkedAt: new Date().toISOString() })
+          done({ ...data, path, ...(data.detail ? { detail: explainSourceError(String(data.detail)) } : {}), checkedAt: new Date().toISOString() })
         } catch { done(result('unavailable', 'The source check could not complete.')) }
       })
     })

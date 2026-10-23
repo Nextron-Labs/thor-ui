@@ -8,7 +8,7 @@ const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: '' } })
 const run = writeFixtureRun(sb.results)
 const file = path.join(run.dir, 'run.json')
 const manifest = JSON.parse(fs.readFileSync(file, 'utf8'))
-manifest.sourceHealth = [{ path: '/mounted/evidence', status: 'unavailable', checkedAt: new Date().toISOString(), detail: 'ENOENT' }]
+manifest.sourceHealth = [{ path: '/mounted/evidence', status: 'unavailable', checkedAt: new Date().toISOString(), detail: 'The directory does not exist or is no longer mounted (ENOENT).' }]
 manifest.sourceCoverageUncertain = true
 manifest.partial = true
 manifest.extraIssues = [{ origin: 'launcher', level: 'Warning', message: 'Evidence source unavailable: /mounted/evidence', time: new Date().toISOString() }]
@@ -19,7 +19,7 @@ try {
   await page.getByRole('button', { name: 'Set up later' }).click().catch(() => {})
   await go(page, `#/scans/${run.id}/activity`)
   await page.getByRole('heading', { name: 'Evidence sources', exact: true }).waitFor()
-  assert.match(await page.locator('.source-health').innerText(), /unavailable/)
+  assert.match(await page.locator('.source-health').innerText(), /Unavailable/)
   assert.match(await page.locator('.runhead').innerText(), /may have limited coverage/)
   const issues = await page.evaluate(async (root) => window.lab.validate({ sourceHostname: 'test', roots: [root], mappings: [], targetOs: 'auto', excludePaths: [] }), path.join(sb.base, 'missing'))
   assert(issues.some(i => i.field === 'roots' && /Source unavailable/.test(i.message)))
