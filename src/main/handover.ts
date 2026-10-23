@@ -1,3 +1,4 @@
+import { plural } from '../shared/format'
 import type { AnalystNote, FindingRow, IssueRow, RunSummary } from '../shared/types'
 
 export interface Handover {
@@ -23,7 +24,7 @@ export function handoverHtml(h: Handover): string {
 <p>Exclusions, size limits, manually skipped elements and source failures can limit coverage. Scan issues are those reported to this application; they are not an exhaustive inventory of unread files.</p>
 <ul>${h.issues.map(i => `<li>${esc(i.level)}: ${esc(i.message)}${i.detail ? `<pre>${esc(i.detail)}</pre>` : ''}</li>`).join('') || '<li>No scan issues recorded.</li>'}</ul>
 <details><summary>Configuration, versions and progress</summary><pre>${json(h.scan)}</pre></details>
-<h2>${h.findings.length} selected findings</h2>
+<h2>${plural(h.findings.length, 'selected finding')}</h2>
 ${h.findings.map(f => `<section><h3>${esc(f.row.name)}</h3><p>${esc(f.row.severity)} · Score ${esc(f.row.score)} · ${esc(f.row.module)}</p><p>${esc(f.row.path ?? f.row.dir)}</p><p>${esc(f.row.message)}</p>
 ${f.note ? `<h3>Analyst note</h3><p class="muted">Updated ${esc(f.note.updatedAt)}</p><div class="note">${esc(f.note.text)}</div>` : ''}
 <details><summary>Complete THOR record, including reasons and hashes</summary><pre>${json(f.record)}</pre></details></section>`).join('')}

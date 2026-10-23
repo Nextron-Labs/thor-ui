@@ -24,7 +24,7 @@ try {
   const html = fs.readFileSync(dest, 'utf8')
   assert(html.includes('Analyst comment &lt;script&gt;'))
   assert(!html.includes('<script>'))
-  assert.match(html, /1 selected findings/)
+  assert.match(html, /1 selected finding</)
   assertClean(page, 'handover')
   console.log('Analyst note editing, relevance selection and native-dialog handover export passed')
 } finally { await closeApp(app, page); fs.rmSync(sb.base, { recursive: true, force: true }) }
