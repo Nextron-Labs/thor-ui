@@ -60,6 +60,8 @@ describe('deleting a scan', () => {
     await manager.restore([outputDir])
     expect(manager.removableFolder('abc123')).toEqual({ dir: outputDir })
     const bytes = fs.readdirSync(outputDir).reduce((sum, f) => sum + fs.statSync(path.join(outputDir, f)).size, 0)
+    // Measured when the scan was restored (run.json was rewritten then), for the Size column, and again on request.
+    expect(manager.get('abc123')?.diskBytes).toBeGreaterThan(0)
     expect(await manager.folderBytes('abc123')).toBe(bytes)
   })
 
@@ -78,6 +80,37 @@ describe('deleting a scan', () => {
     // No run.json at all.
     fs.rmSync(path.join(outputDir, 'run.json'))
     expect(manager.removableFolder('abc123')).toEqual({ error: expect.stringMatching(/could not be checked/) })
+  })
+
+  it('deletes the folder for good and drops the scan', async () => {
+    const { outputDir, manager } = results()
+    await manager.restore([outputDir])
+    fs.mkdirSync(path.join(outputDir, 'sub'))
+    fs.writeFileSync(path.join(outputDir, 'sub', 'f'), 'x')
+    expect(await manager.remove('abc123')).toEqual({ ok: true })
+    expect(fs.existsSync(outputDir)).toBe(false)
+    expect(manager.get('abc123')).toBeUndefined()
+    expect(await manager.remove('abc123')).toEqual({ ok: false, error: 'This scan is not available.' })
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('a deletion that stops half way keeps run.json, so the scan stays listed and a second try finishes it', async () => {
+    const { outputDir, manager } = results()
+    await manager.restore([outputDir])
+    const locked = path.join(outputDir, 'locked')
+    fs.mkdirSync(locked)
+    fs.writeFileSync(path.join(locked, 'f'), 'x')
+    fs.chmodSync(locked, 0o500) // its file cannot be removed
+    try {
+      const r = await manager.remove('abc123')
+      expect(r.ok).toBe(false)
+      expect(r.error).toMatch(/could not be deleted completely.*try again/)
+      expect(fs.existsSync(path.join(outputDir, 'run.json'))).toBe(true)
+      expect(manager.get('abc123')).toBeDefined()
+    } finally {
+      fs.chmodSync(locked, 0o700)
+    }
+    expect(await manager.remove('abc123')).toEqual({ ok: true })
+    expect(fs.existsSync(outputDir)).toBe(false)
   })
 
   it('reports a folder that is already gone, so the scan can just leave the list', async () => {

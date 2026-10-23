@@ -169,6 +169,9 @@
 .scans .col-res {
   width: 148px;
 }
+.scans .col-size {
+  width: 84px;
+}
 .scans .col-actions {
   width: 200px;
 }

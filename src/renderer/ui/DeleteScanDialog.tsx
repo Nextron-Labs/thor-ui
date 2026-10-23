@@ -1,7 +1,6 @@
 import { useState } from 'react'
 import { formatBytes, plural } from '../../shared/format'
 import type { RunSummary } from '../../shared/types'
-import { useLab } from '../lib/store'
 import { useAsync } from '../lib/useAsync'
 import { ConfirmDialog } from './Dialog'
 
@@ -9,26 +8,22 @@ import { ConfirmDialog } from './Dialog'
 const listText = (items: string[]) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`)
 
 /**
- * Asks before the results folder of a scan goes to the Trash (the Recycle Bin on Windows), and says what is in it. Deleting the folder for
- * good is offered only when the Trash could not take it, as a second question with its own button.
+ * Asks before the results folder of a scan is deleted, which is for good: it says what is in it and how large it is, and offers Archive,
+ * which keeps everything and only takes the scan out of the list.
  */
-export function DeleteScanDialog({ run, onClose, onDeleted }: { run: RunSummary; onClose: () => void; onDeleted: (permanently: boolean) => void }) {
-  const { capabilities } = useLab()
+export function DeleteScanDialog({ run, onClose, onDeleted, onArchive }: { run: RunSummary; onClose: () => void; onDeleted: () => void; onArchive?: () => void }) {
   const c = run.config
   const bytes = useAsync(() => window.lab.folderBytes(c.id), [c.id])
   const [busy, setBusy] = useState(false)
-  const [trashFailed, setTrashFailed] = useState<string>()
   const [error, setError] = useState<string>()
-  const trash = capabilities.platform === 'win32' ? 'Recycle Bin' : 'Trash'
 
   const remove = async () => {
     setBusy(true)
     setError(undefined)
     try {
-      const r = await window.lab.remove(c.id, !!trashFailed)
-      if (r.ok) return onDeleted(!!trashFailed)
-      if (r.trashFailed) setTrashFailed(r.error)
-      else setError(r.error)
+      const r = await window.lab.remove(c.id)
+      if (r.ok) return onDeleted()
+      setError(r.error)
     } catch (e) {
       setError(String(e))
     } finally {
@@ -38,12 +33,13 @@ export function DeleteScanDialog({ run, onClose, onDeleted }: { run: RunSummary;
 
   const findings = [plural(run.counts.Alert, 'alert'), plural(run.counts.Warning, 'warning'), plural(run.counts.Notice, 'notice')].filter((t) => !t.startsWith('0 '))
   const contents = [...findings, run.reportPath ? 'THOR’s log and report' : 'THOR’s log', 'any relevant marks and filters you set']
-  const size = bytes.data !== undefined ? ` (${formatBytes(bytes.data)})` : ''
+  const size = bytes.data ?? run.diskBytes
+  const sizeText = size !== undefined ? ` (${formatBytes(size)})` : ''
 
   return (
     <ConfirmDialog
-      title={trashFailed ? `Delete the scan of ${c.sourceHostname} for good?` : `Delete the scan of ${c.sourceHostname}?`}
-      confirmLabel={trashFailed ? 'Delete for good' : `Move to ${trash}`}
+      title={`Delete the scan of ${c.sourceHostname} for good?`}
+      confirmLabel={busy ? 'Deleting…' : 'Delete permanently'}
       cancelLabel="Keep it"
       confirmDisabled={busy}
       onClose={onClose}
@@ -52,19 +48,16 @@ export function DeleteScanDialog({ run, onClose, onDeleted }: { run: RunSummary;
       <p className="mono" style={{ marginBottom: 8, overflowWrap: 'anywhere' }}>
         {c.roots[0]?.path} · {c.id}
       </p>
-      {trashFailed ? (
-        <>
-          <p className="status--err" role="alert" style={{ marginBottom: 8 }}>
-            {trashFailed}
-          </p>
-          <p style={{ marginBottom: 8 }}>
-            Deleting the folder for good removes {listText(contents)}. <strong>This cannot be undone.</strong>
-          </p>
-        </>
-      ) : (
+      <p style={{ marginBottom: 8 }}>
+        This deletes its results folder{sizeText} with everything in it: {listText(contents)}. <strong>It cannot be undone.</strong>
+      </p>
+      {onArchive && !run.archivedAt && (
         <p style={{ marginBottom: 8 }}>
-          The results folder{size} goes to the {trash} with everything in it: {listText(contents)}. You can put it back from the {trash} until it is emptied; THOR UI then lists the scan
-          again the next time it starts.
+          To take the scan out of the list and keep its results,{' '}
+          <button type="button" className="linkbtn" onClick={onArchive} disabled={busy}>
+            archive it instead
+          </button>
+          .
         </p>
       )}
       <p className="mono meta" style={{ overflowWrap: 'anywhere' }}>

@@ -1,6 +1,6 @@
 import { Archive, ArchiveRestore, ChevronRight, CircleAlert, CircleCheck, CircleX, FolderOpen, Plus, Radar, Settings as SettingsIcon, Trash2, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { formatMiB, formatShortDateTime, formatThreads, plural } from '../../shared/format'
+import { formatBytes, formatMiB, formatShortDateTime, formatThreads, plural } from '../../shared/format'
 import type { RunSummary } from '../../shared/types'
 import { useNow } from '../lib/hooks'
 import { hrefFor } from '../lib/router'
@@ -82,7 +82,7 @@ function ResourceCell({ run }: { run: RunSummary }) {
 const scanName = (r: RunSummary) => `${r.config.sourceHostname} (${formatShortDateTime(r.startedAt ?? r.config.createdAt)})`
 
 export function ScansPage() {
-  const { runs, scanner, capabilities, reloadRuns } = useLab()
+  const { runs, scanner, reloadRuns } = useLab()
   const [filter, setFilter] = useState<StateFilter>('all')
   const [confirm, setConfirm] = useState<RunSummary | null>(null)
   const [removing, setRemoving] = useState<RunSummary | null>(null)
@@ -91,7 +91,6 @@ export function ScansPage() {
   const now = useNow(runs.some((r) => isActive(r.state)))
   const count = (f: StateFilter) => runs.filter((r) => matchesFilter(r, f)).length
   const shown = runs.filter((r) => matchesFilter(r, filter))
-  const trash = capabilities.platform === 'win32' ? 'Recycle Bin' : 'Trash'
 
   useEffect(() => {
     if (!done || done.tone === 'err') return
@@ -187,6 +186,7 @@ export function ScansPage() {
             <col className="col-findings" />
             <col className="col-issues" />
             <col className="col-res" />
+            <col className="col-size" />
             <col className="col-actions" />
           </colgroup>
           <thead>
@@ -198,6 +198,9 @@ export function ScansPage() {
               <th scope="col">Scan issues</th>
               <th scope="col" className="col-res">
                 Resources
+              </th>
+              <th scope="col" title="Size of the results folder, everything in it">
+                Size
               </th>
               <th scope="col">
                 <span className="sr-only">Actions</span>
@@ -275,13 +278,17 @@ export function ScansPage() {
                   <td className="col-res">
                     <ResourceCell run={r} />
                   </td>
+                  <td title={`Results folder: ${c.outputDir}`}>
+                    {r.diskBytes !== undefined ? <span className={isActive(r.state) ? 'num' : 'muted num'}>{formatBytes(r.diskBytes)}</span> : <span className="faint">–</span>}
+                  </td>
                   <td>
+                    {/* Open on the right, Delete the furthest from it; each icon keeps its place whether or not the scan has ended. */}
                     <div className="actions">
-                      <LinkButton size="sm" href={hrefFor({ name: 'run', id: c.id, tab: 'findings' })} aria-label={`Open scan ${c.sourceHostname}`}>
-                        Open
-                        <Ic as={ChevronRight} />
-                      </LinkButton>
-                      <Button variant="ghost" size="sm" iconOnly icon={FolderOpen} aria-label={`Open results folder for ${c.sourceHostname}`} title="Open results folder" onClick={() => window.lab.open(c.id, 'folder')} />
+                      {isFinished(r.state) ? (
+                        <Button variant="ghost" size="sm" iconOnly icon={Trash2} className="btn--delete" aria-label={`Delete scan ${scanName(r)}`} title="Delete the results folder for good" onClick={() => setRemoving(r)} />
+                      ) : (
+                        <span className="actions__slot" aria-hidden="true" />
+                      )}
                       {cancellable ? (
                         <Button variant="danger" size="sm" iconOnly icon={X} aria-label={`Cancel scan ${c.sourceHostname}`} title="Cancel scan" onClick={() => setConfirm(r)} />
                       ) : isFinished(r.state) ? (
@@ -297,11 +304,11 @@ export function ScansPage() {
                       ) : (
                         <span className="actions__slot" aria-hidden="true" />
                       )}
-                      {isFinished(r.state) ? (
-                        <Button variant="ghost" size="sm" iconOnly icon={Trash2} aria-label={`Delete scan ${scanName(r)}`} title={`Delete: move the results folder to the ${trash}`} onClick={() => setRemoving(r)} />
-                      ) : (
-                        <span className="actions__slot" aria-hidden="true" />
-                      )}
+                      <Button variant="ghost" size="sm" iconOnly icon={FolderOpen} aria-label={`Open results folder for ${c.sourceHostname}`} title="Open results folder" onClick={() => window.lab.open(c.id, 'folder')} />
+                      <LinkButton size="sm" href={hrefFor({ name: 'run', id: c.id, tab: 'findings' })} aria-label={`Open scan ${c.sourceHostname}`}>
+                        Open
+                        <Ic as={ChevronRight} />
+                      </LinkButton>
                     </div>
                   </td>
                 </tr>
@@ -314,10 +321,14 @@ export function ScansPage() {
         <DeleteScanDialog
           run={removing}
           onClose={() => setRemoving(null)}
-          onDeleted={(permanently) => {
-            setDone({ text: permanently ? `Deleted ${scanName(removing)} for good.` : `Moved ${scanName(removing)} to the ${trash}.` })
+          onDeleted={() => {
+            setDone({ text: `Deleted ${scanName(removing)}.` })
             setRemoving(null)
             void reloadRuns()
+          }}
+          onArchive={() => {
+            setRemoving(null)
+            void archive(removing, true)
           }}
         />
       )}

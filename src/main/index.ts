@@ -417,26 +417,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('app:freeSpace', (_e, dir: string) => freeSpace(String(dir)))
   ipcMain.handle('run:archive', (_e, id: unknown, on: unknown): RunActionResult => (typeof id === 'string' && typeof on === 'boolean' ? runs.archive(id, on) : { ok: false, error: 'That is not a scan.' }))
   ipcMain.handle('run:folderBytes', (_e, id: unknown) => (typeof id === 'string' ? runs.folderBytes(id) : undefined))
-  // The folder goes to the Trash (the Recycle Bin on Windows), from where it can be put back. Deleting it for good is a second, separate
-  // request, which the page makes only after the Trash failed and the user agreed.
-  ipcMain.handle('run:delete', async (_e, id: unknown, permanently: unknown): Promise<RunActionResult> => {
-    if (typeof id !== 'string') return { ok: false, error: 'That is not a scan.' }
-    const target = runs.removableFolder(id)
-    if ('error' in target) return { ok: false, error: target.error }
-    if (!target.gone) {
-      try {
-        if (permanently === true) await fs.promises.rm(target.dir, { recursive: true })
-        else await shell.trashItem(target.dir)
-      } catch (e: any) {
-        const why = e?.message ?? String(e)
-        // Deleting for good can stop half way (a file in use): what is left stays listed, so it can be looked at and tried again.
-        if (permanently === true) return { ok: false, error: `The folder could not be deleted completely: ${why}` }
-        return { ok: false, trashFailed: true, error: `The folder could not be moved to the Trash: ${why}` }
-      }
-    }
-    runs.forget(id)
-    return { ok: true }
-  })
+  // For good: Archive is the way to keep a scan out of the list. The page asks first and says that it cannot be undone.
+  ipcMain.handle('run:delete', (_e, id: unknown): Promise<RunActionResult> | RunActionResult => (typeof id === 'string' ? runs.remove(id) : { ok: false, error: 'That is not a scan.' }))
   ipcMain.handle('run:open', async (_e, id: string, what: 'folder' | 'report') => {
     const s = runs.get(id)
     if (!s) return

@@ -44,7 +44,7 @@ contextBridge.exposeInMainWorld('lab', {
   open: (id: string, what: 'folder' | 'report') => call('run:open', id, what),
   archive: (id: string, on: boolean) => call('run:archive', id, on),
   folderBytes: (id: string) => call('run:folderBytes', id),
-  remove: (id: string, permanently: boolean) => call('run:delete', id, permanently),
+  remove: (id: string) => call('run:delete', id),
   onUtilProgress: (cb: (line: string) => void) => {
     const h = (_: unknown, l: string) => cb(l)
     ipcRenderer.on('util:progress', h)

@@ -474,14 +474,14 @@ export interface RunSummary {
   sigmaVersion?: string
   /** When the scan was archived: it is listed under Archived instead of with the other scans. Kept in its run.json. */
   archivedAt?: string
+  /** Bytes in the results folder, everything in it; measured at start-up, every few seconds while the scan runs, and when it ends. Not saved. */
+  diskBytes?: number
 }
 
 /** The outcome of archiving or deleting a scan. */
 export interface RunActionResult {
   ok: boolean
   error?: string
-  /** Delete: the folder could not be moved to the Trash. It is still there, and can be deleted for good instead. */
-  trashFailed?: boolean
 }
 
 export interface RunDiagnostics {

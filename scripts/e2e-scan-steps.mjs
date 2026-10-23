@@ -2,8 +2,8 @@
 // page and the Scans overview name them; then archiving and deleting scans through the interface. Run `npm run build` first.
 //   THOR_DIR=~/Downloads/thor11-macos-tp node scripts/e2e-scan-steps.mjs
 // DATA is the folder THOR scans (default /opt/homebrew/Cellar: enough files for each step to last a few seconds). The scan runs with a
-// CPU budget of 4 threads and is cancelled once its counter moves. Deleting moves sandbox folders to the Trash; the script takes its own folders out of the
-// Trash again afterwards. SHOTS (default: a folder in the system temp folder) is where the screenshots go.
+// CPU budget of 4 threads and is cancelled once its counter moves. Deleting removes the sandbox's own folders for good. SHOTS (default: a
+// folder in the system temp folder) is where the screenshots go.
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,7 +11,6 @@ import { assertClean, closeApp, go, launch, makeSandbox, runById, setSize, sleep
 
 const DATA = process.env.DATA ?? '/opt/homebrew/Cellar'
 const SHOTS = process.env.SHOTS ?? fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-e2e-shots-'))
-const TRASH = path.join(os.homedir(), '.Trash')
 const sb = makeSandbox({ seedRealRun: false, settings: { threadBudget: 4, maxConcurrent: 1 } })
 
 // A finished scan written as an earlier session of the app would have left it, for the scan page's own buttons.
@@ -26,7 +25,6 @@ const check = (ok, what) => {
   checks.push({ ok: !!ok, what })
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`)
 }
-const trashed = []
 
 let { app, page } = await launch(sb)
 try {
@@ -84,17 +82,48 @@ try {
   await waitFor(async () => (await runById(page, id)).state === 'Cancelled', { timeout: 60000, label: 'cancelled' })
   assertClean(page, 'steps')
 
-  // ---- Archive from the overview, with Undo, and the Archived filter ----
+  // ---- The row: Open on the right, Delete furthest from it and red under the pointer; the size of the results folder ----
   await go(page, '#/scans')
   const row = (host) => page.locator('tbody tr', { hasText: host })
   const chip = (name) => page.locator('.chips .chip', { hasText: name })
-  check((await row('WKS-STEPS').locator('button[aria-label^="Archive scan WKS-STEPS"]').count()) === 1 && (await row('WKS-STEPS').locator('button[aria-label^="Delete scan WKS-STEPS"]').count()) === 1, 'an ended scan has Archive and Delete in its row')
-  await page.locator('.scans .table').screenshot({ path: path.join(SHOTS, 'archive-0-before.png') })
+  const actions = await row('WKS-STEPS').locator('.actions > *').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')?.replace(/ (scan|for) .*/, '') ?? e.className))
+  console.log('[row actions]', actions.join(' | '))
+  check(actions.join() === 'Delete,Archive,Open results folder,Open', 'the row has Delete, Archive, the folder and Open, with Open on the right')
+  const del = row('WKS-STEPS').locator('button[aria-label^="Delete scan"]')
+  const alert = await page.evaluate(() => {
+    const el = document.createElement('span')
+    el.style.color = 'var(--alert)'
+    document.body.append(el)
+    const c = getComputedStyle(el).color
+    el.remove()
+    return c
+  })
+  const before = await del.evaluate((el) => getComputedStyle(el).color)
+  await del.hover()
+  await sleep(300)
+  const hovered = await del.evaluate((el) => getComputedStyle(el).color)
+  check(before !== alert && hovered === alert, `Delete turns red under the pointer (${before} → ${hovered})`)
+  await row('WKS-STEPS').screenshot({ path: path.join(SHOTS, 'row-delete-hover.png') })
+  await page.mouse.move(0, 0)
+  const runDir = (await runById(page, id)).config.outputDir
+  const actual = fs.readdirSync(runDir).reduce((sum, f) => sum + fs.statSync(path.join(runDir, f)).size, 0)
+  const shown = (await row('WKS-STEPS').locator('td').nth(6).textContent()).trim()
+  const [, num, unit] = /^([\d.]+) (B|KB|MB|GB)$/.exec(shown) ?? []
+  const shownBytes = Number(num) * { B: 1, KB: 1024, MB: 1024 ** 2, GB: 1024 ** 3 }[unit]
+  check(shownBytes > 0 && Math.abs(shownBytes - actual) / actual < 0.15, `the Size column shows the results folder (${shown}; ${actual} bytes on disk)`)
+  for (const [w, h] of [[1280, 800], [1440, 900]]) {
+    await setSize(app, w, h)
+    await page.locator('.scans .table').screenshot({ path: path.join(SHOTS, `table-${w}.png`) })
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    check(overflow <= 0, `no horizontal scrolling at ${w} x ${h}`)
+  }
+
+  // ---- Archive from the overview, with Undo, and the Archived filter ----
   await row('WKS-STEPS').locator('button[aria-label^="Archive scan"]').click()
   await waitFor(async () => (await row('WKS-STEPS').count()) === 0, { timeout: 5000, label: 'row leaves All' })
   check(/Archived WKS-STEPS/.test(await page.locator('.scans__done').textContent()), 'a message says it was archived')
   check(/1/.test(await chip('Archived').textContent()), 'the Archived chip counts it')
-  check(JSON.parse(fs.readFileSync(path.join((await runById(page, id)).config.outputDir, 'run.json'), 'utf8')).archivedAt, 'run.json has the archive mark')
+  check(JSON.parse(fs.readFileSync(path.join(runDir, 'run.json'), 'utf8')).archivedAt, 'run.json has the archive mark')
   await page.locator('.scans').screenshot({ path: path.join(SHOTS, 'archive-1-message.png') })
   await page.locator('.scans__done .linkbtn', { hasText: 'Undo' }).click()
   await waitFor(async () => (await row('WKS-STEPS').count()) === 1, { timeout: 5000, label: 'undo brings it back' })
@@ -114,32 +143,38 @@ try {
   await go(page, '#/scans')
   check((await row('WKS-STEPS').count()) === 0 && /1/.test(await chip('Archived').textContent()), 'still archived after a restart')
 
-  // ---- Delete: the warning, keeping it, then to the Trash ----
+  // ---- The delete question offers Archive instead ----
+  const dialog = page.locator('.dialog')
+  await row('WKS-SEEDED').locator('button[aria-label^="Delete scan"]').click()
+  await dialog.locator('.linkbtn', { hasText: 'archive it instead' }).click()
+  await waitFor(async () => (await row('WKS-SEEDED').count()) === 0 && (await dialog.count()) === 0, { timeout: 5000, label: 'archived instead' })
+  check(/Archived WKS-SEEDED/.test(await page.locator('.scans__done').textContent()) && fs.existsSync(seeded.dir), '"archive it instead" archives the scan and deletes nothing')
+  await page.locator('.scans__done .linkbtn', { hasText: 'Undo' }).click()
+  await waitFor(async () => (await row('WKS-SEEDED').count()) === 1, { timeout: 5000, label: 'seeded back' })
+
+  // ---- Delete: the warning, keeping it, then for good ----
   await chip('Archived').click()
   await row('WKS-STEPS').locator('button[aria-label^="Delete scan"]').click()
-  const dialog = page.locator('.dialog')
-  await waitFor(async () => /MB|KB|GB|bytes|B\)/.test((await dialog.textContent()) ?? ''), { timeout: 5000, label: 'size in the dialog' })
+  await waitFor(async () => /\d (B|KB|MB|GB)\)/.test((await dialog.textContent()) ?? ''), { timeout: 5000, label: 'size in the dialog' })
   const text = (await dialog.textContent()).replace(/\s+/g, ' ')
   console.log('[dialog]', text)
-  const outputDir = (await runById(page, id)).config.outputDir
-  check(/Delete the scan of WKS-STEPS\?/.test(text) && /goes to the Trash/.test(text) && text.includes(outputDir), 'the warning names the scan, the Trash and the folder')
-  check((await dialog.locator('button', { hasText: 'Move to Trash' }).count()) === 1, 'the button says Move to Trash')
+  check(/Delete the scan of WKS-STEPS for good\?/.test(text) && /It cannot be undone/.test(text) && text.includes(runDir), 'the warning names the scan and the folder and says it cannot be undone')
+  check(!/trash|recycle|bin\b/i.test(text), 'the warning says nothing of a Trash')
+  check(!/archive it instead/.test(text), 'an archived scan is not offered Archive again')
+  check((await dialog.locator('button', { hasText: 'Delete permanently' }).count()) === 1, 'the button says Delete permanently')
   check((await page.evaluate(() => document.activeElement?.textContent)) === 'Keep it', 'focus starts on Keep it')
   await dialog.screenshot({ path: path.join(SHOTS, 'delete-1-dialog.png') })
   await dialog.locator('button', { hasText: 'Keep it' }).click()
-  check(fs.existsSync(outputDir) && (await row('WKS-STEPS').count()) === 1, 'Keep it keeps the scan and its folder')
+  check(fs.existsSync(runDir) && (await row('WKS-STEPS').count()) === 1, 'Keep it keeps the scan and its folder')
   await row('WKS-STEPS').locator('button[aria-label^="Delete scan"]').click()
-  await dialog.locator('button', { hasText: 'Move to Trash' }).click()
+  await dialog.locator('button', { hasText: 'Delete permanently' }).click()
   await waitFor(async () => (await row('WKS-STEPS').count()) === 0, { timeout: 10000, label: 'row gone after delete' })
-  const inTrash = path.join(TRASH, path.basename(outputDir))
-  trashed.push(inTrash)
-  check(!fs.existsSync(outputDir), 'the folder has left the results folder')
-  check(process.platform !== 'darwin' || fs.existsSync(path.join(inTrash, 'run.json')), 'and is in the Trash')
-  check(/Moved WKS-STEPS .* to the Trash/.test(await page.locator('.scans__done').textContent()), 'a message says where it went')
+  check(!fs.existsSync(runDir), 'the folder is gone')
+  check(/Deleted WKS-STEPS/.test(await page.locator('.scans__done').textContent()), 'a message says it was deleted')
   check(!(await page.evaluate(() => window.lab.runs())).some((r) => r.config.id === id), 'the app no longer lists it')
   assertClean(page, 'delete')
 
-  // ---- The scan page: Archive, Unarchive, and a Trash that will not take the folder ----
+  // ---- The scan page: Archive, Unarchive, a deletion that fails, then works ----
   await go(page, `#/scans/${seeded.id}`)
   await page.locator('.runhead__actions button', { hasText: /^Archive$/ }).click()
   await waitFor(async () => (await page.locator('.runhead__title .badge', { hasText: 'Archived' }).count()) === 1, { timeout: 5000, label: 'Archived badge' })
@@ -149,26 +184,21 @@ try {
   await waitFor(async () => (await page.locator('.runhead__title .badge', { hasText: 'Archived' }).count()) === 0, { timeout: 5000, label: 'badge gone' })
   check(true, 'and Unarchive takes it back')
   if (process.platform === 'darwin') {
-    // An immutable folder can be neither moved nor emptied: the Trash fails, then deleting for good fails, then works once it may change.
+    // An immutable folder cannot be emptied: the deletion fails, says so, and leaves the scan; once the folder may change it works.
     const { execFileSync } = await import('node:child_process')
     execFileSync('chflags', ['uchg', seeded.dir])
     try {
       await page.locator('.runhead__actions button', { hasText: 'Delete' }).click()
-      await dialog.locator('button', { hasText: 'Move to Trash' }).click()
-      await waitFor(async () => (await dialog.locator('button', { hasText: 'Delete for good' }).count()) === 1, { timeout: 10000, label: 'Delete for good offered' })
-      const t2 = (await dialog.textContent()).replace(/\s+/g, ' ')
-      console.log('[dialog after the Trash failed]', t2)
-      check(/could not be moved to the Trash/.test(t2) && /cannot be undone/.test(t2), 'when the Trash fails, the dialog says so and that deleting for good cannot be undone')
-      await dialog.screenshot({ path: path.join(SHOTS, 'delete-2-trash-failed.png') })
-      await dialog.locator('button', { hasText: 'Delete for good' }).click()
+      await dialog.locator('button', { hasText: 'Delete permanently' }).click()
       await waitFor(async () => /could not be deleted completely/.test((await dialog.textContent()) ?? ''), { timeout: 10000, label: 'delete error' })
-      check(fs.existsSync(path.join(seeded.dir, 'run.json')), 'a failed delete for good leaves the scan, and says so')
+      await dialog.screenshot({ path: path.join(SHOTS, 'delete-2-failed.png') })
+      check(fs.existsSync(path.join(seeded.dir, 'run.json')), 'a failed deletion leaves the scan, and says so in the question')
     } finally {
       execFileSync('chflags', ['nouchg', seeded.dir])
     }
-    await dialog.locator('button', { hasText: 'Delete for good' }).click()
+    await dialog.locator('button', { hasText: 'Delete permanently' }).click()
     await waitFor(async () => (await page.evaluate(() => location.hash)) === '#/scans', { timeout: 10000, label: 'back on Scans' })
-    check(!fs.existsSync(seeded.dir) && !fs.existsSync(path.join(TRASH, path.basename(seeded.dir))), 'deleted for good: not in the results folder, not in the Trash')
+    check(!fs.existsSync(seeded.dir), 'trying again deletes it')
     await waitFor(async () => (await row('WKS-SEEDED').count()) === 0, { timeout: 5000, label: 'seeded row gone' })
     check(true, 'the scan page goes back to Scans, without the deleted scan')
   }
@@ -178,8 +208,6 @@ try {
   checks.push({ ok: false, what: String(e?.message ?? e) })
 } finally {
   await closeApp(app, page)
-  // The sandbox's own folders only, found by their exact names.
-  for (const t of trashed) if (t.startsWith(TRASH + path.sep) && /WKS-STEPS_\d{14}_[0-9a-f]{8}$/.test(t) && fs.existsSync(path.join(t, 'run.json'))) fs.rmSync(t, { recursive: true })
 }
 const failed = checks.filter((c) => !c.ok)
 console.log(`\n${checks.length - failed.length} of ${checks.length} checks passed. Screenshots: ${SHOTS}. Sandbox: ${sb.base}`)

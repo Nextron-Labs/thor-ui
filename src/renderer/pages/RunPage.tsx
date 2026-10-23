@@ -289,6 +289,11 @@ export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
             navigate({ name: 'scans' })
             void reloadRuns()
           }}
+          onArchive={async () => {
+            setRemoving(false)
+            const r = await window.lab.archive(id, true)
+            setArchiveError(r.ok ? undefined : r.error)
+          }}
         />
       )}
       {confirm && (

@@ -78,8 +78,8 @@ export interface LabApi {
   archive(id: string, on: boolean): Promise<RunActionResult>
   /** Bytes in the results folder of a scan; undefined when it cannot be read. */
   folderBytes(id: string): Promise<number | undefined>
-  /** Moves the results folder of a scan that has ended to the Trash, or with `permanently` deletes it for good, and drops the scan from the list. */
-  remove(id: string, permanently: boolean): Promise<RunActionResult>
+  /** Deletes the results folder of a scan that has ended, for good, and drops the scan from the list. */
+  remove(id: string): Promise<RunActionResult>
   copy(text: string): Promise<void>
   capabilities(): Promise<Capabilities>
   /** Shows the settings file in the file manager. */

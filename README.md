@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/3b411505-d6d8-4e44-9d2b-2e448443963d
 
 THOR on the command line is powerful, but a forensic lab run is long, and while it runs the console tells you little: lines scroll past, the findings are in a log you have to open or grep, and you cannot tell what the scanner is busy with or whether it is stuck. Running several images in parallel means several terminals competing for the same CPU. This app keeps THOR doing the scanning and adds what the console cannot give you:
 
-- **One place for all your scans.** Queue, run, cancel and reopen scans of several images side by side. Each scan has its own results folder with predictable file names, and earlier scans are still listed after a restart. Archive the ones you are done with, or move them to the Trash ([details](#archiving-and-deleting-scans)).
+- **One place for all your scans.** Queue, run, cancel and reopen scans of several images side by side. Each scan has its own results folder with predictable file names, and earlier scans are still listed after a restart. The Scans table shows how much disk space each scan's results take; archive the scans you are done with, or delete them ([details](#archiving-and-deleting-scans)).
 - **See findings while the scan runs.** Alerts, warnings and notices appear as THOR logs them, sortable and filterable, each with its reasons and the raw record. No waiting for the HTML report, no `jq` on a JSONL file.
 - **Know where the scan stands.** Progress, elapsed time, findings counts and scan issues at a glance, for every scan.
 - **Control the CPU of running scans.** THOR fixes the number of threads at start. The app gives all scans one shared CPU budget that you can change while they run.
@@ -261,10 +261,12 @@ THOR reports a file as done only once it has checked it, and that starts late. M
 The bar keeps moving until the first file is done: an empty bar would look stuck. A THOR build without the progress stream reports none of this, and its scans say *Scanning* from the start.
 
 ## Archiving and deleting scans
-A scan that has ended has two more buttons in its row of the Scans table, and on its own page:
+The **Size** column of the Scans table shows how much the results folder of each scan takes on disk, everything in it (the log, the report, the audit trail when there is one). It is measured when the app starts, every few seconds while a scan runs, and when it ends.
+
+A scan that has ended has two more buttons in its row of the Scans table (Delete, then Archive, left of the results folder and Open), and on its own page:
 
 - **Archive** takes it out of the list. It is then listed only under the **Archived** filter, where **Unarchive** brings it back. Nothing is moved: the mark is kept in the scan's `run.json`, so the scan stays archived after a restart and its folder stays where it is. A message after archiving has **Undo**.
-- **Delete** moves the scan's results folder to the Trash (the Recycle Bin on Windows), after a question that names the scan, the folder, its size and what goes with it (the findings, THOR's log and report, and the decisions saved in `triage.json`). Put back from the Trash, the scan is listed again the next time the app starts. When the Trash cannot take the folder (some network and removable drives have none), the question says why and offers **Delete for good**, which cannot be undone; nothing is deleted for good without that second click.
+- **Delete** deletes the scan's results folder for good, after a question that names the scan, the folder, its size and what goes with it (the findings, THOR's log and report, and the decisions saved in `triage.json`), says that it cannot be undone, and offers to archive the scan instead. Nothing goes to the Trash: Archive is the way to keep a scan. The icon turns red under the pointer. A deletion that stops half way (a file in use, no permission) says so and leaves the scan listed with what is left; the scan's `run.json` is deleted last, so trying again finishes the job.
 
 A scan that is queued or running has neither: cancel it first. The app deletes only a folder that holds the scan's own `run.json`, never the results folder itself.
 
@@ -329,7 +331,7 @@ Custom flags: `scripts/capture-customflags.mjs` takes the two screenshots above 
 
 The Activity tab: `scripts/e2e-activity.mjs` (the list of threads is the last section, below the charts; THOR's own work such as reading the directory tree is called an internal task, has no Skip and is not counted as a scan thread; a thread opening an archive skips the archive; a stand-in scanner, no real THOR needed).
 
-What a scan does before the counter moves, archiving and deleting: `scripts/e2e-scan-steps.mjs` (a real THOR scan with a CPU budget of 4 threads, `THOR_DIR=<THOR folder with a usable license>`, `DATA=<folder to scan>`, default `/opt/homebrew/Cellar`: the step names on the scan page and in the Scans table in THOR's order, then archiving with Undo and the Archived filter, still archived after a restart, the delete question, Keep it, Move to Trash, and on macOS a folder the Trash refuses, deleted for good; it takes its own folders out of the Trash again; `SHOTS=<folder>` saves screenshots).
+What a scan does before the counter moves, archiving and deleting: `scripts/e2e-scan-steps.mjs` (a real THOR scan with a CPU budget of 4 threads, `THOR_DIR=<THOR folder with a usable license>`, `DATA=<folder to scan>`, default `/opt/homebrew/Cellar`: the step names on the scan page and in the Scans table in THOR's order, then archiving with Undo and the Archived filter, still archived after a restart, the order of the row's buttons, Delete turning red under the pointer, the Size column against the folder on disk, no horizontal scrolling at 1280 and 1440 pixels, the delete question and its Archive instead, Keep it, Delete permanently, and on macOS a folder that cannot be emptied, then deleted on the second try; `SHOTS=<folder>` saves screenshots).
 
 Leaving while scans run: `scripts/e2e-quit.mjs` (closing the window and Quit both ask first; Keep open keeps the window and the scan, Cancel scans and exit stops THOR and then leaves; a stand-in scanner, no real THOR needed).
 
