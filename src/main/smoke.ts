@@ -1,5 +1,6 @@
 import { app, type BrowserWindow } from 'electron'
 import fs from 'node:fs'
+import { sourceProbe, sourceAvailable } from './sourceHealth'
 
 /** `--smoke-test=<file>`: the release pipeline starts the packaged app, which reports on itself and exits. */
 export const smokeFile = (argv: string[]): string | undefined => argv.find((a) => a.startsWith('--smoke-test='))?.slice('--smoke-test='.length)
@@ -17,8 +18,9 @@ export function writeSmokeFailure(file: string, ctx: SmokeContext) {
 }
 
 /**
- * Starts nothing new: waits for the real UI to render, checks the preload bridge and an IPC round trip, writes a JSON
- * report and returns whether it passed. Needs no debugger, so it also works on builds with Electron fuses switched on.
+ * Starts no scan: waits for the real UI to render, checks the preload bridge and an IPC round trip, has the packaged utility process
+ * probe the data folder (the evidence source check), writes a JSON report and returns whether it passed. Needs no debugger, so it
+ * also works on builds with Electron fuses switched on.
  */
 export async function runSmokeTest(win: BrowserWindow, file: string, ctx: SmokeContext): Promise<boolean> {
   const errors: string[] = []
@@ -47,7 +49,10 @@ export async function runSmokeTest(win: BrowserWindow, file: string, ctx: SmokeC
     }
     await new Promise((r) => setTimeout(r, 250))
   }
-  const ok = !!info.shell && !!info.bridge && !!info.ipc && !ctx.portableError && errors.length === 0
+  const source = await sourceProbe.check(app.getPath('userData'))
+  info.sourceProbe = source.status
+  info.sourceProbeDetail = source.detail
+  const ok = sourceAvailable(source) && !!info.shell && !!info.bridge && !!info.ipc && !ctx.portableError && errors.length === 0
   fs.writeFileSync(file, JSON.stringify({ ok, ...base(), dataDir: ctx.dataDir, portableError: ctx.portableError, ...info, errors }, null, 2))
   return ok
 }

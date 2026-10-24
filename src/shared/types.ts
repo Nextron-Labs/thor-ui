@@ -25,7 +25,17 @@ export interface PathMapping {
  */
 export type ScanMode = 'lab' | 'filescan'
 
+export interface SourceHealth {
+  path: string
+  status: 'available' | 'empty' | 'unavailable' | 'changed' | 'timeout'
+  checkedAt: string
+  identity?: { realPath: string; device: string; inode: string }
+  detail?: string
+}
+
 export interface RunConfig {
+  /** Read-only source identity captured when the scan was created. */
+  sourceBaseline?: SourceHealth[]
   id: string
   /** Absent in runs saved before file scan mode existed: those are lab scans. */
   mode?: ScanMode
@@ -448,6 +458,9 @@ export interface LaunchInfo {
 }
 
 export interface RunSummary {
+  /** Last checks, retained after the scan; not a guarantee of file readability or evidence integrity. */
+  sourceHealth?: SourceHealth[]
+  sourceCoverageUncertain?: boolean
   config: RunConfig
   state: RunState
   startedAt?: string

@@ -182,6 +182,12 @@ A scan whose limit is *lower* than another's would be starved while the other is
 
 (What THOR does with duplicated, malformed and stray flags was measured with the real thing and is in [docs/integration-note.md](docs/integration-note.md).)
 
+## Evidence source checks
+
+THOR UI checks each evidence directory when creating a scan, again before launching a queued scan, every 15 seconds while scanning, and at the end. The Activity tab shows the last check, including empty directories. A failed or changed source prevents launch. During a scan, source problems become persistent Scan issues and mark coverage as uncertain, even if the source later returns. THOR continues until it finishes or you cancel it; automatic pause, retry and resume are not available.
+
+Checks use a separate process with a five-second timeout, so an unresponsive mount does not block the app's event loop. They read directory metadata and one directory entry, without reading file contents or writing to evidence. The saved identity is the resolved path, device and directory inode/file ID. This can detect a mount disappearing or a directory being replaced; it is not a cryptographic evidence identity, and a filesystem may reuse identifiers or serve cached data. Files below a reachable root can still be unreadable. Mount loss before the first check cannot be distinguished from an intentionally empty directory without a previously saved identity.
+
 ## Skipping an element a thread is stuck on
 **Activity** lists the threads, longest-running first, with the element, how long THOR has been on it, its size and, when THOR names one, the step it is on. An element that has been in progress for **15 minutes** is marked *Hanging?* (after 5 minutes the time turns amber); the header of the scan and the Scans table point at it too. **Skip** asks THOR to stop working on that element and carries on with the rest of the scan. For something inside an archive the dialog offers the entry or the whole archive.
 

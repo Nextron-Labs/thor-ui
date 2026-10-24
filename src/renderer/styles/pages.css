@@ -1310,3 +1310,7 @@
     transform: rotate(0);
   }
 }
+
+.source-health { margin-bottom: var(--s-5); }
+.source-health .notice-line { flex-wrap: wrap; margin-top: var(--s-2); }
+.source-health .break-anywhere { overflow-wrap: anywhere; min-width: 0; }

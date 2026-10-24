@@ -11,6 +11,7 @@ import { Banner } from '../../ui/Banner'
 import { TimeChart, type SeriesPoint } from '../../ui/Charts'
 import { FilterChips } from '../../ui/Chips'
 import { CpuBudget } from '../../ui/CpuBudget'
+import { SourceHealthPanel } from './SourceHealthPanel'
 import { WorkersPanel } from './WorkersPanel'
 
 type Range = 'all' | '1h' | '10m'
@@ -70,6 +71,7 @@ export function ActivityTab({ run }: { run: RunSummary }) {
 
   return (
     <div className="tabscroll">
+      <SourceHealthPanel run={run} />
       <div className="tabcols">
         <section>
           <h2 className="h2" style={{ marginBottom: 8 }}>

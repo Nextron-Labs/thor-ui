@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell, utilityProcess } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -13,6 +13,7 @@ import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, re
 import { inferTargetOs, validateScope } from './pathmap'
 import { createQuitGuard } from './quitGuard'
 import { RunManager } from './runner'
+import { sourceProbe, sourceAvailable, utilityProbeProcess } from './sourceHealth'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
 import { lookup, PORTAL_URL, SetupError } from './portal'
 import { install, installForLicenseFile } from './setup'
@@ -123,24 +124,20 @@ async function prepare(draft: ScanDraft) {
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
   const safeHost = draft.sourceHostname.replace(/[^\w.-]+/g, '_').slice(0, 40) || 'evidence'
   const outputDir = path.join(settings.resultsDir, `${safeHost}_${stamp}_${id}`)
+  const sources = await Promise.all(roots.map((r) => sourceProbe.check(r.path)))
   const issues = validateScope({
     roots,
     mappings: draft.mappings,
     outputDir,
     sourceHostname: draft.sourceHostname,
-    realRoots: roots.map((r) => real(r.path)),
+    realRoots: sources.map((s) => s.identity?.realPath ?? s.path),
     realOutputDir: path.join(real(settings.resultsDir), path.basename(outputDir))
   })
-  for (const r of roots) {
-    try {
-      fs.accessSync(r.path, fs.constants.R_OK)
-      if (!fs.statSync(r.path).isDirectory()) issues.push({ field: 'roots', message: `Not a directory: ${r.path}` })
-    } catch {
-      issues.push({ field: 'roots', message: `Not readable: ${r.path}` })
-    }
-  }
+  sources.forEach((source, index) => {
+    if (!sourceAvailable(source)) issues.push({ field: 'roots', index, message: `Source unavailable: ${source.path}. ${source.detail ?? ''}` })
+  })
   // An exclusion that matches the evidence directory itself leaves THOR nothing to scan, and it says nothing about that.
-  issues.push(...excludeIssues(draft.excludePaths, roots.map((r) => ({ path: r.path, real: real(r.path) }))))
+  issues.push(...excludeIssues(draft.excludePaths, sources.map((s) => ({ path: s.path, real: s.identity?.realPath ?? s.path }))))
   // The custom flags (Settings → Advanced): THOR UI refuses the ones it sets itself, and THOR, which reads all its flags before it acts on
   // any, says whether it understands the rest. One flag it refuses would fail every scan, so that is found here and not in a failed run.
   const flags = checkFlagsText(settings.customFlags ?? '')
@@ -184,6 +181,7 @@ async function prepare(draft: ScanDraft) {
     evidenceLabel: draft.sourceHostname,
     sourceHostname: draft.sourceHostname.trim(),
     roots,
+    sourceBaseline: sources,
     mappings: draft.mappings,
     targetOs: draft.targetOs === 'auto' ? inferTargetOs(draft.mappings) : draft.targetOs,
     threads: manual === undefined ? clampThreads(settings.threadBudget, cpuCores()) : Math.max(1, Math.floor(manual) || 1),
@@ -296,6 +294,11 @@ app.whenReady().then(async () => {
     dialog.showErrorBox('THOR UI cannot start', portableProblem)
     return app.quit()
   }
+  // Utility processes work with the release's runAsNode fuse disabled.
+  sourceProbe.setLauncher((root) => {
+    const child = utilityProcess.fork(path.join(__dirname, 'source-probe.js'), [root], { stdio: ['ignore', 'pipe', 'ignore'], serviceName: 'Evidence source check' })
+    return utilityProbeProcess(child)
+  })
   loadSettings()
   // THORLAB_NO_COMMAND=1 runs scans without the live command channel (the CPU limit is then fixed when a scan starts).
   runs = new RunManager(() => settings, { command: process.env.THORLAB_NO_COMMAND !== '1' })
@@ -433,5 +436,5 @@ app.on('before-quit', (e) => {
   if (!quitGuard.allow()) e.preventDefault()
 })
 
-app.on('will-quit', killHelpers)
+app.on('will-quit', () => { killHelpers(); sourceProbe.close() })
 app.on('window-all-closed', () => app.quit())
