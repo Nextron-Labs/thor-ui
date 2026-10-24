@@ -3,12 +3,15 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
 import { showFlags, thorSaid } from '../shared/customFlags'
+import { foldText } from '../shared/triage'
 import { formatDuration } from '../shared/format'
 import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
 import { clampThreads, cpuCeiling } from '../shared/resources'
 import { toLevels } from '../shared/workers'
 import type {
   AddFilterResult,
+  CrossScanQuery,
+  CrossScanResult,
   NoteState,
   FindingDetail,
   FindingPage,
@@ -1018,6 +1021,38 @@ export class RunManager extends EventEmitter {
     return h.store.query(q)
   }
 
+  private searchGeneration = 0
+
+  async search(q: CrossScanQuery): Promise<CrossScanResult> {
+    if (!q || typeof q.text !== 'string' || q.text.trim().length < 2 || q.text.length > 512) throw new Error('Enter between 2 and 512 characters.')
+    if (q.runIds !== undefined && (!Array.isArray(q.runIds) || q.runIds.length === 0 || q.runIds.length > 10000 || q.runIds.some(id => typeof id !== 'string'))) throw new Error('Select at least one scan.')
+    if (q.severity && !['all', 'Alert', 'Warning', 'Notice'].includes(q.severity)) throw new Error('Unknown severity.')
+    const generation = ++this.searchGeneration
+    const terms = foldText(q.text).toLowerCase().split(/\s+/).filter(Boolean)
+    if (!terms.length) throw new Error('Enter search text.')
+    const ids = q.runIds ? new Set(q.runIds) : undefined
+    const selected = [...this.runs.values()].filter(h => (!ids || ids.has(h.summary.config.id)) && (q.includeArchived || !h.summary.archivedAt))
+      .sort((a, b) => b.summary.config.createdAt.localeCompare(a.summary.config.createdAt))
+      .map(h => ({ h, upTo: h.store.size, rev: h.store.rev, state: h.summary.state }))
+    const result: CrossScanResult = { rows: [], matched: 0, scansSearched: selected.length, truncated: false, searchedAt: new Date().toISOString(), query: structuredClone(q) }
+    for (const { h, upTo, rev, state } of selected) {
+      for (let offset = 0; offset < upTo; offset += 1000) {
+        // Yield between chunks so cancellation, live log processing and other IPC calls remain responsive.
+        await new Promise<void>(resolve => setImmediate(resolve))
+        if (generation !== this.searchGeneration) throw new Error('Search superseded by a newer request.')
+        if (this.runs.get(h.summary.config.id) !== h || h.store.rev !== rev) throw new Error('Scans or triage decisions changed during the search. Search again.')
+        const matches = h.store.searchChunk(terms, q.severity ?? 'all', q.includeHidden !== false, offset, Math.min(upTo, offset + 1000))
+        result.matched += matches.length
+        for (const hit of matches) {
+          if (result.rows.length >= 5000) break
+          result.rows.push({ runId: h.summary.config.id, hostname: h.summary.config.sourceHostname, state, archived: !!h.summary.archivedAt, key: hit.key, hidden: hit.hidden, finding: structuredClone(hit.row) })
+        }
+      }
+    }
+    result.truncated = result.matched > result.rows.length
+    return result
+  }
+
   // ---- What the reader decided about the findings of a scan (see triage.ts) ----
 
   private loadTriage(h: Handle) {
@@ -1143,7 +1178,7 @@ export class RunManager extends EventEmitter {
     const { h, rec, loc } = await this.record(id, seq)
     const row = h.store.row(seq)!
     const hiddenBy = h.store.hiddenBy(seq)
-    return { ...buildDetail(rec.obj, row, loc.length), localPath: row.path ? localPathFor(row.path, h.summary.config.mappings) : undefined, ...(hiddenBy > 0 ? { hiddenBy } : {}) }
+    return { ...buildDetail(rec.obj, row, loc.length), recordKey: h.store.key(seq), localPath: row.path ? localPathFor(row.path, h.summary.config.mappings) : undefined, ...(hiddenBy > 0 ? { hiddenBy } : {}) }
   }
 
   async reasons(id: string, seq: number, q: { search?: string; offset: number; limit: number }): Promise<ReasonsPage> {

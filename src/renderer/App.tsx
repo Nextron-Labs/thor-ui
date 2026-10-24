@@ -9,6 +9,7 @@ import { LabProvider, useLab } from './lib/store'
 import { NewScanPage } from './pages/NewScanPage'
 import { RunPage } from './pages/RunPage'
 import { ScansPage } from './pages/ScansPage'
+import { SearchPage } from './pages/SearchPage'
 import { SettingsPage } from './pages/SettingsPage'
 
 function Shell() {
@@ -29,7 +30,7 @@ function Shell() {
 
   useEffect(() => {
     const run = route.name === 'run' ? runs.find((r) => r.config.id === route.id) : undefined
-    document.title = { scans: 'Scans', new: 'New scan', settings: 'Settings', run: run ? run.config.sourceHostname : 'Scan' }[route.name] + ' – THOR UI'
+    document.title = { scans: 'Scans', new: 'New scan', search: 'Search', settings: 'Settings', run: run ? run.config.sourceHostname : 'Scan' }[route.name] + ' – THOR UI'
   }, [route, runs])
 
   useEffect(() => {
@@ -55,6 +56,7 @@ function Shell() {
           <a className="appnav__link" href={hrefFor({ name: 'scans' })} aria-current={section === 'scans' ? 'page' : undefined}>
             Scans
           </a>
+          <a className="appnav__link" href={hrefFor({ name: 'search' })} aria-current={section === 'search' ? 'page' : undefined}>Search</a>
           <a className="appnav__link" href={hrefFor({ name: 'settings' })} aria-current={section === 'settings' ? 'page' : undefined}>
             Settings
           </a>
@@ -68,8 +70,9 @@ function Shell() {
         <ErrorBoundary resetKey={JSON.stringify(route)} label="This page">
           {route.name === 'scans' && <ScansPage />}
           {route.name === 'new' && <NewScanPage />}
+          {route.name === 'search' && <SearchPage />}
           {route.name === 'settings' && <SettingsPage />}
-          {route.name === 'run' && <RunPage key={route.id} id={route.id} tab={route.tab} />}
+          {route.name === 'run' && <RunPage key={route.id} id={route.id} tab={route.tab} finding={route.finding} findingKey={route.findingKey} />}
         </ErrorBoundary>
       </main>
       {showSetup && <SetupDialog onClose={() => setSetup('closed')} />}

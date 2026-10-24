@@ -1,5 +1,7 @@
 import type {
   AddFilterResult,
+  CrossScanQuery,
+  CrossScanResult,
   NoteState,
   HandoverResult,
   Capabilities,
@@ -57,6 +59,7 @@ export interface LabApi {
   checkFlags(text: string): Promise<FlagCheck>
   validate(d: ScanDraft): Promise<ValidationIssue[]>
   start(d: ScanDraft): Promise<{ summary?: RunSummary; issues: ValidationIssue[] }>
+  searchRuns(query: CrossScanQuery): Promise<CrossScanResult>
   runs(): Promise<RunSummary[]>
   cancel(id: string): Promise<void>
   findings(id: string, q: FindingQuery): Promise<FindingPage>

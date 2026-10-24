@@ -243,6 +243,7 @@ export interface NoteState { key: string; note?: AnalystNote; problem?: string }
 export interface HandoverResult { ok: boolean; cancelled?: boolean; path?: string; error?: string }
 
 export interface FindingDetail {
+  recordKey?: string
   row: FindingRow
   /** Where the object lives on this workstation, derived from the run's path mappings (undefined without a matching mapping). */
   localPath?: string
@@ -722,4 +723,30 @@ export interface ValidationIssue {
   message: string
   /** Index of the affected evidence directory, mapping or exclusion pattern, when the issue concerns one entry. */
   index?: number
+}
+
+
+export interface CrossScanQuery {
+  text: string
+  runIds?: string[]
+  severity?: Severity | 'all'
+  includeArchived?: boolean
+  includeHidden?: boolean
+}
+export interface CrossScanMatch {
+  runId: string
+  hostname: string
+  state: RunState
+  archived: boolean
+  key: string
+  hidden: boolean
+  finding: FindingRow
+}
+export interface CrossScanResult {
+  rows: CrossScanMatch[]
+  matched: number
+  scansSearched: number
+  truncated: boolean
+  searchedAt: string
+  query: CrossScanQuery
 }

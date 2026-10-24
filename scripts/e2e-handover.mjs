@@ -25,6 +25,7 @@ try {
   assert(html.includes('Analyst comment &lt;script&gt;'))
   assert(!html.includes('<script>'))
   assert.match(html, /1 selected finding</)
+  await page.screenshot({ path: '/tmp/thor-handover.png' })
   assertClean(page, 'handover')
   console.log('Analyst note editing, relevance selection and native-dialog handover export passed')
 } finally { await closeApp(app, page); fs.rmSync(sb.base, { recursive: true, force: true }) }
