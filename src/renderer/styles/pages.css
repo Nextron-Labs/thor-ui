@@ -1314,3 +1314,9 @@
 .source-health { margin-bottom: var(--s-5); }
 .source-health .notice-line { flex-wrap: wrap; margin-top: var(--s-2); }
 .source-health .break-anywhere { overflow-wrap: anywhere; min-width: 0; }
+.analyst-note { width: 100%; resize: vertical; min-height: 160px; }
+.note-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-3); margin-top: var(--s-3); }
+.handover-form { display: grid; gap: var(--s-3); }
+.handover-form p { margin: 0; }
+.handover-format { display: grid; gap: var(--s-1); }
+.handover-path { overflow-wrap: anywhere; }

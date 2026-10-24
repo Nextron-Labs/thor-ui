@@ -1,5 +1,7 @@
 import type {
   AddFilterResult,
+  NoteState,
+  HandoverResult,
   Capabilities,
   FindingDetail,
   FindingPage,
@@ -64,6 +66,9 @@ export interface LabApi {
   clearFilters(id: string): Promise<TriageState | undefined>
   /** Marks the finding with this number relevant, or takes the mark off. */
   setRelevant(id: string, seq: number, on: boolean): Promise<TriageState | undefined>
+  note(id: string, seq: number): Promise<NoteState>
+  setNote(id: string, seq: number, key: string, text: string, at?: string): Promise<NoteState>
+  exportHandover(id: string, format: 'html' | 'json'): Promise<HandoverResult>
   reasons(id: string, seq: number, q: { search?: string; offset: number; limit: number }): Promise<ReasonsPage>
   raw(id: string, seq: number): Promise<string>
   issues(id: string): Promise<IssueRow[]>

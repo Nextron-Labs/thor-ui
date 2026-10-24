@@ -9,6 +9,7 @@ import { clampThreads, cpuCeiling } from '../shared/resources'
 import { toLevels } from '../shared/workers'
 import type {
   AddFilterResult,
+  NoteState,
   FindingDetail,
   FindingPage,
   FindingQuery,
@@ -31,11 +32,13 @@ import type {
 import { buildArgs, formatCommand, redactedCommand, runPaths } from './args'
 import { CommandChannel } from './command/channel'
 import { detectProtocol } from './command/protocol'
-import { buildDetail, buildReasons, RecordCache } from './detail'
+import { buildDetail, buildReasons, readRecordText, RecordCache } from './detail'
 import { classify, isScanModule } from './events'
 import { FindingStore, recordKey } from './findings'
 import { applyProgress, idleProgress, markStale, ProgressReader } from './progress'
 import { compareSource, sourceAvailable, sourceProbe } from './sourceHealth'
+import { NotesStore } from './notes'
+import type { Handover } from './handover'
 import { localPathFor } from './localpath'
 import { JsonlTailer } from './tailer'
 import { newId, readTriage, writeTriage } from './triage'
@@ -93,6 +96,7 @@ interface Handle {
   /** The saved decisions exist and could not be read: they are not written over (see StoredTriage.locked). */
   triageLocked?: boolean
   sourceCheck?: Promise<boolean>
+  notes?: NotesStore
 }
 
 export interface RunManagerOptions {
@@ -1083,6 +1087,48 @@ export class RunManager extends EventEmitter {
     if (!h.store.setRelevant(seq, on, new Date().toISOString())) return undefined
     if (h.store.rev !== before) this.saveTriage(h)
     return this.triageState(h)
+  }
+
+  private notes(h: Handle) {
+    return h.notes ??= new NotesStore(path.join(h.summary.config.outputDir, 'analyst-notes.json'))
+  }
+
+  note(id: string, seq: number): NoteState {
+    const h = this.runs.get(id)
+    const key = Number.isInteger(seq) && seq >= 0 ? h?.store.key(seq) : undefined
+    if (!h || !key) throw new Error('Finding not found')
+    const notes = this.notes(h)
+    return { key, note: notes.get(key), problem: notes.problem }
+  }
+
+  setNote(id: string, seq: number, key: string, text: string, expectedAt?: string): NoteState {
+    const h = this.runs.get(id)
+    if (!h || h.store.key(seq) !== key) throw new Error('The finding changed. Reopen it before saving your note.')
+    const note = this.notes(h).set(key, text, expectedAt)
+    return { key, note }
+  }
+
+  async handover(id: string): Promise<Handover> {
+    const h = this.runs.get(id)
+    if (!h) throw new Error('Scan not found')
+    const page = h.store.query({ relevantOnly: true, offset: 0, limit: 5001, upTo: h.store.size })
+    if (page.filtered === 0) throw new Error('Mark the findings you want to hand over as relevant first.')
+    if (page.filtered > 5000) throw new Error('Export at most 5,000 relevant findings at a time.')
+    if (h.triageSaveError || h.triageProblem || this.notes(h).problem) throw new Error(h.triageSaveError ?? h.triageProblem ?? this.notes(h).problem)
+    const selected = page.rows.map(row => ({ row: structuredClone(row), key: h.store.key(row.seq)!, note: this.notes(h).get(h.store.key(row.seq)!) }))
+    const data: Handover = { version: 1, exportedAt: new Date().toISOString(), selection: 'All findings marked relevant at export time, regardless of list filters.', scan: structuredClone(h.summary), issues: structuredClone(h.issues), findings: [] }
+    // Read the original records, including every reason, rather than the abbreviated details shown in the UI.
+    let bytes = 0
+    for (const item of selected) {
+      if (h.store.key(item.row.seq) !== item.key) throw new Error('The scan log changed during export. Try again.')
+      const loc = h.store.location(item.row.seq)!
+      bytes += loc.length + Buffer.byteLength(item.note?.text ?? '')
+      if (bytes > 64 * 1024 * 1024) throw new Error('The selected findings exceed the 64 MB export limit.')
+      const text = await readRecordText(h.summary.jsonPath, loc.offset, loc.length)
+      if (recordKey(text) !== item.key) throw new Error('The scan log changed during export. Try again.')
+      data.findings.push({ ...item, record: JSON.parse(text) })
+    }
+    return data
   }
 
   private async record(id: string, seq: number) {

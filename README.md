@@ -238,6 +238,12 @@ How the decisions work together:
 
 Everything is done in the main process, over every finding of the scan, not over the rows on screen. A filter looks at each finding once when it is set (a million synthetic findings: 0.4 s) and once more for every finding that arrives; marking or removing something does not sort the scan again.
 
+## Analyst notes and handover
+
+A finding's **Analyst note** tab saves a plain-text note with the scan, separately from THOR's assessment, in `analyst-notes.json`. Notes save after typing stops, on leaving the field, or with **Save note**. A failed save is shown and the draft is kept in memory while the app remains open. The record identity is checked before saving so a changed log cannot attach a note to a different finding. Unreadable notes files are preserved and not overwritten.
+
+**Export handover** exports every finding marked relevant, regardless of the current search or filters, as a standalone HTML report or JSON data. It includes the complete THOR records (all reasons and hashes), notes, configuration, versions and scan issues. It is a snapshot of selected findings, not the full report or a complete inventory of unread files. Exports are limited to 5,000 selected findings and 64 MB of source records. The save dialog chooses the destination; evidence directories and operational scan files are protected from accidental overwrite. HTML treats all evidence and analyst content as text and loads no scripts or external resources.
+
 ## Results of a scan
 Each scan has its own folder under the results folder, with explicit file names so the app never has to guess them from THOR's host-name-and-time-stamp defaults:
 
