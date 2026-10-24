@@ -23,6 +23,7 @@ import { ConfigTab } from './run/ConfigTab'
 import { DiagnosticsTab } from './run/DiagnosticsTab'
 import { FindingsTab } from './run/FindingsTab'
 import { IssuesTab } from './run/IssuesTab'
+import { HandoverButton } from './run/HandoverButton'
 import { ActivityTab } from './run/ActivityTab'
 
 /** One plain-language sentence about what the state means for the results. */
@@ -48,7 +49,7 @@ function stateNote(run: RunSummary): { icon: LucideIcon; tone: string; text: Rea
   }
 }
 
-export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
+export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: RunTab; finding?: number; findingKey?: string }) {
   const { runs, reloadRuns } = useLab()
   const run = runs.find((r) => r.config.id === id)
   const now = useNow(!!run && isActive(run.state))
@@ -103,6 +104,7 @@ export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
             <Button size="sm" icon={FolderOpen} onClick={() => window.lab.open(id, 'folder')}>
               Open results folder
             </Button>
+            <HandoverButton runId={id} />
             {run.reportPath && isFinished(run.state) && (
               <Button size="sm" icon={FileText} onClick={() => window.lab.open(id, 'report')}>
                 Open report
@@ -267,7 +269,7 @@ export function RunPage({ id, tab }: { id: string; tab: RunTab }) {
       </div>
       {/* Findings stays mounted so filters, scroll position and the open finding survive tab changes. */}
       <div className="runbody" hidden={tab !== 'findings'}>
-        <FindingsTab run={run} />
+        <FindingsTab run={run} initialFinding={finding} initialKey={findingKey} />
       </div>
       {tab === 'issues' && (
         <div className="runbody">

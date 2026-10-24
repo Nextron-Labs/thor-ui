@@ -1314,3 +1314,26 @@
 .source-health { margin-bottom: var(--s-5); }
 .source-health .notice-line { flex-wrap: wrap; margin-top: var(--s-2); }
 .source-health .break-anywhere { overflow-wrap: anywhere; min-width: 0; }
+.analyst-note { width: 100%; resize: vertical; min-height: 160px; }
+.note-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-3); margin-top: var(--s-3); }
+.handover-form { display: grid; gap: var(--s-3); }
+.handover-form p { margin: 0; }
+.handover-format { display: grid; gap: var(--s-1); }
+.handover-path { overflow-wrap: anywhere; }
+.notification-options, .notification-fields { display: grid; gap: var(--s-3); }
+.notification-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.notification-fields:disabled { opacity: .65; }
+.cross-search-form { display: grid; grid-template-columns: minmax(240px, 1fr) minmax(150px, 200px) auto; gap: var(--s-3); align-items: end; margin: var(--s-5) 0; }
+.search-options { display: flex; flex-wrap: wrap; gap: var(--s-4); margin-bottom: var(--s-4); }
+.search-scope { display: grid; gap: var(--s-2); max-height: 260px; overflow: auto; border: 1px solid var(--line); padding: var(--s-3); margin-bottom: var(--s-4); }
+.search-summary { margin: var(--s-4) 0; }
+.search-table-wrap { overflow-x: auto; margin-top: var(--s-4); }
+.search-results { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.search-results th, .search-results td { text-align: left; vertical-align: top; padding: var(--s-3); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.search-results th:nth-child(1) { width: 20%; }
+.search-results th:nth-child(2) { width: 11%; }
+.search-results th:nth-child(3) { width: 38%; }
+.search-results th:nth-child(4) { width: 20%; }
+.search-results th:nth-child(5) { width: 11%; }
+.search-pagination { display: flex; align-items: center; justify-content: flex-end; gap: var(--s-3); margin-top: var(--s-4); }
+@media (max-width: 850px) { .cross-search-form { grid-template-columns: 1fr; } .search-results { min-width: 720px; } }

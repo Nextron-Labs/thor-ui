@@ -11,7 +11,7 @@ export const ROW_H = 56
 const HEAD_H = 32
 const OVERSCAN = 6
 
-export type PanelTab = 'object' | 'reasons' | 'context' | 'raw'
+export type PanelTab = 'object' | 'reasons' | 'context' | 'notes' | 'raw'
 
 /** What the icon of a finding with issues says: that THOR reported something, and what it is (the details say the same). */
 const issueText = (row: FindingRow, glue: string) =>

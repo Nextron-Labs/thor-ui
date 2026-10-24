@@ -30,6 +30,22 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: Build and exercise analyst workflows
+        if: runner.os == 'Linux'
+        run: |
+          npm run build
+          xvfb-run -a node scripts/e2e-source-health.mjs
+          xvfb-run -a node scripts/e2e-handover.mjs
+          xvfb-run -a node scripts/e2e-cross-scan-search.mjs
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && always()
+        with:
+          name: analyst-workflow-screenshots
+          retention-days: 7
+          path: |
+            /tmp/thor-*.png
+            /tmp/thor-handover-report.pdf
+          if-no-files-found: ignore
 
   # Builds the unpacked app on each OS and starts it: catches packaging and launch problems on every pull request.
   package:

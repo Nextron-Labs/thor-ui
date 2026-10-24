@@ -136,6 +136,8 @@ export class FindingStore {
     return mark ? { ...e.row, relevant: { at: mark.at, ...(e.hid > 0 ? { excludedBy: e.hid } : {}) } } : e.row
   }
 
+  key(seq: number): string | undefined { return this.entries[seq]?.key }
+
   location(seq: number): { offset: number; length: number } | undefined {
     const e = this.entries[seq]
     return e && { offset: e.offset, length: e.length }
@@ -230,6 +232,18 @@ export class FindingStore {
       hidden: v.hidden,
       rev: this.revision
     }
+  }
+
+  /** A bounded, unsorted slice of the existing index for cross-scan search. */
+  searchChunk(terms: string[], severity: Severity | 'all', includeHidden: boolean, start: number, end: number) {
+    const hits: { row: FindingRow; key: string; hidden: boolean }[] = []
+    for (let i = start; i < Math.min(end, this.entries.length); i++) {
+      const e = this.entries[i]
+      const hidden = e.hid > 0 && !this.marks.has(e.key)
+      if ((!includeHidden && hidden) || (severity !== 'all' && e.row.severity !== severity)) continue
+      if (terms.every(t => containsPart(e.search, e.hashes, t))) hits.push({ row: this.row(i)!, key: e.key, hidden })
+    }
+    return hits
   }
 
   // ---- Triage: what the reader decided about the findings of this run ----

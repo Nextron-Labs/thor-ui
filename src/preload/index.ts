@@ -3,6 +3,13 @@ import { contextBridge, ipcRenderer } from 'electron'
 const call = (ch: string, ...a: unknown[]) => ipcRenderer.invoke(ch, ...a)
 
 contextBridge.exposeInMainWorld('lab', {
+  testNotification: () => call('notifications:test'),
+  notificationStatus: () => call('notifications:status'),
+  onOpenRun: (cb: (id: string) => void) => {
+    const handler = (_: unknown, id: string) => cb(id)
+    ipcRenderer.on('app:openRun', handler)
+    return () => ipcRenderer.removeListener('app:openRun', handler)
+  },
   getSettings: () => call('settings:get'),
   setSettings: (s: unknown) => call('settings:set', s),
   thorInfo: (withLicenses: boolean, force?: boolean) => call('thor:info', withLicenses, force),
@@ -19,6 +26,7 @@ contextBridge.exposeInMainWorld('lab', {
   checkFlags: (text: string) => call('flags:check', text),
   validate: (d: unknown) => call('scan:validate', d),
   start: (d: unknown) => call('scan:start', d),
+  searchRuns: (query: unknown) => call('runs:search', query),
   runs: () => call('runs:list'),
   cancel: (id: string) => call('run:cancel', id),
   findings: (id: string, q: unknown) => call('run:findings', id, q),
@@ -30,6 +38,9 @@ contextBridge.exposeInMainWorld('lab', {
   removeFilter: (id: string, filterId: string) => call('run:filter:remove', id, filterId),
   clearFilters: (id: string) => call('run:filter:clear', id),
   setRelevant: (id: string, seq: number, on: boolean) => call('run:relevant', id, seq, on),
+  note: (id: string, seq: number) => call('run:note', id, seq),
+  setNote: (id: string, seq: number, key: string, text: string, at?: string) => call('run:note:set', id, seq, key, text, at),
+  exportHandover: (id: string, format: string) => call('run:handover', id, format),
   reasons: (id: string, seq: number, q: unknown) => call('run:reasons', id, seq, q),
   raw: (id: string, seq: number) => call('run:raw', id, seq),
   diagnostics: (id: string) => call('run:diagnostics', id),
