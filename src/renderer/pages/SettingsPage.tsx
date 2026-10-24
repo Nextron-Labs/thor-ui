@@ -1,3 +1,5 @@
+import { notificationSettings } from '../../shared/notifications'
+import { NotificationOptions } from './settings/NotificationOptions'
 import { CircleAlert, CircleArrowUp, CircleCheck, ChevronDown, ChevronRight, ExternalLink, FolderOpen, LoaderCircle, RefreshCw, RotateCcw, Upload } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { LicenseCapabilities, Settings, UtilAction } from '../../shared/types'
@@ -177,6 +179,7 @@ export function SettingsPage() {
   const [threadBudget, setThreadBudget] = useState(String(settings.threadBudget))
   const [auditTrail, setAuditTrail] = useState(settings.auditTrail)
   const [customFlags, setCustomFlags] = useState(settings.customFlags ?? '')
+  const [notifications, setNotifications] = useState(() => notificationSettings(settings.notifications))
   const [saved, setSaved] = useState(false)
   const [saveError, setSaveError] = useState<string>()
   const [details, setDetails] = useState(false)
@@ -203,7 +206,8 @@ export function SettingsPage() {
     maxConcurrent !== String(settings.maxConcurrent) ||
     threadBudget !== String(settings.threadBudget) ||
     auditTrail !== settings.auditTrail ||
-    customFlags.trim() !== (settings.customFlags ?? '')
+    customFlags.trim() !== (settings.customFlags ?? '') ||
+    JSON.stringify(notifications) !== JSON.stringify(notificationSettings(settings.notifications))
   const free = useAsync(() => window.lab.freeSpace(resultsDir), [resultsDir])
   // Without lab mode scans run one at a time, whatever the setting says.
   const together = view.oneAtATime ? 1 : Math.max(1, Number(maxConcurrent) || 1)
@@ -218,7 +222,7 @@ export function SettingsPage() {
   const save = async () => {
     setSaveError(undefined)
     try {
-      const s: Settings = { thorDir, resultsDir, maxConcurrent: Number(maxConcurrent), threadBudget: Number(threadBudget), auditTrail, customFlags: customFlags.trim() }
+      const s: Settings = { thorDir, resultsDir, maxConcurrent: Number(maxConcurrent), threadBudget: Number(threadBudget), auditTrail, notifications, customFlags: customFlags.trim() }
       await lab.saveSettings(s)
       setSaved(true)
       window.setTimeout(() => setSaved(false), 4000)
@@ -233,6 +237,7 @@ export function SettingsPage() {
     setThreadBudget(String(settings.threadBudget))
     setAuditTrail(settings.auditTrail)
     setCustomFlags(settings.customFlags ?? '')
+    setNotifications(notificationSettings(settings.notifications))
   }
   const doImport = async () => {
     setLicMsg(undefined)
@@ -377,6 +382,10 @@ export function SettingsPage() {
             )}
           </Banner>
         )}
+      </Section>
+
+      <Section title="Notifications" hint="Desktop notifications while THOR UI remains open. Disabled by default.">
+        <NotificationOptions value={notifications} onChange={setNotifications} supported={capabilities.notifications !== false} />
       </Section>
 
       <Section title="Performance" hint="The CPU budget also applies to scans that are already running. It can be changed from the Scans page while scans run.">

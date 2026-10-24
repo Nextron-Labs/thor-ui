@@ -238,6 +238,12 @@ How the decisions work together:
 
 Everything is done in the main process, over every finding of the scan, not over the rows on screen. A filter looks at each finding once when it is set (a million synthetic findings: 0.4 s) and once more for every finding that arrives; marking or removing something does not sort the scan again.
 
+## Desktop notifications
+
+Enable notifications in **Settings → Notifications**, then save the settings. Choose completion, failure, evidence source problems, low result-disk space, and a finding-count threshold by minimum severity. Notifications are silent, identify the scan, and open it when clicked. Host names are opt-in; evidence paths, note text and finding content are never included. Restoring old scans does not replay notifications. A source problem alerts once per incident; low disk space alerts once until space recovers. Disk checks run every 30 seconds while scans are active.
+
+**Test notification** asks the operating system to show a test, even before settings are saved. The application must remain open. OS permissions and Do Not Disturb still apply. Windows portable ZIP builds may need a Start menu shortcut registered with the application's AppUserModelID; the application does not install one or claim delivery when the OS does not confirm it.
+
 ## Analyst notes and handover
 
 A finding's **Analyst note** tab saves a plain-text note with the scan, separately from THOR's assessment, in `analyst-notes.json`. Notes save after typing stops, on leaving the field, or with **Save note**. A failed save is shown and the draft is kept in memory while the app remains open. The record identity is checked before saving so a changed log cannot attach a note to a different finding. Unreadable notes files are preserved and not overwritten.

@@ -30,6 +30,9 @@ import type {
 } from '../shared/types'
 
 export interface LabApi {
+  testNotification(): Promise<{ ok: boolean; error?: string }>
+  notificationStatus(): Promise<{ supported: boolean; error?: string }>
+  onOpenRun(cb: (id: string) => void): () => void
   getSettings(): Promise<Settings>
   setSettings(s: Settings): Promise<Settings>
   thorInfo(withLicenses: boolean, force?: boolean): Promise<ThorInfo>
