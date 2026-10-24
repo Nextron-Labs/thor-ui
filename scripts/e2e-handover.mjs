@@ -49,6 +49,7 @@ try {
   assert(await report.getByText('Report content excerpt\nSecond line of preserved evidence', { exact: true }).isVisible())
   assert.equal(await report.locator('script,img,iframe').count(), 0)
   await report.screenshot({ path: '/tmp/thor-handover-report.png', fullPage: true })
+  await report.screenshot({ path: '/tmp/thor-handover-overview.png' })
   const noOverflow = () => report.evaluate(() => document.documentElement.scrollWidth <= innerWidth)
   assert(await noOverflow(), 'Desktop report must not overflow horizontally')
   await report.setViewportSize({ width: 390, height: 844 })

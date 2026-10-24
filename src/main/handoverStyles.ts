@@ -62,8 +62,9 @@ footer{display:flex;justify-content:space-between;gap:16px;margin-top:32px;paddi
   h1{font-size:30pt}h2{font-size:18pt}.hero{padding:22px 0 16px}.masthead{padding-bottom:16px}.metrics{margin-top:18px;padding:12px 0}.metric-value{font-size:23pt}
   .finding-index{margin:24px 0}.finding{border:0;border-top:2px solid var(--accent);margin:24px 0;break-inside:auto}.finding-head{padding:14px 0;background:#fff;break-inside:avoid;break-after:avoid}.finding-head h3{font-size:19pt}.finding-body{padding:16px 0 0}
   .finding-section+.finding-section{margin-top:16px;padding-top:14px}.finding-section>h4{margin-bottom:8px}.reason{padding:12px 14px;break-inside:auto}.reason-head,h4,h5,figcaption{break-after:avoid}
-  pre{font-size:8pt;white-space:pre-wrap;overflow-wrap:anywhere}.excerpt,.analyst-note,.issues li{break-inside:auto}.note-head{break-after:avoid}.facts>div{break-inside:avoid}.finding-top{flex-direction:row;align-items:center}
-  .coverage{break-inside:avoid;margin:18px 0;padding:12px 16px}.context-grid{grid-template-columns:1fr;gap:20px}.scan-context{margin-top:24px}.section-heading{break-after:avoid}.context-block h3{break-after:avoid}
+  pre{font-size:8pt;white-space:pre-wrap;overflow-wrap:anywhere}.excerpt,.analyst-note,.facts{break-inside:avoid}.issues li{break-inside:auto}.note-head{break-after:avoid}.facts>div{break-inside:avoid;padding:4px 0}.finding-top{flex-direction:row;align-items:center}
+  .excerpt{margin-top:8px}.excerpt figcaption{padding:4px 8px}.excerpt figcaption span{display:inline;margin-left:8px}.excerpt pre{padding:6px 10px;line-height:1.45}
+  .coverage{break-inside:avoid;margin:18px 0;padding:12px 16px}.context-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}.scan-context{margin-top:24px}.section-heading{break-after:avoid}.context-block h3{break-after:avoid}
   thead{display:table-header-group}tr{break-inside:avoid}thead th:nth-child(1),.index-number{display:table-cell}thead th:nth-child(2){width:45%}thead th:nth-child(3){width:16%}thead th:nth-child(4){width:34%}
   .hero{grid-template-columns:minmax(0,1fr) minmax(0,250px)}.brand span,.document-type{display:inline}.raw-record,footer a{display:none!important}a{color:inherit;text-decoration:none}
   footer{font-size:8pt}.report-head,.badge,.tag,.analyst-note,.coverage,.excerpt figcaption{-webkit-print-color-adjust:exact;print-color-adjust:exact}

@@ -36,11 +36,17 @@ const textList = (values: string[]) => `<ul class="plain-list">${values.map(v =>
 
 function excerpt(title: string, value: unknown, meta: string[] = []): string {
   if (!present(value)) return ''
-  return `<figure class="excerpt"><figcaption>${esc(title)}${meta.length ? `<span>${meta.map(esc).join(' · ')}</span>` : ''}</figcaption><pre>${typeof value === 'string' ? esc(value) : json(value)}</pre></figure>`
+  // Preserve binary/control characters visibly instead of letting HTML discard them.
+  const controls = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g
+  const controlNote = typeof value === 'string' && value.search(controls) >= 0 ? ['Control characters shown as \\xNN'] : []
+  const text = typeof value === 'string' ? esc(value.replace(controls, c => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`)) : json(value)
+  const caption = [...meta, ...controlNote]
+  return `<figure class="excerpt"><figcaption>${esc(title)}${caption.length ? `<span>${caption.map(esc).join(' · ')}</span>` : ''}</figcaption><pre>${text}</pre></figure>`
 }
 
 function reasons(record: Record<string, unknown>): string {
-  const items = list(record.reasons).map((r, i) => buildReason(r, i, { matches: Infinity, matchChars: Infinity }))
+  const recorded = list(record.reasons)
+  const items = recorded.map((r, i) => buildReason(r, i, { matches: Infinity, matchChars: Infinity }))
   return section('Detection reasons', items.length ? items.map(r => `<article class="reason">
     <div class="reason-head"><span class="eyebrow">Reason ${r.index + 1}</span>${r.kind ? `<span class="tag">${esc(r.kind)}</span>` : ''}${r.score !== undefined ? `<span class="reason-score">Score ${esc(r.score)}</span>` : ''}</div>
     ${r.ruleName ? `<h5 class="mono">${esc(r.ruleName)}</h5>` : ''}
@@ -48,7 +54,12 @@ function reasons(record: Record<string, unknown>): string {
     ${r.description && r.description !== r.summary && !r.summary.includes(r.description) ? `<p>${esc(r.description)}</p>` : ''}
     ${r.author || r.date ? `<p class="meta">${[r.author, r.date].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
     ${r.tags.length ? `<div class="tags">${r.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}
-    ${r.matched.map((m, i) => excerpt(`Matched string ${i + 1}`, m.data, [m.field, m.offset !== undefined ? `Offset ${m.offset}` : '', m.encoding].filter((s): s is string => !!s))).join('')}
+    ${r.matched.map((m, i) => {
+      const match = obj(list(obj(recorded[r.index]).matched)[i])
+      const context = obj(match.context)
+      return excerpt(`Matched string ${i + 1}`, m.data, [m.field, m.offset !== undefined ? `Offset ${m.offset}` : '', m.encoding].filter((s): s is string => !!s)) +
+        excerpt(`Surrounding context · match ${i + 1}`, context.data, [str(context.encoding)].filter(Boolean))
+    }).join('')}
     ${r.references.length ? `<div class="references"><span class="eyebrow">References</span>${textList(r.references)}</div>` : ''}
   </article>`).join('') : '<p class="meta">No detection reasons recorded.</p>')
 }
@@ -104,7 +115,8 @@ function finding(f: Handover['findings'][number], index: number, scan: RunSummar
           const data = obj(e.data)
           return excerpt(elements.length === 1 ? 'Content excerpt' : `Content excerpt ${i + 1}`, data.data, [str(content.type), str(data.encoding), typeof e.offset === 'number' ? `Offset ${e.offset}` : '', typeof content.length === 'number' ? `${formatBytes(content.length)} total content` : ''].filter(Boolean))
         }).join('') +
-        excerpt('First bytes', typeof s.first_bytes === 'string' ? s.first_bytes : firstBytes.data, [str(firstBytes.encoding)].filter(Boolean))
+        excerpt('First bytes', typeof s.first_bytes === 'string' ? s.first_bytes : firstBytes.data, [str(firstBytes.encoding)].filter(Boolean)) +
+        excerpt('First bytes · ASCII', firstBytes.ascii) + excerpt('First bytes · hex', firstBytes.hex)
       )}
       ${section('Related objects', d.related.length ? `<ul class="related">${d.related.map(r => `<li><div class="mono">${esc(r.path ?? r.type ?? 'Object')}</div><p class="meta">${[r.type, r.relations.join(', '), r.exists ? `Exists: ${r.exists}` : ''].filter(Boolean).map(esc).join(' · ')}</p></li>`).join('')}</ul>` : '')}
       ${section('Scan context', `<dl class="facts">${contextFields}${kv('Record key', f.key, true)}</dl>`)}

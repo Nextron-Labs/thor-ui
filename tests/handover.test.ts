@@ -62,13 +62,17 @@ describe('readable HTML handover', () => {
     record.reasons[0].matched = Array.from({ length: 7 }, (_, i) => ({ field: '/content', offset: i, data: { encoding: 'plain', data: `${longMatch}_${i}` } }))
     record.subject.content.elements = [{ data: { data: longContent, encoding: 'plain' } }, { data: { data: 'SECOND_CONTENT_ELEMENT', encoding: 'plain' } }]
     record.subject.entry = { EventID: 4688, CommandLine: 'VISIBLE_EVENT_ENTRY' }
-    record.subject.first_bytes = { data: 'FIRST_BYTES', encoding: 'hex' }
+    record.reasons[0].matched[0].context = { data: 'SURROUNDING_CONTEXT', encoding: 'plain' }
+    record.subject.first_bytes = { ascii: 'MZ\u0000FIRST_BYTES', hex: '4d5a00' }
     const report = visible(handoverHtml(h))
     expect(report).toContain(longMatch + '_6')
     expect(report).toContain(longContent)
     expect(report).toContain('SECOND_CONTENT_ELEMENT')
     expect(report).toContain('VISIBLE_EVENT_ENTRY')
     expect(report).toContain('FIRST_BYTES')
+    expect(report).toContain('MZ\\x00FIRST_BYTES')
+    expect(report).toContain('4d5a00')
+    expect(report).toContain('SURROUNDING_CONTEXT')
     // The application panel keeps its existing, bounded previews.
     expect(buildReasons(record, { offset: 0, limit: 1 }).items[0].matched).toHaveLength(5)
     expect(buildReasons(record, { offset: 0, limit: 1 }).items[0].matched[0].data).toHaveLength(401)
