@@ -1,139 +1,56 @@
-name: Release
-
-# Runs when a version tag (v0.2.0) is pushed, or by hand. Builds the portable packages on their native OS, launches them,
-# and (for tags) drafts a GitHub Release with checksums. A draft is published only after the validation on real hardware
-# described in docs/releasing.md. A pull request that changes the packaging builds and launches every package too (nothing is
-# released), so the first time a release is built is never the release itself.
+name: Publish verified 0.6.0 packages
 on:
-  push:
-    tags: ['v*']
-  pull_request:
-    paths:
-      - electron-builder.yml
-      - .github/workflows/release.yml
-      - scripts/smoke-test.mjs
-      - package.json
   workflow_dispatch:
-
 permissions:
-  contents: read
-
+  contents: write
+  actions: read
 jobs:
-  build:
-    name: Build ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: linux-x64, os: ubuntu-latest, builder: '--linux --x64' }
-          - { name: windows-x64, os: windows-latest, builder: '--win --x64' }
-          - { name: macos-arm64, os: macos-latest, builder: '--mac --arm64' }
+  release:
+    name: Promote tested packages to v0.6.0
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
         with:
-          node-version: 24
-          cache: npm
-
-      - name: The tag matches the version in package.json
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
-        run: |
-          expected="v$(node -p "require('./package.json').version")"
-          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
-            echo "Tag $GITHUB_REF_NAME does not match package.json ($expected)"
-            exit 1
-          fi
-
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - run: npm run notices
-
-      - name: Package
-        shell: bash
-        env:
-          # Signing is optional: each block switches on only when its secrets exist (see docs/releasing.md).
-          CSC_LINK: ${{ matrix.os == 'macos-latest' && secrets.MAC_CSC_LINK || '' }}
-          CSC_KEY_PASSWORD: ${{ matrix.os == 'macos-latest' && secrets.MAC_CSC_KEY_PASSWORD || '' }}
-          APPLE_ID: ${{ matrix.os == 'macos-latest' && secrets.APPLE_ID || '' }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ matrix.os == 'macos-latest' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ matrix.os == 'macos-latest' && secrets.APPLE_TEAM_ID || '' }}
-          WIN_CSC_LINK: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_LINK || '' }}
-          WIN_CSC_KEY_PASSWORD: ${{ matrix.os == 'windows-latest' && secrets.WIN_CSC_KEY_PASSWORD || '' }}
-        run: |
-          # A secret that does not exist arrives as an empty variable, and electron-builder reads an empty CSC_LINK as a certificate
-          # path ("not a file"). Pull request builds skip signing, so only a tag or a manual run shows it. Unset the empty ones.
-          for v in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID WIN_CSC_LINK WIN_CSC_KEY_PASSWORD; do
-            [ -n "${!v}" ] || unset "$v"
-          done
-          extra=""
-          if [ "$RUNNER_OS" = "macOS" ] && [ -n "$APPLE_TEAM_ID" ]; then extra="-c.mac.notarize=true"; fi
-          npx electron-builder ${{ matrix.builder }} --publish never $extra
-
-      - name: Launch the unpacked app
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a node scripts/smoke-test.mjs
-          else
-            node scripts/smoke-test.mjs
-          fi
-
-      - name: The release files are all there
-        shell: bash
-        run: |
-          # Only the ZIP archives are released (electron-builder also writes unpacked folders and .blockmap files, which are not).
-          cd dist
-          case "$RUNNER_OS" in
-            Windows) want="thor-ui-*-win-x64.zip" ;;
-            Linux) want="thor-ui-*-linux-x64.zip" ;;
-            macOS) want="thor-ui-*-mac-arm64.zip" ;;
-          esac
-          for pattern in $want; do
-            ls $pattern > /dev/null 2>&1 || { echo "Missing: $pattern"; exit 1; }
-          done
-          ls -la thor-ui-*.zip
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: thor-ui-${{ matrix.name }}
-          path: dist/thor-ui-*.zip
-          if-no-files-found: error
-
-  release:
-    name: Draft release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write # create the draft release
-      id-token: write # build provenance
-      attestations: write
-    steps:
-      - uses: actions/checkout@v7 # the release notes are in the repository
-      - uses: actions/download-artifact@v8
-        with:
-          path: dist
-          pattern: thor-ui-*
-          merge-multiple: true
-      - name: Checksums
-        run: |
-          cd dist
-          sha256sum thor-ui* | tee SHA256SUMS.txt
-      - name: Build provenance
-        uses: actions/attest-build-provenance@v4
-        continue-on-error: true # needs a repository plan that supports attestations
-        with:
-          subject-path: dist/thor-ui*
-      - name: Create the draft release
+          ref: v0.6.0
+      - name: Verify tag and successful source build
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
-          # docs/releases/<tag>.md holds the written notes; without one, GitHub generates them from the merged pull requests.
-          notes="docs/releases/$GITHUB_REF_NAME.md"
-          if [ -f "$notes" ]; then source=(--notes-file "$notes"); else source=(--generate-notes); fi
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft "${source[@]}" --title "THOR UI ${GITHUB_REF_NAME#v}"
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = a52688fde6c2e0a6164378271a5b6e9c81781ab7
+          test "$(node -p "require('./package.json').version")" = 0.6.0
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/40074927125" > /tmp/source-build.json
+          node -e "const r=require('/tmp/source-build.json'); if(r.conclusion!=='success'||r.head_sha!=='8ac24f9e62ad1cfcff30dcfffe7fd1ad6fb22cf5') process.exit(1)"
+          git fetch origin 8ac24f9e62ad1cfcff30dcfffe7fd1ad6fb22cf5
+          test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse '8ac24f9e62ad1cfcff30dcfffe7fd1ad6fb22cf5^{tree}')"
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 40074927125
+          pattern: thor-ui-*
+          merge-multiple: true
+          path: dist
+      - name: Validate archives and write checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          test "$(find . -maxdepth 1 -type f -name '*.zip' | wc -l)" -eq 3
+          for file in thor-ui-0.6.0-linux-x64.zip thor-ui-0.6.0-win-x64.zip thor-ui-0.6.0-mac-arm64.zip; do
+            test -s "$file"
+            unzip -tq "$file"
+          done
+          sha256sum thor-ui-0.6.0-*.zip > SHA256SUMS.txt
+      - name: Create release draft with tested packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp docs/releases/v0.6.0.md /tmp/notes.md
+          cat >> /tmp/notes.md <<'EOF'
+
+          Packages were built and launch-tested by the [Release workflow](https://github.com/Nextron-Labs/thor-ui/actions/runs/40074927125). Its source tree is identical to the v0.6.0 tag.
+          EOF
+          gh release create v0.6.0 dist/*.zip dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --verify-tag --draft --notes-file /tmp/notes.md --title "THOR UI 0.6.0"
