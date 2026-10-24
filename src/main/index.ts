@@ -1,8 +1,10 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, screen, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, screen, shell, utilityProcess } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { notificationSettings } from '../shared/notifications'
+import { NotificationTracker, type ScanNotification } from './notifications'
 import { CUSTOM_FLAGS_MAX_CHARS, checkFlagsText, thorSaid } from '../shared/customFlags'
 import { excludeIssues } from '../shared/excludes'
 import { plural } from '../shared/format'
@@ -12,6 +14,7 @@ import type { Capabilities, FindingQuery, FlagCheck, RunActionResult, RunConfig,
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { inferTargetOs, validateScope } from './pathmap'
 import { createQuitGuard } from './quitGuard'
+import { handoverHtml } from './handover'
 import { RunManager } from './runner'
 import { sourceProbe, sourceAvailable, utilityProbeProcess } from './sourceHealth'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
@@ -56,6 +59,7 @@ if (process.env.THORLAB_USER_DATA) {
 const defaultThorDir = () => path.join(portable?.dataDir ?? app.getPath('userData'), 'THOR')
 
 const capabilities = (): Capabilities => ({
+  notifications: Notification.isSupported(),
   defaultThorDir: defaultThorDir(),
   portableDataDir: portable?.dataDir,
   settingsFile: settingsFile(),
@@ -80,7 +84,8 @@ const defaults = (): Settings => ({
   threadBudget: cpuCores(),
   // Off: the audit trail needs 400 MB to 8 GB of disk per scanned system.
   auditTrail: false,
-  customFlags: ''
+  customFlags: '',
+  notifications: notificationSettings()
 })
 let settings: Settings
 function loadSettings() {
@@ -92,6 +97,7 @@ function loadSettings() {
     // Settings can travel with a portable drive to a computer with fewer cores.
     settings.threadBudget = clampThreads(settings.threadBudget, cpuCores())
     // The file can be edited by hand: anything but text is no flags.
+    settings.notifications = notificationSettings(settings.notifications)
     settings.customFlags = typeof settings.customFlags === 'string' ? settings.customFlags : ''
   } catch {
     settings = defaults()
@@ -101,6 +107,7 @@ function loadSettings() {
 function saveSettings(s: Settings) {
   settings = {
     ...s,
+    notifications: notificationSettings(s.notifications),
     threadBudget: clampThreads(s.threadBudget, cpuCores()),
     maxConcurrent: Math.max(1, Math.floor(s.maxConcurrent) || 1),
     customFlags: typeof s.customFlags === 'string' ? s.customFlags.trim().slice(0, CUSTOM_FLAGS_MAX_CHARS) : ''
@@ -206,6 +213,38 @@ function send(channel: string, ...args: unknown[]) {
   if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(channel, ...args)
 }
 
+const nativeNotifications = new Set<Notification>()
+let notificationProblem: string | undefined
+function showNotification(n: ScanNotification): Promise<{ ok: boolean; error?: string }> {
+  if (!Notification.isSupported()) return Promise.resolve({ ok: false, error: 'Desktop notifications are not supported on this system.' })
+  return new Promise((resolve) => {
+    let notice: Notification
+    let done = false
+    const finish = (ok: boolean, error?: string) => {
+      if (done) return
+      done = true; clearTimeout(timer)
+      notificationProblem = error
+      resolve({ ok, error })
+    }
+    const timer = setTimeout(() => finish(false, 'The operating system did not confirm the notification. Check notification permissions and Do Not Disturb.'), 5000)
+    try {
+      notice = new Notification({ title: n.title, body: n.body, silent: true })
+      nativeNotifications.add(notice)
+      if (nativeNotifications.size > 32) { const first = nativeNotifications.values().next().value!; first.close(); nativeNotifications.delete(first) }
+      notice.once('show', () => finish(true))
+      notice.once('failed', (_event, error) => { nativeNotifications.delete(notice); finish(false, error || 'Notification could not be shown.') })
+      notice.once('close', () => nativeNotifications.delete(notice))
+      notice.once('click', () => {
+        if (!win || win.isDestroyed()) return
+        if (win.isMinimized()) win.restore()
+        win.show(); win.focus()
+        if (runs.get(n.runId)) send('app:openRun', n.runId)
+      })
+      notice.show()
+    } catch (e: any) { finish(false, e.message) }
+  })
+}
+
 /** Closing the window and quitting ask first while scans run (see quitGuard.ts). */
 const quitGuard = createQuitGuard({
   activeCount: () => runs?.activeCount() ?? 0,
@@ -304,6 +343,24 @@ app.whenReady().then(async () => {
   runs = new RunManager(() => settings, { command: process.env.THORLAB_NO_COMMAND !== '1' })
   runs.on('update', (s) => send('runs:update', s))
   await restoreRuns()
+  if (process.platform === 'win32') app.setAppUserModelId('com.nextron-systems.thor-ui')
+  const notifications = new NotificationTracker(() => settings.notifications, n => { void showNotification(n) })
+  notifications.seed(runs.list())
+  runs.on('update', s => notifications.update(s))
+  let checkingDisk = false
+  const diskTimer = setInterval(async () => {
+    if (checkingDisk || !notificationSettings(settings.notifications).enabled) return
+    checkingDisk = true
+    try {
+      const folders = new Map<string, (ReturnType<RunManager['list']>)[number]>()
+      for (const run of runs.list()) if (['Starting', 'Running', 'Finalizing'].includes(run.state)) folders.set(path.dirname(run.config.outputDir), run)
+      for (const [folder, run] of folders) notifications.disk(folder, await freeSpace(folder), run)
+    } finally { checkingDisk = false }
+  }, 30000)
+  diskTimer.unref()
+  app.once('will-quit', () => { clearInterval(diskTimer); for (const notice of nativeNotifications) notice.close() })
+  ipcMain.handle('notifications:test', () => showNotification({ runId: '', title: 'THOR UI - Test notification', body: 'Desktop notifications are working.' }))
+  ipcMain.handle('notifications:status', () => ({ supported: Notification.isSupported(), error: notificationProblem }))
 
   ipcMain.handle('settings:get', () => settings)
   ipcMain.handle('settings:set', (_e, s: Settings) => {
@@ -389,6 +446,7 @@ app.whenReady().then(async () => {
     if (issues.length) return { issues }
     return { summary: runs.enqueue(config), issues: [] }
   })
+  ipcMain.handle('runs:search', (_e, query) => runs.search(query))
   ipcMain.handle('runs:list', () => runs.list())
   ipcMain.handle('run:cancel', (_e, id: string) => runs.cancel(id))
   ipcMain.handle('run:findings', (_e, id: string, q: FindingQuery) => runs.findings(id, q))
@@ -401,6 +459,30 @@ app.whenReady().then(async () => {
   ipcMain.handle('run:filter:remove', (_e, id: unknown, filterId: unknown) => (typeof id === 'string' && typeof filterId === 'string' ? runs.removeFilter(id, filterId.slice(0, 80)) : undefined))
   ipcMain.handle('run:filter:clear', (_e, id: unknown) => (typeof id === 'string' ? runs.clearFilters(id) : undefined))
   ipcMain.handle('run:relevant', (_e, id: unknown, seq: unknown, on: unknown) => (typeof id === 'string' && typeof seq === 'number' && typeof on === 'boolean' ? runs.setRelevant(id, seq, on) : undefined))
+  ipcMain.handle('run:note', (_e, id: string, seq: number) => runs.note(id, seq))
+  ipcMain.handle('run:note:set', (_e, id: unknown, seq: unknown, key: unknown, text: unknown, expectedAt: unknown) => {
+    if (typeof id !== 'string' || !Number.isInteger(seq) || typeof key !== 'string' || typeof text !== 'string' || (expectedAt !== undefined && typeof expectedAt !== 'string')) throw new Error('Invalid note')
+    return runs.setNote(id, seq as number, key, text, expectedAt as string | undefined)
+  })
+  ipcMain.handle('run:handover', async (_e, id: string, format: string) => {
+    if (format !== 'html' && format !== 'json') return { ok: false, error: 'Unknown export format.' }
+    try {
+      const data = await runs.handover(id)
+      const file = await dialog.showSaveDialog(win!, { title: 'Export analyst handover', defaultPath: `handover-${id}.${format}`, filters: [{ name: format === 'html' ? 'HTML handover' : 'JSON handover', extensions: [format] }] })
+      if (file.canceled || !file.filePath) return { ok: false, cancelled: true }
+      const dest = path.resolve(file.filePath)
+      const actual = path.join(real(path.dirname(dest)), path.basename(dest))
+      const under = (root: string) => { const rel = path.relative(root, actual); return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)) }
+      if (data.scan.config.roots.some(r => under(path.resolve(r.path)) || under(data.scan.config.sourceBaseline?.find(s => s.path === r.path)?.identity?.realPath ?? path.resolve(r.path)))) throw new Error('Choose an export destination outside the evidence directories.')
+      // Never replace a scan log, manifest, notes or another operational file.
+      if (under(real(data.scan.config.outputDir)) && !/^handover[-.].*\.(html|json)$/i.test(path.basename(dest))) throw new Error('Use a filename beginning with handover- inside the scan results folder.')
+      const body = format === 'html' ? handoverHtml(data) : JSON.stringify(data, null, 2) + '\n'
+      const tmp = `${dest}.${crypto.randomBytes(6).toString('hex')}.tmp`
+      try { await fs.promises.writeFile(tmp, body, { flag: 'wx' }); await fs.promises.rename(tmp, dest) }
+      finally { await fs.promises.rm(tmp, { force: true }).catch(() => undefined) }
+      return { ok: true, path: dest }
+    } catch (e: any) { return { ok: false, error: e.message } }
+  })
   ipcMain.handle('run:reasons', (_e, id: string, seq: number, q: { search?: string; offset: number; limit: number }) => runs.reasons(id, seq, q))
   ipcMain.handle('run:raw', (_e, id: string, seq: number) => runs.raw(id, seq))
   ipcMain.handle('run:diagnostics', (_e, id: string) => runs.diagnostics(id))

@@ -238,7 +238,12 @@ export interface RelatedObject {
   relations: string[]
 }
 
+export interface AnalystNote { text: string; updatedAt: string }
+export interface NoteState { key: string; note?: AnalystNote; problem?: string }
+export interface HandoverResult { ok: boolean; cancelled?: boolean; path?: string; error?: string }
+
 export interface FindingDetail {
+  recordKey?: string
   row: FindingRow
   /** Where the object lives on this workstation, derived from the run's path mappings (undefined without a matching mapping). */
   localPath?: string
@@ -506,7 +511,20 @@ export interface RunDiagnostics {
   logResets: number
 }
 
+export interface NotificationSettings {
+  enabled: boolean
+  completed: boolean
+  failed: boolean
+  sources: boolean
+  lowDisk: boolean
+  lowDiskGiB: number
+  findingLevel: 'off' | Severity
+  findingCount: number
+  showHostnames: boolean
+}
+
 export interface Settings {
+  notifications?: NotificationSettings
   thorDir: string
   resultsDir: string
   maxConcurrent: number
@@ -671,6 +689,7 @@ export interface SetupResult {
 }
 
 export interface Capabilities {
+  notifications?: boolean
   /** Where "Get THOR and a license" puts the program when no THOR folder is set. */
   defaultThorDir: string
   /** Set in strict portable mode: the folder (beside the application) that holds settings and results. */
@@ -704,4 +723,30 @@ export interface ValidationIssue {
   message: string
   /** Index of the affected evidence directory, mapping or exclusion pattern, when the issue concerns one entry. */
   index?: number
+}
+
+
+export interface CrossScanQuery {
+  text: string
+  runIds?: string[]
+  severity?: Severity | 'all'
+  includeArchived?: boolean
+  includeHidden?: boolean
+}
+export interface CrossScanMatch {
+  runId: string
+  hostname: string
+  state: RunState
+  archived: boolean
+  key: string
+  hidden: boolean
+  finding: FindingRow
+}
+export interface CrossScanResult {
+  rows: CrossScanMatch[]
+  matched: number
+  scansSearched: number
+  truncated: boolean
+  searchedAt: string
+  query: CrossScanQuery
 }

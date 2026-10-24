@@ -1,5 +1,9 @@
 import type {
   AddFilterResult,
+  CrossScanQuery,
+  CrossScanResult,
+  NoteState,
+  HandoverResult,
   Capabilities,
   FindingDetail,
   FindingPage,
@@ -28,6 +32,9 @@ import type {
 } from '../shared/types'
 
 export interface LabApi {
+  testNotification(): Promise<{ ok: boolean; error?: string }>
+  notificationStatus(): Promise<{ supported: boolean; error?: string }>
+  onOpenRun(cb: (id: string) => void): () => void
   getSettings(): Promise<Settings>
   setSettings(s: Settings): Promise<Settings>
   thorInfo(withLicenses: boolean, force?: boolean): Promise<ThorInfo>
@@ -52,6 +59,7 @@ export interface LabApi {
   checkFlags(text: string): Promise<FlagCheck>
   validate(d: ScanDraft): Promise<ValidationIssue[]>
   start(d: ScanDraft): Promise<{ summary?: RunSummary; issues: ValidationIssue[] }>
+  searchRuns(query: CrossScanQuery): Promise<CrossScanResult>
   runs(): Promise<RunSummary[]>
   cancel(id: string): Promise<void>
   findings(id: string, q: FindingQuery): Promise<FindingPage>
@@ -64,6 +72,9 @@ export interface LabApi {
   clearFilters(id: string): Promise<TriageState | undefined>
   /** Marks the finding with this number relevant, or takes the mark off. */
   setRelevant(id: string, seq: number, on: boolean): Promise<TriageState | undefined>
+  note(id: string, seq: number): Promise<NoteState>
+  setNote(id: string, seq: number, key: string, text: string, at?: string): Promise<NoteState>
+  exportHandover(id: string, format: 'html' | 'json'): Promise<HandoverResult>
   reasons(id: string, seq: number, q: { search?: string; offset: number; limit: number }): Promise<ReasonsPage>
   raw(id: string, seq: number): Promise<string>
   issues(id: string): Promise<IssueRow[]>

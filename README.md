@@ -238,6 +238,24 @@ How the decisions work together:
 
 Everything is done in the main process, over every finding of the scan, not over the rows on screen. A filter looks at each finding once when it is set (a million synthetic findings: 0.4 s) and once more for every finding that arrives; marking or removing something does not sort the scan again.
 
+## Desktop notifications
+
+Enable notifications in **Settings → Notifications**, then save the settings. Choose completion, failure, evidence source problems, low result-disk space, and a finding-count threshold by minimum severity. Notifications are silent, identify the scan, and open it when clicked. Host names are opt-in; evidence paths, note text and finding content are never included. Restoring old scans does not replay notifications. A source problem alerts once per incident; low disk space alerts once until space recovers. Disk checks run every 30 seconds while scans are active.
+
+**Test notification** asks the operating system to show a test, even before settings are saved. The application must remain open. OS permissions and Do Not Disturb still apply. Windows portable ZIP builds may need a Start menu shortcut registered with the application's AppUserModelID; the application does not install one or claim delivery when the OS does not confirm it.
+
+## Analyst notes and handover
+
+A finding's **Analyst note** tab saves a plain-text note with the scan, separately from THOR's assessment, in `analyst-notes.json`. Notes save after typing stops, on leaving the field, or with **Save note**. A failed save is shown and the draft is kept in memory while the app remains open. The record identity is checked before saving so a changed log cannot attach a note to a different finding. Unreadable notes files are preserved and not overwritten.
+
+**Export handover** exports every finding marked relevant, regardless of the current search or filters, as a standalone HTML report or JSON data. It includes the complete THOR records (all reasons and hashes), notes, configuration, versions and scan issues. It is a snapshot of selected findings, not the full report or a complete inventory of unread files. Exports are limited to 5,000 selected findings and 64 MB of source records. The save dialog chooses the destination; evidence directories and operational scan files are protected from accidental overwrite. HTML treats all evidence and analyst content as text and loads no scripts or external resources.
+
+## Search across scans
+
+**Search** looks across the findings already loaded in THOR UI. Search paths, rule names (including later reasons), messages, and file hashes. Words use AND matching and ignore case; matching inside hashes requires at least eight characters. Limit the search by severity or selected scans, and optionally include archived scans. Findings hidden by triage filters are included by default and labelled; findings marked relevant remain visible when hidden findings are excluded.
+
+Results identify the scan even when several scans have the same host name. Each link opens the original finding and checks its record identity. Returning to Search preserves the query and results during this app session. Results are a snapshot; search again for new findings or changed triage decisions. The first 5,000 matches are shown with pagination, newest scans first, and a truncation notice when more match. Searches use the existing in-memory finding index, not clean files in audit trails or a separate persistent database.
+
 ## Results of a scan
 Each scan has its own folder under the results folder, with explicit file names so the app never has to guess them from THOR's host-name-and-time-stamp defaults:
 

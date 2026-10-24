@@ -110,7 +110,7 @@ function Resizer({ width, min, max, onChange, onCommit }: { width: number; min: 
   )
 }
 
-export function FindingsTab({ run }: { run: RunSummary }) {
+export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSummary; initialFinding?: number; initialKey?: string }) {
   const id = run.config.id
   const total = totalFindings(run)
   const totalRef = useRef(total)
@@ -129,6 +129,7 @@ export function FindingsTab({ run }: { run: RunSummary }) {
   /** Frozen view of the run: findings arriving later are offered, not inserted under the reader. */
   const [snapshot, setSnapshot] = useState(total)
   const [selected, setSelected] = useState<number | null>(null)
+  const [linkError, setLinkError] = useState('')
   const [panelTab, setPanelTab] = useState<PanelTab>('object')
   const [bodyW, setBodyW] = useState(1200)
   const [panelW, setPanelW] = useState(readPanelWidth)
@@ -136,6 +137,20 @@ export function FindingsTab({ run }: { run: RunSummary }) {
   const scrollerRef = useRef<HTMLDivElement>(null)
   const sectionRef = useRef<HTMLElement>(null)
   const lastActivity = useRef(0)
+
+  useEffect(() => {
+    if (initialFinding === undefined) return
+    let cancelled = false
+    setLinkError('')
+    setSelected(null)
+    window.lab.finding(id, initialFinding).then(detail => {
+      if (cancelled) return
+      if (initialKey && detail.recordKey !== initialKey) { setLinkError('This search result no longer identifies the same finding. Search again.'); return }
+      setSelected(initialFinding)
+      setPanelTab('object')
+    }).catch(() => { if (!cancelled) setLinkError('This finding is no longer available. Search again.') })
+    return () => { cancelled = true }
+  }, [id, initialFinding, initialKey])
 
   // What the reader decided about this scan's findings (what to hide, what is relevant). The main process applies it to every finding.
   const triage = useTriage(id, total)
@@ -438,6 +453,7 @@ export function FindingsTab({ run }: { run: RunSummary }) {
 
   return (
     <section className="findings" aria-label="Findings" ref={sectionRef}>
+      {linkError && <Banner tone="warning">{linkError}</Banner>}
       <div className="fbar" data-noselmenu>
         <FilterChips<SevFilter>
           label="Filter by severity"

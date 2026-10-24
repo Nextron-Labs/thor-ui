@@ -3,12 +3,16 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
 import { showFlags, thorSaid } from '../shared/customFlags'
+import { foldText } from '../shared/triage'
 import { formatDuration } from '../shared/format'
 import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
 import { clampThreads, cpuCeiling } from '../shared/resources'
 import { toLevels } from '../shared/workers'
 import type {
   AddFilterResult,
+  CrossScanQuery,
+  CrossScanResult,
+  NoteState,
   FindingDetail,
   FindingPage,
   FindingQuery,
@@ -31,11 +35,13 @@ import type {
 import { buildArgs, formatCommand, redactedCommand, runPaths } from './args'
 import { CommandChannel } from './command/channel'
 import { detectProtocol } from './command/protocol'
-import { buildDetail, buildReasons, RecordCache } from './detail'
+import { buildDetail, buildReasons, readRecordText, RecordCache } from './detail'
 import { classify, isScanModule } from './events'
 import { FindingStore, recordKey } from './findings'
 import { applyProgress, idleProgress, markStale, ProgressReader } from './progress'
 import { compareSource, sourceAvailable, sourceProbe } from './sourceHealth'
+import { NotesStore } from './notes'
+import type { Handover } from './handover'
 import { localPathFor } from './localpath'
 import { JsonlTailer } from './tailer'
 import { newId, readTriage, writeTriage } from './triage'
@@ -93,6 +99,7 @@ interface Handle {
   /** The saved decisions exist and could not be read: they are not written over (see StoredTriage.locked). */
   triageLocked?: boolean
   sourceCheck?: Promise<boolean>
+  notes?: NotesStore
 }
 
 export interface RunManagerOptions {
@@ -1014,6 +1021,38 @@ export class RunManager extends EventEmitter {
     return h.store.query(q)
   }
 
+  private searchGeneration = 0
+
+  async search(q: CrossScanQuery): Promise<CrossScanResult> {
+    if (!q || typeof q.text !== 'string' || q.text.trim().length < 2 || q.text.length > 512) throw new Error('Enter between 2 and 512 characters.')
+    if (q.runIds !== undefined && (!Array.isArray(q.runIds) || q.runIds.length === 0 || q.runIds.length > 10000 || q.runIds.some(id => typeof id !== 'string'))) throw new Error('Select at least one scan.')
+    if (q.severity && !['all', 'Alert', 'Warning', 'Notice'].includes(q.severity)) throw new Error('Unknown severity.')
+    const generation = ++this.searchGeneration
+    const terms = foldText(q.text).toLowerCase().split(/\s+/).filter(Boolean)
+    if (!terms.length) throw new Error('Enter search text.')
+    const ids = q.runIds ? new Set(q.runIds) : undefined
+    const selected = [...this.runs.values()].filter(h => (!ids || ids.has(h.summary.config.id)) && (q.includeArchived || !h.summary.archivedAt))
+      .sort((a, b) => b.summary.config.createdAt.localeCompare(a.summary.config.createdAt))
+      .map(h => ({ h, upTo: h.store.size, rev: h.store.rev, state: h.summary.state }))
+    const result: CrossScanResult = { rows: [], matched: 0, scansSearched: selected.length, truncated: false, searchedAt: new Date().toISOString(), query: structuredClone(q) }
+    for (const { h, upTo, rev, state } of selected) {
+      for (let offset = 0; offset < upTo; offset += 1000) {
+        // Yield between chunks so cancellation, live log processing and other IPC calls remain responsive.
+        await new Promise<void>(resolve => setImmediate(resolve))
+        if (generation !== this.searchGeneration) throw new Error('Search superseded by a newer request.')
+        if (this.runs.get(h.summary.config.id) !== h || h.store.rev !== rev) throw new Error('Scans or triage decisions changed during the search. Search again.')
+        const matches = h.store.searchChunk(terms, q.severity ?? 'all', q.includeHidden !== false, offset, Math.min(upTo, offset + 1000))
+        result.matched += matches.length
+        for (const hit of matches) {
+          if (result.rows.length >= 5000) break
+          result.rows.push({ runId: h.summary.config.id, hostname: h.summary.config.sourceHostname, state, archived: !!h.summary.archivedAt, key: hit.key, hidden: hit.hidden, finding: structuredClone(hit.row) })
+        }
+      }
+    }
+    result.truncated = result.matched > result.rows.length
+    return result
+  }
+
   // ---- What the reader decided about the findings of a scan (see triage.ts) ----
 
   private loadTriage(h: Handle) {
@@ -1085,6 +1124,48 @@ export class RunManager extends EventEmitter {
     return this.triageState(h)
   }
 
+  private notes(h: Handle) {
+    return h.notes ??= new NotesStore(path.join(h.summary.config.outputDir, 'analyst-notes.json'))
+  }
+
+  note(id: string, seq: number): NoteState {
+    const h = this.runs.get(id)
+    const key = Number.isInteger(seq) && seq >= 0 ? h?.store.key(seq) : undefined
+    if (!h || !key) throw new Error('Finding not found')
+    const notes = this.notes(h)
+    return { key, note: notes.get(key), problem: notes.problem }
+  }
+
+  setNote(id: string, seq: number, key: string, text: string, expectedAt?: string): NoteState {
+    const h = this.runs.get(id)
+    if (!h || h.store.key(seq) !== key) throw new Error('The finding changed. Reopen it before saving your note.')
+    const note = this.notes(h).set(key, text, expectedAt)
+    return { key, note }
+  }
+
+  async handover(id: string): Promise<Handover> {
+    const h = this.runs.get(id)
+    if (!h) throw new Error('Scan not found')
+    const page = h.store.query({ relevantOnly: true, offset: 0, limit: 5001, upTo: h.store.size })
+    if (page.filtered === 0) throw new Error('Mark the findings you want to hand over as relevant first.')
+    if (page.filtered > 5000) throw new Error('Export at most 5,000 relevant findings at a time.')
+    if (h.triageSaveError || h.triageProblem || this.notes(h).problem) throw new Error(h.triageSaveError ?? h.triageProblem ?? this.notes(h).problem)
+    const selected = page.rows.map(row => ({ row: structuredClone(row), key: h.store.key(row.seq)!, note: this.notes(h).get(h.store.key(row.seq)!) }))
+    const data: Handover = { version: 1, exportedAt: new Date().toISOString(), selection: 'All findings marked relevant at export time, regardless of list filters.', scan: structuredClone(h.summary), issues: structuredClone(h.issues), findings: [] }
+    // Read the original records, including every reason, rather than the abbreviated details shown in the UI.
+    let bytes = 0
+    for (const item of selected) {
+      if (h.store.key(item.row.seq) !== item.key) throw new Error('The scan log changed during export. Try again.')
+      const loc = h.store.location(item.row.seq)!
+      bytes += loc.length + Buffer.byteLength(item.note?.text ?? '')
+      if (bytes > 64 * 1024 * 1024) throw new Error('The selected findings exceed the 64 MB export limit.')
+      const text = await readRecordText(h.summary.jsonPath, loc.offset, loc.length)
+      if (recordKey(text) !== item.key) throw new Error('The scan log changed during export. Try again.')
+      data.findings.push({ ...item, record: JSON.parse(text) })
+    }
+    return data
+  }
+
   private async record(id: string, seq: number) {
     const h = this.runs.get(id)
     const loc = h?.store.location(seq)
@@ -1097,7 +1178,7 @@ export class RunManager extends EventEmitter {
     const { h, rec, loc } = await this.record(id, seq)
     const row = h.store.row(seq)!
     const hiddenBy = h.store.hiddenBy(seq)
-    return { ...buildDetail(rec.obj, row, loc.length), localPath: row.path ? localPathFor(row.path, h.summary.config.mappings) : undefined, ...(hiddenBy > 0 ? { hiddenBy } : {}) }
+    return { ...buildDetail(rec.obj, row, loc.length), recordKey: h.store.key(seq), localPath: row.path ? localPathFor(row.path, h.summary.config.mappings) : undefined, ...(hiddenBy > 0 ? { hiddenBy } : {}) }
   }
 
   async reasons(id: string, seq: number, q: { search?: string; offset: number; limit: number }): Promise<ReasonsPage> {
