@@ -6,6 +6,8 @@ import { NotesStore } from '../src/main/notes'
 import { handoverHtml } from '../src/main/handover'
 import { RunManager } from '../src/main/runner'
 import type { RunSummary, Settings } from '../src/shared/types'
+import { handoverFixture } from './fixtures/handover'
+import { buildReasons } from '../src/main/detail'
 
 const fixture = () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handover-'))
@@ -33,6 +35,74 @@ describe('analyst notes', () => {
       expect(() => new NotesStore(file).set('key', 'replacement')).toThrow(/preserved/)
       expect(fs.readFileSync(file, 'utf8')).toBe('broken original')
     } finally { fs.rmSync(dir, { recursive: true, force: true }) }
+  })
+})
+
+describe('readable HTML handover', () => {
+  // Inspect the analyst-facing body independently of the optional JSON references.
+  const visible = (html: string) => html.replace(/<details\b[\s\S]*?<\/details>/g, '')
+
+  it('includes UI evidence, notes and scan provenance outside collapsed JSON', () => {
+    const h = handoverFixture()
+    const html = handoverHtml(h)
+    const report = visible(html)
+    for (const value of ['New-Object Net.WebClient', 'Invoke-Expression $payload', 'Content excerpt', 'SHA256', '9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08', '2026-10-23 22:14:02 UTC', 'LAB\\analyst', '/mnt/evidence/WS-042/Users/analyst', 'SUSP_PowerShell_Download_Execute', 'T1059.001', 'THOR demo rules', 'Offset 42', '1842', '-WindowStyle Hidden', 'The log line was cut off', 'extracted from archive', 'correlate the download URL', '11.0.0-demo', '2026/10/24-080000', 'password protected', 'Excluded paths', '200MB']) expect(report).toContain(value)
+    expect(report).toContain('href="#finding-1"')
+    expect(report).toContain('href="#finding-3"')
+    expect(report).toContain('3 selected findings')
+    expect(html.match(/<details /g)).toHaveLength(4)
+    expect(html).not.toContain('<details open')
+  })
+
+  it('prints all recorded matches and excerpts without the UI preview limits', () => {
+    const h = handoverFixture()
+    const record = h.findings[0].record as any
+    const longMatch = 'x'.repeat(600) + 'END_OF_MATCH'
+    const longContent = 'line\n'.repeat(600) + 'END_OF_CONTENT'
+    record.reasons[0].matched = Array.from({ length: 7 }, (_, i) => ({ field: '/content', offset: i, data: { encoding: 'plain', data: `${longMatch}_${i}` } }))
+    record.subject.content.elements = [{ data: { data: longContent, encoding: 'plain' } }, { data: { data: 'SECOND_CONTENT_ELEMENT', encoding: 'plain' } }]
+    record.subject.entry = { EventID: 4688, CommandLine: 'VISIBLE_EVENT_ENTRY' }
+    record.subject.first_bytes = { data: 'FIRST_BYTES', encoding: 'hex' }
+    const report = visible(handoverHtml(h))
+    expect(report).toContain(longMatch + '_6')
+    expect(report).toContain(longContent)
+    expect(report).toContain('SECOND_CONTENT_ELEMENT')
+    expect(report).toContain('VISIBLE_EVENT_ENTRY')
+    expect(report).toContain('FIRST_BYTES')
+    // The application panel keeps its existing, bounded previews.
+    expect(buildReasons(record, { offset: 0, limit: 1 }).items[0].matched).toHaveLength(5)
+    expect(buildReasons(record, { offset: 0, limit: 1 }).items[0].matched[0].data).toHaveLength(401)
+  })
+
+  it('escapes evidence and preserves original records in optional JSON references', () => {
+    const h = handoverFixture()
+    const record = h.findings[0].record as any
+    record.reasons[0].matched[0].data.data = '</pre><img src=x onerror=alert(1)>'
+    record.reasons[0].signature.reference = ['javascript:alert(1)']
+    record.subject.entry = '<script>alert(1)</script>'
+    h.findings[0].note!.text = '<svg onload=alert(1)> & analyst note'
+    const before = JSON.stringify(h)
+    const html = handoverHtml(h)
+    expect(html).not.toMatch(/<(?:img|script|svg)\b|href="javascript:/i)
+    expect(visible(html)).toContain('&lt;/pre&gt;&lt;img src=x onerror=alert(1)&gt;')
+    expect(visible(html)).toContain('&lt;svg onload=alert(1)&gt; &amp; analyst note')
+    expect(JSON.stringify(h)).toBe(before)
+    const raws = [...html.matchAll(/<details\b[^>]*>[\s\S]*?<pre>([\s\S]*?)<\/pre><\/details>/g)]
+    const unescape = (s: string) => s.replace(/&(amp|lt|gt|quot|#39);/g, (_, entity: string) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[entity]!)
+    expect(JSON.parse(unescape(raws[0][1]))).toEqual(record)
+    expect(JSON.parse(unescape(raws[3][1]))).toEqual(h.scan)
+  })
+
+  it('handles sparse records and does not describe an active scan as complete', () => {
+    const h = handoverFixture()
+    h.findings = [{ ...h.findings[2], record: null }]
+    h.scan.state = 'Running'
+    h.issues = []
+    const report = visible(handoverHtml(h))
+    expect(report).toContain('Results may be incomplete')
+    expect(report).toContain('No detection reasons recorded')
+    expect(report).not.toMatch(/undefined|\[object Object\]/)
+    expect(report).toContain('1 selected finding')
   })
 })
 

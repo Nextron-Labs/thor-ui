@@ -42,7 +42,9 @@ jobs:
         with:
           name: analyst-workflow-screenshots
           retention-days: 7
-          path: /tmp/thor-*.png
+          path: |
+            /tmp/thor-*.png
+            /tmp/thor-handover-report.pdf
           if-no-files-found: ignore
 
   # Builds the unpacked app on each OS and starts it: catches packaging and launch problems on every pull request.

@@ -61,14 +61,15 @@ function clip(s: string, n: number) {
   return s.length > n ? s.slice(0, n) + '…' : s
 }
 
-function toReason(r: any, index: number): ReasonItem {
+/** The panel bounds match previews; a handover uses Infinity to show all recorded evidence. */
+export function buildReason(r: any, index: number, limits = { matches: MAX_MATCHES_PER_REASON, matchChars: MAX_MATCH_CHARS }): ReasonItem {
   const sig = asRecord(r?.signature)
   const matched: any[] = Array.isArray(r?.matched) ? r.matched : []
   const refs = Array.isArray(sig.reference) ? sig.reference : typeof sig.reference === 'string' ? [sig.reference] : []
-  const items: ReasonMatch[] = matched.slice(0, MAX_MATCHES_PER_REASON).map((m) => ({
+  const items: ReasonMatch[] = matched.slice(0, limits.matches).map((m) => ({
     field: asString(m?.field),
     offset: typeof m?.offset === 'number' ? m.offset : undefined,
-    data: clip(typeof m?.data?.data === 'string' ? m.data.data : '', MAX_MATCH_CHARS),
+    data: clip(typeof m?.data?.data === 'string' ? m.data.data : '', limits.matchChars),
     encoding: asString(m?.data?.encoding)
   }))
   return {
@@ -114,5 +115,5 @@ export function buildReasons(obj: any, q: { search?: string; offset: number; lim
       if (terms.every((t) => hay.includes(t))) idx.push(i)
     })
   }
-  return { items: idx.slice(q.offset, q.offset + q.limit).map((i) => toReason(reasons[i], i)), filtered: idx.length, total: reasons.length }
+  return { items: idx.slice(q.offset, q.offset + q.limit).map((i) => buildReason(reasons[i], i)), filtered: idx.length, total: reasons.length }
 }
