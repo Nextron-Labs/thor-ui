@@ -116,6 +116,8 @@ If a working THOR folder is already set, only the license is fetched. The key is
 
 "Set up later" closes it for this session; Settings has the same controls. The dialog stays until it is closed, so a license THOR does not accept is explained rather than silently dropped.
 
+In **Settings**, a THOR folder you choose is used at once (as in the set-up dialog), so the scanner, the license and the signatures below it always belong to the folder in the field, and a license you import is copied into that folder and checked there. The other settings wait for **Save changes**.
+
 ## Keeping THOR and its signatures current
 
 **Settings → Scanner** shows the age of the signature set in days (the screen at the start shows it too, under the logo; in Settings it turns amber after 14 days) and has two buttons that run `thor-util` in the THOR folder, with its last line shown while it works and its whole output afterwards:
@@ -362,6 +364,8 @@ Leaving while scans run: `scripts/e2e-quit.mjs` (closing the window and Quit bot
 Why a scan cannot start: `scripts/e2e-start-refusals.mjs` (Start while thor-util updates THOR is refused with the reason at the top of the form, and a results folder that cannot be created is named instead of a button that keeps spinning; a stand-in scanner and thor-util, no real THOR needed). `scripts/e2e-setup.mjs` also downloads THOR for a license that THOR then turns down, after which the setup dialog can still be closed.
 
 Hiding and marking findings: `scripts/e2e-triage.mjs` (a simulated finished scan from `scripts/triage-fixture.mjs`, and the simulated scanner for a scan that is still running: a finding with an issue reported by THOR and what its icon and details say, select text, Copy and Filter out, the message that goes after two seconds and the Hidden button that lights up, the list of filters, Undo, marking with the star, the panel with its tags and buttons, M, relevant findings first under every sort, a relevant finding that a filter would hide, what is saved, and all of it after the app is closed and started again) and `scripts/e2e-triage-real.mjs` (the same against a copy of a real scan, whose results are compared with a count made straight from the log: `REAL_RUN="<results folder of a finished scan>" node scripts/e2e-triage-real.mjs`). `scripts/capture-triage.mjs` takes the four screenshots above from a real scan the same way.
+
+Settings and the THOR folder: `scripts/e2e-settings-folder.mjs` (a chosen THOR folder is saved at once and the license section describes it, not the folder used before, also when an answer about the old folder is still on its way; an imported license goes into the folder in the field; another setting still waits for Save; stand-in THOR folders, no real THOR needed).
 
 Against THOR Lite: `scripts/e2e-lite.mjs` (license check, forms, a long scan with a second one queued behind it, results; pointed at a full THOR folder it does the same in lab mode) and `scripts/capture-lite.mjs` (the Lite screenshots above).
 

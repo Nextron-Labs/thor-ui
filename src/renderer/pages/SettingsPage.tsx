@@ -169,11 +169,10 @@ function LicenseCovers({ caps }: { caps: LicenseCapabilities }) {
 
 export function SettingsPage() {
   const lab = useLab()
-  const { settings, scanner, license, capabilities } = lab
+  const { settings, scanner, license, capabilities, util } = lab
   const view = useLicenseView()
   const auditOff = unavailableReason('auditTrail', scanner)
   const concurrencyOff = unavailableReason('concurrency', scanner)
-  const [thorDir, setThorDir] = useState(settings.thorDir)
   const [resultsDir, setResultsDir] = useState(settings.resultsDir)
   const [maxConcurrent, setMaxConcurrent] = useState(String(settings.maxConcurrent))
   const [threadBudget, setThreadBudget] = useState(String(settings.threadBudget))
@@ -186,8 +185,6 @@ export function SettingsPage() {
   const [licDetails, setLicDetails] = useState(false)
   const [licMsg, setLicMsg] = useState<{ tone: 'success' | 'error' | 'warning'; text: string }>()
 
-  // The portal setup can change the THOR folder behind the form's back.
-  useEffect(() => setThorDir(settings.thorDir), [settings.thorDir])
   // The license is checked when the scanner starts to work and again when another THOR program takes its place: switching from one
   // working folder to another does not change `ok`, only the program.
   useEffect(() => {
@@ -200,8 +197,9 @@ export function SettingsPage() {
     maxConcurrent: isPositiveInt(maxConcurrent) ? undefined : 'Enter a whole number of 1 or more',
     threadBudget: isPositiveInt(threadBudget) && Number(threadBudget) <= cores ? undefined : `Enter a whole number from 1 to ${cores}`
   }
+  // The THOR folder is not part of this: it takes effect when it is chosen (see chooseThorDir), so the license, the signatures and the
+  // buttons below always belong to the folder in the field.
   const dirty =
-    thorDir !== settings.thorDir ||
     resultsDir !== settings.resultsDir ||
     maxConcurrent !== String(settings.maxConcurrent) ||
     threadBudget !== String(settings.threadBudget) ||
@@ -213,16 +211,31 @@ export function SettingsPage() {
   const together = view.oneAtATime ? 1 : Math.max(1, Number(maxConcurrent) || 1)
   const lowSpace = free.data !== undefined && free.data < AUDIT_MAX_BYTES * together
   // What THOR UI itself refuses in the custom flags blocks saving; THOR's own opinion does not (it can only be had for a saved THOR folder).
-  const invalid = !!draftErrors.maxConcurrent || !!draftErrors.threadBudget || !thorDir || !resultsDir || checkFlagsText(customFlags).problems.length > 0
+  const invalid = !!draftErrors.maxConcurrent || !!draftErrors.threadBudget || !settings.thorDir || !resultsDir || checkFlagsText(customFlags).problems.length > 0
 
   const pick = async (title: string, set: (v: string) => void) => {
     const p = await window.lab.pickFolder(title)
     if (p) set(p)
   }
+  /**
+   * Another THOR folder is used from the moment it is chosen, as in the set-up dialog. Settings that wait for Save stay as they are, and
+   * a license is imported into, and checked in, the folder that the field shows.
+   */
+  const chooseThorDir = async () => {
+    const p = await window.lab.pickFolder('Choose the THOR folder')
+    if (!p || p === settings.thorDir) return
+    setLicMsg(undefined)
+    setSaveError(undefined)
+    try {
+      await lab.saveSettings({ ...settings, thorDir: p })
+    } catch (e) {
+      setSaveError(cleanError(e))
+    }
+  }
   const save = async () => {
     setSaveError(undefined)
     try {
-      const s: Settings = { thorDir, resultsDir, maxConcurrent: Number(maxConcurrent), threadBudget: Number(threadBudget), auditTrail, notifications, customFlags: customFlags.trim() }
+      const s: Settings = { thorDir: settings.thorDir, resultsDir, maxConcurrent: Number(maxConcurrent), threadBudget: Number(threadBudget), auditTrail, notifications, customFlags: customFlags.trim() }
       await lab.saveSettings(s)
       setSaved(true)
       window.setTimeout(() => setSaved(false), 4000)
@@ -231,7 +244,6 @@ export function SettingsPage() {
     }
   }
   const discard = () => {
-    setThorDir(settings.thorDir)
     setResultsDir(settings.resultsDir)
     setMaxConcurrent(String(settings.maxConcurrent))
     setThreadBudget(String(settings.threadBudget))
@@ -264,14 +276,14 @@ export function SettingsPage() {
       )}
 
       <Section title="Scanner">
-        <Field label="THOR folder" help="The folder that contains the THOR program, its signatures and your license.">
+        <Field label="THOR folder" help="The folder that contains the THOR program, its signatures and your license. A folder you choose is used at once.">
           {(p) => (
             <div className="input-row">
-              <input {...p} className="input input--mono" readOnly value={thorDir} placeholder="No folder selected" />
-              <Button icon={FolderOpen} onClick={() => pick('Choose the THOR folder', setThorDir)}>
+              <input {...p} className="input input--mono" readOnly value={settings.thorDir} placeholder="No folder selected" />
+              <Button icon={FolderOpen} disabled={!!util.busy} title={util.busy ? 'thor-util is working in this folder' : undefined} onClick={chooseThorDir}>
                 Choose…
               </Button>
-              {settings.thorDir && thorDir === settings.thorDir && (
+              {settings.thorDir && (
                 <Button variant="ghost" icon={ExternalLink} onClick={() => window.lab.openThorFolder()}>
                   Open
                 </Button>
@@ -279,9 +291,7 @@ export function SettingsPage() {
             </div>
           )}
         </Field>
-        {thorDir !== settings.thorDir ? (
-          <div className="meta">Save your changes to check this folder.</div>
-        ) : scannerReady ? (
+        {scannerReady ? (
           <div>
             {vwarn ? (
               <span className="status status--warn">
@@ -332,7 +342,7 @@ export function SettingsPage() {
             {scanner?.utilAvailable && <SignatureUpdate />}
           </div>
         ) : null}
-        {thorDir === settings.thorDir && scanner?.download && <DownloadedLine download={scanner.download} />}
+        {scanner?.download && <DownloadedLine download={scanner.download} />}
       </Section>
 
       <Section title="Results">
@@ -495,7 +505,7 @@ export function SettingsPage() {
       </Section>
 
       <Section title="Advanced" hint="For people who know THOR’s command line.">
-        <CustomFlagsField value={customFlags} onChange={setCustomFlags} canAsk={scannerReady && thorDir === settings.thorDir} again={`${scanner?.binary}|${scanner?.version}`} />
+        <CustomFlagsField value={customFlags} onChange={setCustomFlags} canAsk={scannerReady} again={`${scanner?.binary}|${scanner?.version}`} />
       </Section>
 
       <Section title="About">

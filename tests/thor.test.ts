@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { findBinary, findThorUtil, getThorInfo, isLite, knownLicense, licenseProbe, parseManifest, probeLicenses } from '../src/main/thor'
+import { findBinary, findThorUtil, getThorInfo, importLicenseFile, isLite, knownLicense, licenseProbe, parseManifest, probeLicenses } from '../src/main/thor'
 
 // docs/manifest.yml of the THOR 11.0.0-rc.1 packages for macOS (the Lite one says `lite: true`).
 const LITE_MANIFEST = `version: 11.0.0-rc.1
@@ -304,5 +304,56 @@ describe.skipIf(process.platform === 'win32')('information about the THOR folder
     const info = await getThorInfo(folder(), true)
     expect(info.ok).toBe(true)
     expect(info.licenseUsable).toBeUndefined()
+  })
+})
+
+describe('importing a license', () => {
+  const tmp = () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'lic-import-'))
+    dirs.push(d)
+    return d
+  }
+  const write = (dir: string, name: string, content: string) => {
+    fs.writeFileSync(path.join(dir, name), content)
+    return path.join(dir, name)
+  }
+
+  it('copies the license into the THOR folder and says where it went', () => {
+    const thor = tmp()
+    const file = write(tmp(), 'thor-lab-1-2-20260101-20270101.lic', 'lab license')
+    expect(importLicenseFile(thor, file)).toBe(path.join(thor, 'thor-lab-1-2-20260101-20270101.lic'))
+    expect(fs.readFileSync(path.join(thor, 'thor-lab-1-2-20260101-20270101.lic'), 'utf8')).toBe('lab license')
+  })
+
+  it('leaves a license alone that was picked from inside the THOR folder: nothing is copied over itself', () => {
+    // A license downloaded straight into the THOR folder is a natural thing to pick. It has to be there afterwards, as it was.
+    const thor = tmp()
+    const file = write(thor, 'a-license.lic', 'the license')
+    fs.utimesSync(file, new Date('2020-01-01T00:00:00Z'), new Date('2020-01-01T00:00:00Z'))
+    const before = fs.statSync(file).mtimeMs
+    // Node copies a file onto itself without harm on macOS and Linux, but on Windows that is a sharing violation: so it is not tried.
+    const copy = vi.spyOn(fs, 'copyFileSync')
+    try {
+      expect(importLicenseFile(thor, file)).toBe(file)
+      expect(copy).not.toHaveBeenCalled()
+    } finally {
+      copy.mockRestore()
+    }
+    expect(fs.readFileSync(file, 'utf8')).toBe('the license')
+    expect(fs.statSync(file).mtimeMs).toBe(before)
+  })
+
+  it('accepts the same license again, and refuses a different one under the same name', () => {
+    const thor = tmp()
+    const a = write(tmp(), 'x.lic', 'one')
+    importLicenseFile(thor, a)
+    expect(() => importLicenseFile(thor, a)).not.toThrow()
+    const other = write(tmp(), 'x.lic', 'two')
+    expect(() => importLicenseFile(thor, other)).toThrow(/different license named x\.lic already exists/)
+    expect(fs.readFileSync(path.join(thor, 'x.lic'), 'utf8')).toBe('one')
+  })
+
+  it('wants a .lic file', () => {
+    expect(() => importLicenseFile(tmp(), write(tmp(), 'notes.txt', 'x'))).toThrow(/\.lic/)
   })
 })
