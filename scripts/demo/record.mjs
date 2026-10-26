@@ -472,13 +472,12 @@ async function sceneLite(ctx) {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [dir] })
   }, path.resolve(cfg.lite))
   const choose = page.getByRole('button', { name: 'Choose…' }).first()
-  const t1 = 'Point the app at a THOR Lite folder instead, and save. Its free license is enough to scan folders.'
+  const t1 = 'Point the app at a THOR Lite folder instead. It is used at once, and its free license is enough to scan folders.'
   await d.point(choose, t1, { title: 'Another THOR folder', side: 'right', align: 'start', width: 320, hold: readTime(t1) })
-  await d.click(choose)
-  await d.click(page.getByRole('button', { name: 'Save changes' }), { after: 400 })
+  await d.click(choose, { after: 400 })
   await page.getByText(/THOR Lite .* is ready/).first().waitFor({ timeout: 90000 })
   // THOR is asked what the license covers: a handful of short runs, about eight seconds in all.
-  // (The page still says "License accepted" from the previous folder for a moment, so wait for something only the new answer says.)
+  // (Wait for something only the answer for the new folder says.)
   await d.timelapse(4, () => page.getByText(/Scans run in file scan mode/).first().waitFor({ timeout: 90000 }), { label: 'THOR is asked what the license covers' })
   await d.wait(700)
   const license = licenseSection(page)

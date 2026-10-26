@@ -443,6 +443,12 @@ export function checkCustomFlags(thorDir: string, args: string[]): Promise<FlagC
 export function importLicenseFile(thorDir: string, file: string): string {
   if (!/\.lic$/i.test(file)) throw new Error('Select a .lic file')
   const dest = path.join(thorDir, path.basename(file))
+  // The file may be picked from inside the THOR folder (a license downloaded straight into it): then there is nothing to copy.
+  if (fs.existsSync(dest)) {
+    const a = fs.statSync(file, { bigint: true })
+    const b = fs.statSync(dest, { bigint: true })
+    if (a.dev === b.dev && a.ino === b.ino) return dest
+  }
   if (fs.existsSync(dest) && !fs.readFileSync(dest).equals(fs.readFileSync(file))) {
     throw new Error(`A different license named ${path.basename(file)} already exists in the THOR folder`)
   }

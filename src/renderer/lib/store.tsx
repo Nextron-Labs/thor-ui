@@ -94,6 +94,10 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const [lastSetup, setLastSetup] = useState<SetupResult | null>(null)
   const [util, setUtil] = useState<UtilState>({ lines: [] })
   const checking = useRef(false)
+  // Counts the THOR folders that were saved: THOR is asked about the folder that is saved when the question is asked, so an answer
+  // that arrives after another folder was saved is about the old one.
+  const folderChanges = useRef(0)
+  const ensureLicenseRef = useRef<(force?: boolean) => Promise<void>>(async () => undefined)
 
   const refreshScanner = useCallback(async () => {
     const info = await window.lab.thorInfo(false)
@@ -107,22 +111,31 @@ export function LabProvider({ children }: { children: ReactNode }) {
       if (checking.current) return
       if (!force && license.status !== 'unknown') return
       checking.current = true
+      const asked = folderChanges.current
+      let stale = false
       setLicense((l) => ({ ...l, status: 'checking' }))
       try {
         const info = await window.lab.thorInfo(true, force)
-        setScanner(info)
-        // licenseUsable is undefined when THOR could not be asked (another scan holds its lock): that is not a verdict on the license.
-        setLicense({
-          status: !info.ok ? 'unavailable' : info.licenseUsable === undefined ? 'unknown' : info.licenseUsable ? 'ok' : 'invalid',
-          rejected: info.licenses.filter((l) => !l.valid),
-          problems: info.checkProblems ?? []
-        })
+        if (asked !== folderChanges.current) {
+          stale = true
+        } else {
+          setScanner(info)
+          // licenseUsable is undefined when THOR could not be asked (another scan holds its lock): that is not a verdict on the license.
+          setLicense({
+            status: !info.ok ? 'unavailable' : info.licenseUsable === undefined ? 'unknown' : info.licenseUsable ? 'ok' : 'invalid',
+            rejected: info.licenses.filter((l) => !l.valid),
+            problems: info.checkProblems ?? []
+          })
+        }
       } finally {
         checking.current = false
       }
+      // Another folder was saved while THOR was being asked: that answer is about the old folder, and the new one has not been asked yet.
+      if (stale) await ensureLicenseRef.current(true)
     },
     [license.status]
   )
+  ensureLicenseRef.current = ensureLicense
 
   useEffect(() => {
     let off: (() => void) | undefined
@@ -145,14 +158,23 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const saveSettings = useCallback(
     async (s: Settings) => {
       const prev = settings
+      // From here on an answer about the old folder is not used (see ensureLicense).
+      if (s.thorDir !== prev.thorDir) folderChanges.current++
       const saved = await window.lab.setSettings(s)
-      setSettings(saved)
-      if (prev.thorDir !== saved.thorDir) {
-        setLicense({ status: 'unknown', rejected: [], problems: [] })
-        await refreshScanner()
+      try {
+        if (prev.thorDir !== saved.thorDir) {
+          // What was learned about the old folder (the program, its license) goes with it, in one step with the folder itself, so the
+          // page never shows the new folder next to the old folder's answers. A check that is still running is about the old folder: it
+          // ends by asking again, so until then the new folder is being checked as far as the page is concerned.
+          const info = await window.lab.thorInfo(false)
+          setScanner(info)
+          setLicense({ status: !info.ok ? 'unavailable' : checking.current ? 'checking' : 'unknown', rejected: [], problems: [] })
+        }
+      } finally {
+        setSettings(saved)
       }
     },
-    [settings, refreshScanner]
+    [settings]
   )
 
   const importLicense = useCallback(async () => {

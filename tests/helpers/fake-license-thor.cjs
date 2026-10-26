@@ -10,6 +10,7 @@
 //   busy  another THOR instance holds the scan lock
 //   startup-error, error-finish, crash, unfinished, many-errors  THOR itself is broken, the license is not the reason
 // Every start is appended to FAKE_CALLS_FILE (one JSON array of arguments per line), so tests can count how often THOR was asked.
+// FAKE_DELAY_MS makes every start wait that long before it answers, so a check can still be running when the test does something else.
 const fs = require('node:fs')
 
 const args = process.argv.slice(2)
@@ -21,6 +22,7 @@ if (has('--version')) {
   process.exit(0)
 }
 if (process.env.FAKE_CALLS_FILE) fs.appendFileSync(process.env.FAKE_CALLS_FILE, JSON.stringify(args) + '\n')
+if (process.env.FAKE_DELAY_MS) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FAKE_DELAY_MS))
 
 const json = val('--json')
 const log = (obj) => fs.appendFileSync(json, JSON.stringify(obj) + '\n')
