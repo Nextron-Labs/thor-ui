@@ -1,0 +1,223 @@
+import { parseTemplate, refName, soleRef } from './refs'
+import { collectionsFor, scopeAtNode, scopeFor, type ScopeValue } from './scope'
+import { isCleanup, PLACEHOLDER, placedSteps, SHELLS, STEP_TYPES, stepOutputs, templateFields, type Placed } from './steps'
+import type { CleanupStep, ForEachNode, ShellInfo, Step, WorkflowDefinition, WorkflowIssue } from './types'
+
+/**
+ * Checks a definition before it is saved and before it starts. Errors keep it from starting (it can still be saved, so half-done work is
+ * not lost); warnings are shown and do not. Every issue names its step when it has one, so the editor can lead there.
+ */
+
+export const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
+export const KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+/** Names the application sets itself, or that the shells need to work. */
+const RESERVED_ENV = /^(PATH|PATHEXT|COMSPEC|SYSTEMROOT|WINDIR|HOME|USERPROFILE|TEMP|TMP|THOR_UI_.*)$/i
+const CREDENTIAL_NAME = /(PASS(WORD)?|PWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|CREDENTIAL)/i
+
+export interface ValidateOptions {
+  /** Shells on this computer (from main). Without it shells are not checked. */
+  shells?: ShellInfo[]
+}
+
+export function validateDefinition(def: WorkflowDefinition, opts: ValidateOptions = {}): WorkflowIssue[] {
+  const issues: WorkflowIssue[] = []
+  const err = (message: string, stepId?: string, field?: string) => issues.push({ message, severity: 'error', ...(stepId ? { stepId } : {}), ...(field ? { field } : {}) })
+  const warn = (message: string, stepId?: string, field?: string) => issues.push({ message, severity: 'warning', ...(stepId ? { stepId } : {}), ...(field ? { field } : {}) })
+
+  if (!def.name.trim()) err('Give the workflow a name.', undefined, 'name')
+
+  const paramNames = new Set<string>()
+  for (const p of def.parameters) {
+    if (!IDENT.test(p.name)) err(`Parameter “${p.name}”: use letters, digits and _ for its name, starting with a letter.`, undefined, 'parameters')
+    else if (paramNames.has(p.name)) err(`There are two parameters named “${p.name}”.`, undefined, 'parameters')
+    paramNames.add(p.name)
+    if (p.type === 'table' && !(p.columns?.length && p.columns.every((c) => IDENT.test(c)))) err(`Parameter “${p.name}”: give the table at least one column, named with letters, digits and _.`, undefined, 'parameters')
+    if (p.type === 'secret' && p.default !== undefined) err(`Parameter “${p.name}” is a secret, so it cannot have a saved value.`, undefined, 'parameters')
+  }
+
+  const loops = def.steps.filter((n): n is ForEachNode => n.kind === 'for-each')
+  if (loops.length > 1) err('A workflow can have one For each. Put the steps for every item into it.')
+  if (def.steps.length === 0) err('Add at least one step.')
+
+  const keys = new Map<string, number>()
+  for (const n of def.steps) if (n.kind === 'for-each') keys.set(n.key, (keys.get(n.key) ?? 0) + 1)
+  const placed = placedSteps(def)
+  for (const p of placed) keys.set(p.step.key, (keys.get(p.step.key) ?? 0) + 1)
+
+  def.steps.forEach((n, nodeIndex) => {
+    if (n.kind !== 'for-each') return
+    validateLoop(def, n, nodeIndex, err, warn)
+    if (!KEY.test(n.key)) err('The key of the For each must start with a letter and use letters, digits, - and _.', n.id, 'key')
+    else if ((keys.get(n.key) ?? 0) > 1) err(`The key “${n.key}” is used more than once. Keys have to be unique.`, n.id, 'key')
+  })
+
+  for (const p of placed) {
+    const s = p.step
+    if (!s.title.trim()) err('Give the step a title.', s.id, 'title')
+    if (!KEY.test(s.key)) err('The key must start with a letter and use letters, digits, - and _.', s.id, 'key')
+    else if ((keys.get(s.key) ?? 0) > 1) err(`The key “${s.key}” is used more than once. Keys have to be unique.`, s.id, 'key')
+    if ((p.section === 'cleanup' || p.section === 'loop-cleanup') && !STEP_TYPES[s.kind].cleanup) err(`A ${STEP_TYPES[s.kind].label} step cannot be a cleanup step.`, s.id)
+    if (!isCleanup(s)) {
+      if (s.onFailure === 'skip-item' && p.section !== 'loop') err('“Skip the item” is only possible for a step inside the For each.', s.id, 'onFailure')
+    }
+    if (!(Number.isInteger(s.retry.count) && s.retry.count >= 0 && s.retry.count <= 10)) err('Retries: use a whole number from 0 to 10.', s.id, 'retry')
+    if (!(Number.isFinite(s.retry.delaySec) && s.retry.delaySec >= 0 && s.retry.delaySec <= 3600)) err('Delay between attempts: use 0 to 3600 seconds.', s.id, 'retry')
+    validateConfig(def, p, err, warn, opts)
+    validateRefs(def, p, err)
+    if (isCleanup(s)) validateCleanup(def, p, s, err)
+  }
+  return issues
+}
+
+type Report = (message: string, stepId?: string, field?: string) => void
+
+function validateLoop(def: WorkflowDefinition, loop: ForEachNode, nodeIndex: number, err: Report, warn: Report) {
+  const ref = soleRef(loop.collection)
+  if (!loop.collection.trim()) err('Choose what the For each goes through: a list parameter or the output of an earlier step.', loop.id, 'collection')
+  else if (!ref) err('The For each needs one reference to a list, such as {{ steps.find.files }}.', loop.id, 'collection')
+  else {
+    const visible = scopeAtNode(def, nodeIndex)
+    const v = visible.find((x) => x.path === refName(ref))
+    if (!v) err(`${ref.raw} is not available here. ${collectionsFor(def, loop).length ? 'Choose one of the lists the steps before the For each produce.' : 'Add a step before the For each that produces a list.'}`, loop.id, 'collection')
+    else if (v.kind === 'text') err(`${ref.raw} is a text, not a list.`, loop.id, 'collection')
+    else if (loop.labelField && v.kind === 'records' && !(v.fields ?? []).includes(loop.labelField)) err(`The items have no field “${loop.labelField}”.`, loop.id, 'labelField')
+  }
+  if (!(Number.isInteger(loop.maxActive) && loop.maxActive >= 1 && loop.maxActive <= 16)) err('Items at the same time: use a whole number from 1 to 16.', loop.id, 'maxActive')
+  if (!(Number.isInteger(loop.maxItems) && loop.maxItems >= 1 && loop.maxItems <= 100000)) err('Most items: use a whole number from 1 to 100,000.', loop.id, 'maxItems')
+  if (loop.steps.length === 0) err('Add the steps to run for every item.', loop.id)
+  if (loop.maxActive > 1 && loop.steps.some((s) => s.kind === 'thor-scan')) {
+    // Not an error: the scan queue limits the scans; this is about preparing more targets than can be scanned.
+    if (loop.maxActive > 4) warn(`Up to ${loop.maxActive} items are prepared at the same time, whatever the number of scans that may run together.`, loop.id, 'maxActive')
+  }
+}
+
+function validateConfig(def: WorkflowDefinition, p: Placed, err: Report, warn: Report, opts: ValidateOptions) {
+  const s = p.step as Step
+  switch (s.kind) {
+    case 'input-list': {
+      const c = s.config
+      if (c.parameter) {
+        const param = def.parameters.find((x) => x.name === c.parameter)
+        if (!param) err(`There is no parameter “${c.parameter}”.`, s.id, 'parameter')
+        else if (param.type !== 'list' && param.type !== 'table') err(`Parameter “${c.parameter}” is not a list or a table.`, s.id, 'parameter')
+      } else {
+        if (!c.columns.length || !c.columns.every((x) => IDENT.test(x))) err('Name every column with letters, digits and _.', s.id, 'columns')
+        if (new Set(c.columns).size !== c.columns.length) err('Two columns have the same name.', s.id, 'columns')
+        if (!c.rows.length) err('Enter at least one row.', s.id, 'rows')
+        if (c.rows.some((r) => r.length !== c.columns.length)) err('Every row needs a value for every column.', s.id, 'rows')
+      }
+      break
+    }
+    case 'find-files':
+    case 'find-folders': {
+      const c = s.config
+      if (!c.directory.trim()) err('Enter the directory to look in.', s.id, 'directory')
+      if (!c.include.length) err('Enter at least one name pattern, such as * for everything.', s.id, 'include')
+      if (!(Number.isInteger(c.limit) && c.limit >= 1 && c.limit <= 100000)) err('Most matches: use a whole number from 1 to 100,000.', s.id, 'limit')
+      if (s.kind === 'find-folders' && !(Number.isInteger(s.config.depth) && s.config.depth >= 1 && s.config.depth <= 32)) err('Depth: use a whole number from 1 to 32.', s.id, 'depth')
+      break
+    }
+    case 'command': {
+      const c = s.config
+      const shell = SHELLS[c.shell]
+      if (!shell) {
+        err('Choose a shell.', s.id, 'shell')
+        break
+      }
+      const info = opts.shells?.find((x) => x.kind === c.shell)
+      if (info && !info.available) err(`${shell.label} is not available on this computer${info.note ? `: ${info.note}` : ''}.`, s.id, 'shell')
+      if (!c.script.trim()) err('Enter the command or script.', s.id, 'script')
+      if (c.script.includes(PLACEHOLDER) || c.checks.verifyScript?.includes(PLACEHOLDER)) err('This command is an example: replace it with your own before starting.', s.id, 'script')
+      for (const [field, text] of [['script', c.script], ['checks.verifyScript', c.checks.verifyScript ?? '']] as const) {
+        if (text.includes('{{')) err('Workflow values cannot be written into the script. Add the value as an input and use it as an environment variable.', s.id, field)
+      }
+      const names = new Set<string>()
+      c.inputs.forEach((input, i) => {
+        if (!ENV_NAME.test(input.name)) err(`Input ${i + 1}: use letters, digits and _ for its name, starting with a letter.`, s.id, `inputs.${i}`)
+        else if (RESERVED_ENV.test(input.name)) err(`Input ${input.name}: this name is reserved. Choose another.`, s.id, `inputs.${i}`)
+        else if (names.has(input.name.toUpperCase())) err(`There are two inputs named ${input.name}.`, s.id, `inputs.${i}`)
+        names.add(input.name.toUpperCase())
+        if (!input.value.includes('{{') && input.value.trim() && CREDENTIAL_NAME.test(input.name)) {
+          warn(`Input ${input.name} looks like a credential typed into the workflow. Use a secret parameter instead: it is asked for at every start and never saved.`, s.id, `inputs.${i}`)
+        }
+        if (c.shell === 'cmd' && new RegExp(`%${input.name}%`, 'i').test(c.script)) {
+          warn(`In cmd, write !${input.name}! instead of %${input.name}%: characters such as & and | in the value would otherwise be read as commands.`, s.id, 'script')
+        }
+      })
+      const outs = new Set<string>()
+      c.outputs.forEach((o, i) => {
+        if (!IDENT.test(o.name)) err(`Output ${i + 1}: use letters, digits and _ for its name, starting with a letter.`, s.id, `outputs.${i}`)
+        else if (outs.has(o.name)) err(`There are two outputs named ${o.name}.`, s.id, `outputs.${i}`)
+        outs.add(o.name)
+      })
+      if (!(Number.isFinite(c.timeoutMin) && c.timeoutMin >= 0 && c.timeoutMin <= 10080)) err('Time limit: use 0 (none) to 10,080 minutes.', s.id, 'timeoutMin')
+      if (!c.checks.exitCodes.length || !c.checks.exitCodes.every((x) => Number.isInteger(x))) err('Enter at least one exit code that means success, such as 0.', s.id, 'checks.exitCodes')
+      break
+    }
+    case 'thor-scan': {
+      const f = s.config.scan
+      if (!f.host.trim()) err('Enter the source host name, for example {{ item.name }}.', s.id, 'scan.host')
+      if (!f.roots.some((r) => r.trim())) err('Enter at least one evidence directory.', s.id, 'scan.roots')
+      if (f.threads.trim() && !(/^\d+$/.test(f.threads.trim()) && Number(f.threads) >= 1 && Number(f.threads) <= 256)) err('Threads: use a whole number from 1 to 256, or leave it empty to use the CPU budget.', s.id, 'scan.threads')
+      break
+    }
+    case 'publish-reports': {
+      const c = s.config
+      const scanSteps = scopeFor(def, s.id).filter((v) => v.path.endsWith('.scanId') && v.stepKey).map((v) => v.stepKey!)
+      if (!c.scanStep) err('Choose the THOR scan step whose reports are published.', s.id, 'scanStep')
+      else if (!scanSteps.includes(c.scanStep)) err(`There is no THOR scan step “${c.scanStep}” before this step.`, s.id, 'scanStep')
+      if (!c.reports.length) err('Choose at least one report.', s.id, 'reports')
+      if (!c.destination.trim()) err('Enter the destination folder.', s.id, 'destination')
+      if (!c.fileName.trim()) err('Enter the file name.', s.id, 'fileName')
+      else if (c.reports.length > 1 && !/\{\{\s*file\.(name|ext)\s*\}\}/.test(c.fileName)) err('With more than one report, the file name needs {{ file.name }} or {{ file.ext }}, so that every report gets a name of its own.', s.id, 'fileName')
+      break
+    }
+  }
+}
+
+function validateRefs(def: WorkflowDefinition, p: Placed, err: Report) {
+  const s = p.step as Step
+  const visible = scopeFor(def, s.id)
+  const byPath = new Map<string, ScopeValue>(visible.map((v) => [v.path, v]))
+  for (const f of templateFields(s)) {
+    if (!f.value) continue
+    const parsed = parseTemplate(f.value)
+    for (const e of parsed.errors) err(`${f.label}: ${e.message}`, s.id, f.field)
+    const sole = parsed.refs.length === 1 && soleRef(f.value)
+    for (const r of parsed.refs) {
+      const name = refName(r)
+      if (f.locals?.includes(name)) continue
+      const v = byPath.get(name)
+      if (!v) {
+        err(`${f.label}: ${r.raw} ${unknownReason(def, r.path)}`, s.id, f.field)
+        continue
+      }
+      if (v.sensitive && !f.secretAllowed) err(`${f.label}: ${r.raw} is a secret. Secrets can only be given to a command as an input.`, s.id, f.field)
+      if (v.kind !== 'text' && !(f.context === 'list' && sole)) err(`${f.label}: ${r.raw} is a list, so it cannot be part of a text.`, s.id, f.field)
+    }
+  }
+}
+
+function unknownReason(def: WorkflowDefinition, path: string[]): string {
+  const [root, key, output] = path
+  if (root === 'params') return def.parameters.some((p) => p.name === key) ? 'cannot be used like this.' : `refers to a parameter “${key}” that does not exist.`
+  if (root === 'item') return path.length > 1 ? 'is not available here: only inside the For each, for items that have that field.' : 'is only available inside the For each.'
+  if (root === 'steps') {
+    const step = placedSteps(def).find((p) => p.step.key === key)
+    const loop = def.steps.find((n) => n.kind === 'for-each' && n.key === key)
+    if (!step && !loop) return `refers to a step “${key}” that does not exist.`
+    if (step && output && !stepOutputs(step.step, def.parameters).some((o) => o.name === output)) return `refers to an output “${output}” that the step “${step.step.title}” does not have.`
+    return 'is not available here: that step runs later, or once for every item.'
+  }
+  if (root === 'run') return 'is not a value of the run (use run.id or run.started).'
+  return 'is unknown: references start with params, item, steps or run.'
+}
+
+function validateCleanup(def: WorkflowDefinition, p: Placed, s: CleanupStep, err: Report) {
+  if (!s.when.length) err('Choose when the cleanup step runs: after success, failure or cancellation.', s.id, 'when')
+  const own = p.section === 'loop-cleanup' ? p.loop!.steps.map((x) => x.key) : def.steps.filter((n) => n.kind !== 'for-each').map((n) => n.key)
+  for (const k of s.undoes) if (!own.includes(k)) err(`“Undoes” names a step “${k}” that is not ${p.section === 'loop-cleanup' ? 'in the For each' : 'a step that runs once'}.`, s.id, 'undoes')
+}
+
+export const errorsOf = (issues: WorkflowIssue[]) => issues.filter((i) => i.severity === 'error')

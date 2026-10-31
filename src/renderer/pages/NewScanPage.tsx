@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, Eraser, FolderOpen, Plus, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { hasAdvancedValues, isEmptyForm, type ScanForm } from '../../shared/scanForm'
+import { hasAdvancedValues, isEmptyForm, scanFormToDraft, type ScanForm } from '../../shared/scanForm'
 import { DEEP_FILE_SIZE_LIMIT, SIZE_LIMIT_HELP } from '../../shared/sizelimit'
 import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
 import { unavailableReason } from '../../shared/mode'
@@ -83,25 +83,12 @@ export function NewScanPage() {
   }, [scanner?.ok])
 
   const threadsOk = threads === '' || (/^\d+$/.test(threads) && Number(threads) >= 1 && Number(threads) <= 256)
-  const draft = useMemo<ScanDraft>(
-    () => ({
-      sourceHostname: host,
-      roots: roots.map((r) => r.trim()).filter(Boolean),
-      // Without lab mode the mappings are not on the form, so kept ones must not be sent (they would be refused where nobody can see them).
-      mappings: view.pathRemap ? mappings.filter((m) => m.current.trim() || m.original.trim()) : [],
-      targetOs,
-      threads: threads !== '' && threadsOk ? Number(threads) : undefined,
-      fileSizeLimit: sizeLimit.trim() || undefined,
-      excludePaths: excludes.split('\n').map((s) => s.trim()).filter(Boolean),
-      auditTrail: audit
-    }),
-    [host, roots, mappings, view.pathRemap, targetOs, threads, threadsOk, sizeLimit, excludes, audit]
-  )
-
   const form = useMemo<ScanForm>(
     () => ({ host, roots, mappings, targetOs, threads, sizeLimit, excludes, audit: audit === settings.auditTrail ? null : audit }),
     [host, roots, mappings, targetOs, threads, sizeLimit, excludes, audit, settings.auditTrail]
   )
+  // Without lab mode the mappings are not on the form, so kept ones are not sent (they would be refused where nobody can see them).
+  const draft = useMemo<ScanDraft>(() => scanFormToDraft(form, { pathRemap: view.pathRemap, auditDefault: settings.auditTrail }), [form, view.pathRemap, settings.auditTrail])
   // Kept as it changes, so leaving the page, starting a scan or closing the application loses nothing.
   useEffect(() => writeScanForm(form), [form])
 
