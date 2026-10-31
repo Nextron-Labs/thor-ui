@@ -130,8 +130,8 @@ export interface LabApi {
   runCleanupAnyway(id: string, target: ExecTarget): Promise<WorkflowActionResult>
   /** Opens a file of the run (an attempt's output) by its path inside the run folder. Resolves with an error text when it cannot. */
   openRunLog(id: string, rel: string): Promise<string | undefined>
-  /** Opens the run folder, or a folder inside it. */
-  openRunFolder(id: string, rel?: string): Promise<void>
+  /** Opens the run folder, or the work folder an item left in place. */
+  openRunFolder(id: string, item?: number): Promise<void>
   /** Shows a file the run published in its folder. */
   revealPublished(id: string, file: string): Promise<void>
   onWorkflowUpdate(cb: (e: RunListEntry) => void): () => void

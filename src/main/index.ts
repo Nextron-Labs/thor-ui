@@ -534,15 +534,13 @@ app.whenReady().then(async () => {
     decision === 'run-again' || decision === 'treated-as-failed' || decision === 'treated-as-done' ? engine.resolve(text(id), target(t), decision) : { ok: false, error: 'Unknown decision.' }
   )
   ipcMain.handle('wfrun:runAnyway', (_e, id: unknown, t: unknown) => engine.runCleanupAnyway(text(id), target(t)))
-  // Files are named by the run and a path inside its folder; the engine refuses anything outside it.
+  // Only what the run recorded can be opened: an attempt's output file, the run folder, a work folder left in place.
   ipcMain.handle('wfrun:openLog', (_e, id: unknown, rel: unknown) => {
-    const file = engine.runFile(text(id), text(rel, 1000))
+    const file = engine.runLog(text(id), text(rel, 1000))
     return file ? shell.openPath(file) : 'This file is not available.'
   })
-  ipcMain.handle('wfrun:openFolder', (_e, id: unknown, rel: unknown) => {
-    const view = engine.get(text(id))
-    if (!view) return
-    const dir = rel ? engine.runFile(text(id), text(rel, 1000)) : view.folder
+  ipcMain.handle('wfrun:openFolder', (_e, id: unknown, item: unknown) => {
+    const dir = engine.runFolderOf(text(id), Number.isInteger(item) ? (item as number) : undefined)
     if (dir) return shell.openPath(dir)
   })
   ipcMain.handle('wfrun:revealPublished', (_e, id: unknown, file: unknown) => {

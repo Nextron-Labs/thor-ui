@@ -148,6 +148,19 @@ describe('publishing reports', () => {
     expect(retry.files).toEqual([expect.objectContaining({ report: 'html', already: true }), expect.objectContaining({ report: 'jsonl' })])
   })
 
+  it('counts its own copy from an attempt that ended before it could say so, and clears its temporary files', async () => {
+    fs.mkdirSync(dest, { recursive: true })
+    fs.copyFileSync(path.join(results, 'thor.html'), path.join(dest, 'WKS1_ab12_thor.html'))
+    fs.writeFileSync(path.join(dest, 'WKS1_ab12_thor.html.0a1b2c3d.part'), 'half')
+    fs.writeFileSync(path.join(dest, 'other.html.0a1b2c3d.part'), 'not ours to touch')
+    const seen: string[] = []
+    const r = await publishReports(req({ reports: ['html'], onFile: (f) => seen.push(path.basename(f.path)) }))
+    expect(r.errors).toEqual([])
+    expect(r.files).toEqual([expect.objectContaining({ report: 'html', already: true })])
+    expect(seen).toEqual(['WKS1_ab12_thor.html'])
+    expect(fs.readdirSync(dest).sort()).toEqual(['WKS1_ab12_thor.html', 'other.html.0a1b2c3d.part'])
+  })
+
   it('says which report the scan does not have', async () => {
     const r = await publishReports(req({ reports: ['csv', 'audit'] }))
     expect(r.errors).toEqual([expect.stringMatching(/no CSV file \(thor\.csv\)/), expect.stringMatching(/no audit trail.*switched on/)])

@@ -126,6 +126,10 @@ export class WorkflowStore {
       try {
         const run = JSON.parse(fs.readFileSync(file, 'utf8')) as WorkflowRun
         if (run?.format !== 'thor-ui-workflow-run' || typeof run.id !== 'string' || run.schema !== 1) throw new Error('not a workflow run of this version')
+        const shaped =
+          !!run.definition && Array.isArray(run.definition.steps) && Array.isArray(run.definition.cleanup) && Array.isArray(run.nodes) && Array.isArray(run.cleanup) &&
+          run.nodes.length === run.definition.steps.length && run.cleanup.length === run.definition.cleanup.length && !!run.control && Array.isArray(run.actions)
+        if (!shaped) throw new Error('its content is incomplete')
         this.folders.set(run.id, folder)
         runs.push(run)
       } catch (e: any) {

@@ -28,6 +28,8 @@ export interface PublishRequest {
   onCollision: 'fail' | 'number'
   /** What earlier attempts of this step published. */
   previous: PublishedFile[]
+  /** Called as soon as a file is in place, so that a crash afterwards still knows it was published. */
+  onFile?: (f: PublishedFile) => void
 }
 
 export interface PublishResult {
@@ -72,6 +74,14 @@ async function copyNew(src: string, dest: string): Promise<boolean> {
   }
 }
 
+/** Temporary copies a crash left behind for this name (name.<8 hex>.part, or of its numbered forms). Nothing else is touched. */
+async function removeStaleParts(dir: string, name: string) {
+  const ext = /\.jsonl\.gz$/i.test(name) ? name.slice(-'.jsonl.gz'.length) : path.extname(name)
+  const stem = name.slice(0, name.length - ext.length).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`^${stem}(-\\d+)?${ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.[0-9a-f]{8}\\.part$`)
+  for (const e of await fs.promises.readdir(dir).catch(() => [] as string[])) if (re.test(e)) await fs.promises.rm(path.join(dir, e), { force: true }).catch(() => undefined)
+}
+
 function numbered(name: string, n: number): string {
   // The audit trail keeps its double extension: audit-2.jsonl.gz, not audit.jsonl-2.gz.
   const ext = /\.jsonl\.gz$/i.test(name) ? name.slice(-'.jsonl.gz'.length) : path.extname(name)
@@ -103,13 +113,30 @@ export async function publishReports(req: PublishRequest): Promise<PublishResult
       }
       const ext = file.slice(file.indexOf('.') + 1)
       const name = safeFileName(req.nameFor({ name: file, stem: file.slice(0, file.indexOf('.')), ext }))
-      let dest = path.join(req.destination, name)
-      let copied = await copyNew(source, dest)
-      if (!copied && req.onCollision === 'number') {
-        for (let n = 2; n < 1000 && !copied; n++) {
-          dest = path.join(req.destination, numbered(name, n))
-          copied = await copyNew(source, dest)
+      await removeStaleParts(req.destination, name)
+      // A file of that name with the same content is this report already (published by an attempt that ended before it could say so):
+      // it counts as published. Anything else in the way is a collision.
+      let dest = ''
+      let copied = false
+      let already = false
+      for (let n = 1; n < 1000; n++) {
+        dest = path.join(req.destination, n === 1 ? name : numbered(name, n))
+        if (await exists(dest)) {
+          if ((await sha256(dest).catch(() => '')) === digest) {
+            already = true
+            break
+          }
+          if (req.onCollision !== 'number') break
+          continue
         }
+        copied = await copyNew(source, dest)
+        if (copied || req.onCollision !== 'number') break
+      }
+      if (already) {
+        const f: PublishedFile = { report, source, path: dest, bytes: st.size, sha256: digest, already: true }
+        files.push(f)
+        req.onFile?.(f)
+        continue
       }
       if (!copied) {
         errors.push(`${dest} exists already, so the ${label} was not copied. Existing files are never overwritten.`)
@@ -120,7 +147,9 @@ export async function publishReports(req: PublishRequest): Promise<PublishResult
         errors.push(`The copy of the ${label} has ${size} bytes instead of ${st.size}: ${dest}`)
         continue
       }
-      files.push({ report, source, path: dest, bytes: size, sha256: digest })
+      const f: PublishedFile = { report, source, path: dest, bytes: size, sha256: digest }
+      files.push(f)
+      req.onFile?.(f)
     } catch (e: any) {
       errors.push(`The ${label} could not be copied (${e?.code ?? e?.message}): ${source}`)
     }

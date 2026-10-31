@@ -108,7 +108,7 @@ A command succeeds when its exit code is one of the codes that mean success (`0`
 - a path that exists afterwards;
 - a verification command, which runs in the same shell with the same inputs and each text output as `OUT_<NAME>`, and has to exit with 0.
 
-The time limit (60 minutes unless you change it, 0 for none) ends the command and everything it started: on macOS and Linux the command runs in a process group of its own, which gets `SIGTERM` and, ten seconds later, `SIGKILL`; on Windows `taskkill /T` ends the process tree, with `/F` when needed. When processes of it are still there afterwards, the step's outcome is *unknown* and its cleanup waits (below).
+The time limit (60 minutes unless you change it, 0 for none) ends the command and everything it started: on macOS and Linux the command runs in a process group of its own, which gets `SIGTERM` and, ten seconds later, `SIGKILL`; on Windows the processes below it are listed first (`Win32_Process`), then `taskkill /T` ends the tree, with `/F` when needed. When processes of it are still there afterwards, the step's outcome is *unknown* and its cleanup waits (below).
 
 What a command printed is kept in `attempt-N.log` beside its script (up to 50 MB; the end is always shown in the run view), with every secret concealed.
 
@@ -128,7 +128,7 @@ Workflow scans appear on the Scans page like any other, with findings, triage, n
 
 Publish reports copies the chosen reports of a THOR scan step (HTML report, JSON log, text log, CSV, audit trail) to a destination folder, which is created when it does not exist. The file name is a template; besides workflow values it can use `{{ file.name }}` (`thor.html`), `{{ file.stem }}`, `{{ file.ext }}`, `{{ scan.hostname }}`, `{{ scan.id }}` and `{{ scan.date }}`. The default is `{{ scan.hostname }}_{{ scan.date }}_{{ scan.id }}_{{ file.name }}`. Characters a file system does not take are replaced with `_`.
 
-An existing file is never overwritten. When the name is taken the step fails (the default), or the copy gets a number (`-2`, `-3`, …). Each copy is written under a temporary name and then hard-linked to its own name, which fails when that name was taken in the meantime; on file systems without hard links (FAT, some network shares) it is renamed after one more check, which leaves a moment in which another program could take the name. The size of every copy is checked and its SHA-256 is recorded. A retry counts a file that an earlier attempt of the same step published, with the same content, as published, so it does not collide with its own copies, and it never starts another scan.
+An existing file is never overwritten. When the name is taken the step fails (the default), or the copy gets a number (`-2`, `-3`, …). A file of that name with exactly the same content (SHA-256) is this report already, for example copied by an attempt that ended with THOR UI before it could record it: it counts as published. Temporary copies such an attempt left behind (`<name>.<8 hex digits>.part`) are removed. Each copy is written under a temporary name and then hard-linked to its own name, which fails when that name was taken in the meantime; on file systems without hard links (FAT, some network shares) it is renamed after one more check, which leaves a moment in which another program could take the name. The size of every copy is checked and its SHA-256 is recorded. A retry counts a file that an earlier attempt of the same step published, with the same content, as published, so it does not collide with its own copies, and it never starts another scan.
 
 ## When a step fails
 
@@ -138,7 +138,7 @@ A step does not retry by itself unless you set it up: up to 10 retries with a de
 - **Skip the item** (inside the For each): the item's remaining steps are skipped, its cleanup runs, the failure is kept with the item, and the next item starts. The run ends *Completed with failures*.
 - **Wait for me**: the item waits with what it prepared (no cleanup yet), no new item starts, and the run *Needs attention*. You retry the step, skip the item or stop the run.
 
-A step that failed is never passed over: the steps that need its values do not run.
+A step that failed is never passed over: the steps that need its values do not run. While the run is stopping, a step that ends ends because of the stop: no failure setting applies, nothing waits for you, and the cleanup follows.
 
 ## Cleanup
 
@@ -146,10 +146,10 @@ A cleanup step runs when all of these hold:
 
 1. It is set to run after how its item (or the run) ended: after success, after a failure (a skipped item counts as failed), after Stop.
 2. When it **undoes** steps (the mount it unmounts), at least one of them was started. A step that failed after it started may have done half its work, so started is enough.
-3. No command of the item could fail to be confirmed as ended. Otherwise the cleanup waits, because the command may still hold what it was doing, and **Run cleanup anyway** lets you go on once you have checked.
+3. No command of the item (an earlier cleanup step included; for the workflow cleanup, no command of the whole run) failed to be confirmed as ended. Otherwise the cleanup waits, because the command may still hold what it was doing, and **Run cleanup anyway** lets you go on once you have checked.
 4. Every value it uses is there. Otherwise it waits with the reason. Use `??` for values that may be missing.
 
-A cleanup step that does not apply is *not needed*, with the reason. Cleanup steps run in order, each even when one before it failed. A cleanup that fails after its retries stays in **Open actions** with its error and the values it was given (secrets concealed), and **Retry cleanup** runs that one step again without repeating anything else. Workflow cleanup runs once, after all items and their cleanup.
+A cleanup step that does not apply is *not needed*, with the reason. Cleanup steps run in order, each even when one before it failed. A cleanup that fails after its retries stays in **Open actions** with its error and the values it was given (secrets concealed), and **Retry cleanup** runs that one step again without repeating anything else; the cleanup steps after it that waited for it are then looked at again. Workflow cleanup runs after all items and their cleanup.
 
 THOR UI promises no rollback: cleanup does what its commands do. The work folder of an item is removed after its cleanup only when it is empty. It is never deleted with its contents, because it may hold a mount point; a folder that is not empty is left in place and listed in Open actions.
 
@@ -162,9 +162,14 @@ THOR UI promises no rollback: cleanup does what its commands do. The work folder
 
 A THOR scan step that runs again starts a new scan; the scans before keep their state. A retried item starts a new round, and the earlier rounds stay in its history. THOR UI knows that a step needs another only when it uses one of its values: a dependency that is only in your head (a VPN connection a later command expects) is not checked.
 
+- When the failure setting of a step stopped the run, retrying that step goes on with what the stop left out: the items that had not started and the steps after the For each.
+- When you stopped the run yourself (or closed THOR UI with **Stop and exit**), its steps are not retried: start the workflow again. Its cleanup steps can still be retried.
+- While the run is stopping, nothing is retried until it has stopped.
+- When a retry reopens a run that had ended, its workflow cleanup is looked at again at the new end. A cleanup step that undoes a step runs again only when that step ran again (a retry that mounted again is released again); one that undoes nothing runs again by its conditions.
+
 ## Pause, resume and stop
 
-- **Pause**: no new item starts. Active items finish their steps and their cleanup; outside the For each, the run pauses before the next step. Until then the run says *Pausing* and what it waits for.
+- **Pause**: no new item starts. Active items finish their steps and their cleanup; outside the For each, the run pauses before the next step. Until then the run says *Pausing* and what it waits for, and **Keep running** takes the pause back.
 - **Resume**: the paused run goes on with what is left.
 - **Stop**: no new work starts, running commands are ended (process tree), running and queued scans are cancelled through the scan queue, and then the cleanup steps that apply run, once the processes of their item are confirmed gone. The run says *Stopping* until everything has settled; what could not be confirmed is listed in Open actions.
 
@@ -178,7 +183,7 @@ Runs are written to disk before every command and every scan starts, so after a 
 - a scan step takes over what became of its scan: a scan THOR finished while THOR UI was closed counts, a scan that never left the queue runs again on Continue, an interrupted scan waits for your decision;
 - Find, Input list and Publish steps run again on Continue (publishing counts its own earlier copies).
 
-**Continue** goes on with the run. Secrets are not kept when THOR UI ends, so Continue asks for them again when the run still needs them. A run you had paused stays paused.
+**Continue** goes on with the run. Secrets are not kept when THOR UI ends, so Continue asks again for the ones the run was started with, held to the same rules as at the start. A run you had paused stays paused (and was pausing: it goes on pausing), and an item that waits for you keeps new items from starting.
 
 Closing THOR UI while workflows run asks first, like closing it during a scan. **Stop and exit** stops the workflows (their cleanup runs) and cancels the scans before the application closes.
 

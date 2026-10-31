@@ -108,6 +108,36 @@ const isAlive = (pid: number, group: boolean) => {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+/** A process and everything below it on Windows, from Win32_Process (best effort: empty when it cannot be read within a few seconds). */
+function windowsTree(root: number): Promise<number[]> {
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'],
+      { windowsHide: true, timeout: 5000, maxBuffer: 4 * 1024 * 1024 },
+      (err, out) => {
+        if (err) return resolve([])
+        const children = new Map<number, number[]>()
+        for (const line of String(out).split(/\r?\n/)) {
+          const [p, parent] = line.trim().split(/\s+/).map(Number)
+          if (!p || Number.isNaN(parent)) continue
+          children.set(parent, [...(children.get(parent) ?? []), p])
+        }
+        const all: number[] = []
+        const walk = (p: number) => {
+          for (const c of children.get(p) ?? []) {
+            if (all.includes(c) || c === root) continue
+            all.push(c)
+            walk(c)
+          }
+        }
+        walk(root)
+        resolve(all)
+      }
+    )
+  })
+}
+
 /**
  * Ends a command with everything it started. POSIX: the command runs in a process group of its own, which is asked to end (SIGTERM) and
  * killed after the grace time. Windows: taskkill ends the process tree, forced after the grace time. 'unconfirmed' when processes of it
@@ -120,12 +150,22 @@ export async function killTree(child: ChildProcess, graceMs = 10_000, platform: 
   if (platform === 'win32') {
     const taskkill = (force: boolean) =>
       new Promise<void>((resolve) => execFile('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], { windowsHide: true }, () => resolve()))
+    // The processes it started, listed before anything ends: afterwards the parent links are gone.
+    const tree = await windowsTree(pid)
+    const survivors = () => tree.filter((p) => isAlive(p, false))
     await taskkill(false)
-    for (let t = 0; t < graceMs && !exited(); t += 200) await sleep(200)
-    if (exited()) return 'exited'
+    for (let t = 0; t < graceMs && (!exited() || survivors().length); t += 200) await sleep(200)
+    if (exited() && !survivors().length) return 'exited'
     await taskkill(true)
-    for (let t = 0; t < 5000 && !exited(); t += 200) await sleep(200)
-    return exited() ? 'forced' : 'unconfirmed'
+    for (const p of survivors()) {
+      try {
+        process.kill(p)
+      } catch {
+        /* gone, or not ours to end */
+      }
+    }
+    for (let t = 0; t < 5000 && (!exited() || survivors().length); t += 200) await sleep(200)
+    return exited() && !survivors().length ? 'forced' : 'unconfirmed'
   }
   const signal = (s: NodeJS.Signals) => {
     try {
@@ -233,11 +273,9 @@ export async function runScript(req: ExecRequest): Promise<ExecResult> {
 
   const out = fs.createWriteStream(req.logFile, { flags: 'a', mode: 0o600 })
   out.on('error', () => undefined)
-  const redactor = new StreamRedactor(req.secrets)
   let written = 0
   let tail = ''
   let truncated = false
-  let seen = ''
   let sawText = false
   const expect = req.expectText ?? ''
   const write = (text: string) => {
@@ -250,15 +288,30 @@ export async function runScript(req: ExecRequest): Promise<ExecResult> {
     } else out.write(text)
     written += bytes
   }
-  const take = (decoder: StringDecoder) => (d: Buffer) => {
-    const text = decoder.write(d)
-    if (expect && !sawText) {
+  /** stdout and stderr each have their own decoder, redactor and search window: a secret split on one is not mixed with the other. */
+  const stream = () => {
+    const decoder = new StringDecoder('utf8')
+    const redactor = new StreamRedactor(req.secrets)
+    let seen = ''
+    const look = (text: string) => {
+      if (!expect || sawText) return
       // The text can be split between two pieces of output: the end of each piece is kept for the next.
       const hay = seen + text
       if (hay.includes(expect)) sawText = true
       seen = hay.slice(Math.max(0, hay.length - (expect.length - 1)))
     }
-    write(redactor.push(text))
+    return {
+      data: (d: Buffer) => {
+        const text = decoder.write(d)
+        look(text)
+        write(redactor.push(text))
+      },
+      end: () => {
+        const text = decoder.end()
+        look(text)
+        write(redactor.push(text) + redactor.end())
+      }
+    }
   }
 
   const { args, verbatim } = invocation(req.shell, scriptFile)
@@ -276,10 +329,10 @@ export async function runScript(req: ExecRequest): Promise<ExecResult> {
     out.end()
     return result({ error: `${SHELLS[req.shell].label} could not be started: ${e?.message ?? e}` })
   }
-  const outDec = new StringDecoder('utf8')
-  const errDec = new StringDecoder('utf8')
-  child.stdout?.on('data', take(outDec))
-  child.stderr?.on('data', take(errDec))
+  const stdout = stream()
+  const stderr = stream()
+  child.stdout?.on('data', stdout.data)
+  child.stderr?.on('data', stderr.data)
 
   let timedOut = false
   let cancelled = false
@@ -312,8 +365,8 @@ export async function runScript(req: ExecRequest): Promise<ExecResult> {
   const killed = killing ? await killing : undefined
   child.stdout?.destroy()
   child.stderr?.destroy()
-  write(redactor.push(outDec.end() + errDec.end()))
-  write(redactor.end())
+  stdout.end()
+  stderr.end()
   await new Promise<void>((r) => out.end(r))
   return result({
     exitCode: finished.code,

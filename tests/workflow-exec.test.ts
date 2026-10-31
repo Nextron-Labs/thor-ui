@@ -123,6 +123,16 @@ describe.skipIf(win)('running a command (POSIX)', () => {
   })
 })
 
+describe.runIf(win)('running a command (Windows)', () => {
+  it('ends a command and what it started at its time limit', async () => {
+    const started = Date.now()
+    const r = await runScript(request('cmd', 'start "" /b ping -n 60 127.0.0.1 >nul\r\nping -n 60 127.0.0.1 >nul', { timeoutMs: 1500, graceMs: 1000 }))
+    expect(r.timedOut).toBe(true)
+    expect(r.terminationUnconfirmed).toBe(false)
+    expect(Date.now() - started).toBeLessThan(30000)
+  })
+})
+
 describe('the environment of a command', () => {
   it('replaces a variable of another letter case on Windows only', () => {
     expect(mergedEnv({ Path: 'a', X: '1' }, { PATH: 'b' }, 'win32')).toEqual({ PATH: 'b', X: '1' })

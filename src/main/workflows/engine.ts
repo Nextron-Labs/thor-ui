@@ -143,11 +143,16 @@ export class WorkflowEngine extends EventEmitter {
     this.lives.clear()
     const { runs, problems } = this.deps.store.loadRuns()
     for (const run of runs) {
-      const live = this.newLive(run, new Map())
-      // A run paused by the person, or waiting for a decision, had nothing in progress: it stays as it was.
-      const waiting = !hasActiveWork(run) && (run.control.pause?.reason === 'user' || needsAttention(run))
-      if ((!run.endedAt && !waiting) || hasActiveWork(run)) this.reconcile(live)
-      run.status = deriveStatus(run)
+      try {
+        const live = this.newLive(run, new Map())
+        // A run paused by the person, or waiting for a decision, had nothing in progress: it stays as it was.
+        const waiting = !hasActiveWork(run) && (run.control.pause?.reason === 'user' || needsAttention(run))
+        if ((!run.endedAt && !waiting) || hasActiveWork(run)) this.reconcile(live)
+        run.status = deriveStatus(run)
+      } catch (e: any) {
+        this.lives.delete(run.id)
+        problems.push(`The workflow run ${run.id} (${run.definition?.name ?? 'unknown workflow'}) could not be loaded: ${e?.message ?? e}`)
+      }
     }
     return problems
   }
@@ -184,8 +189,10 @@ export class WorkflowEngine extends EventEmitter {
         const v = secrets[p.name] ?? ''
         if (!v && p.required) issues.push({ message: `Enter the secret “${p.label || p.name}”.`, severity: 'error', field: `params.${p.name}` })
         else if (v && v.length < MIN_SECRET_LENGTH) issues.push({ message: `The secret “${p.label || p.name}” is too short to be concealed in output reliably. Use at least ${MIN_SECRET_LENGTH} characters.`, severity: 'error', field: `params.${p.name}` })
-        if (v) secretMap.set(p.name, v)
-        values[p.name] = { secret: true }
+        if (v) {
+          secretMap.set(p.name, v)
+          values[p.name] = { secret: true }
+        }
         continue
       }
       const v = params[p.name] ?? p.default
@@ -316,8 +323,19 @@ export class WorkflowEngine extends EventEmitter {
     return [...live.secrets.values()]
   }
 
+  /** Secrets the run was started with that are not known now (they are not kept when THOR UI ends). */
   private missingSecrets(live: Live) {
-    return this.secretNames(live).filter((n) => !live.secrets.has(n) && live.run.definition.parameters.find((p) => p.name === n)?.required)
+    return this.secretNames(live).filter((n) => !live.secrets.has(n) && typeof live.run.params[n] === 'object' && !Array.isArray(live.run.params[n]))
+  }
+
+  /** Takes secrets entered to continue a run, held to the rules of the start. Returns why one is refused. */
+  private takeSecrets(live: Live, secrets: Record<string, string>): string | undefined {
+    const names = this.secretNames(live)
+    for (const [k, v] of Object.entries(secrets)) {
+      if (!names.includes(k) || !v) continue
+      if (v.length < MIN_SECRET_LENGTH) return `The secret “${k}” is too short to be concealed in output reliably. Use at least ${MIN_SECRET_LENGTH} characters.`
+    }
+    for (const [k, v] of Object.entries(secrets)) if (names.includes(k) && v) live.secrets.set(k, v)
   }
 
   private usesSecret(live: Live, t: string) {
@@ -437,7 +455,9 @@ export class WorkflowEngine extends EventEmitter {
 
   private afterTopStep(live: Live, step: Step, exec: StepExec, outcome: ExecOutcome) {
     const run = live.run
-    if (outcome === 'failed' || outcome === 'blocked') {
+    if (run.control.stop) {
+      // Stopping: nothing waits for the person any more; cleanup follows.
+    } else if (outcome === 'failed' || outcome === 'blocked') {
       if (step.onFailure === 'pause') {
         exec.attention = true
         run.control.pause = { at: now(), reason: 'attention' }
@@ -532,8 +552,8 @@ export class WorkflowEngine extends EventEmitter {
               }
               if (outcome === 'uncertain' || outcome === 'external-cancel') {
                 item.steps[idx].attention = outcome === 'external-cancel'
-                this.toAttention(live, item)
-                return
+                if (this.toAttention(live, item)) return
+                continue
               }
               if (this.applyItemFailure(live, node, item, idx)) return
               continue
@@ -565,7 +585,7 @@ export class WorkflowEngine extends EventEmitter {
         exec.reason = `THOR UI could not run this step: ${e?.message ?? e}`
         exec.attention = true
       }
-      this.toAttention(live, item)
+      if (!this.toAttention(live, item)) void Promise.resolve().then(() => this.advanceItem(live, node, item))
     } finally {
       live.itemsInFlight.delete(item.index)
     }
@@ -574,10 +594,13 @@ export class WorkflowEngine extends EventEmitter {
   /** Applies the failure policy of a failed item step. True when the item now waits for the person. */
   private applyItemFailure(live: Live, node: ForEachNode, item: ItemRun, idx: number): boolean {
     const step = node.steps[idx]
+    if (live.run.control.stop) {
+      this.closeItem(item, 'cancelled', 'Not run: the run was stopped.')
+      return false
+    }
     if (step.onFailure === 'pause') {
       item.steps[idx].attention = true
-      this.toAttention(live, item)
-      return true
+      return this.toAttention(live, item)
     }
     this.closeItem(item, step.onFailure === 'skip-item' ? 'skipped' : 'failed', `Not run: “${step.title}” failed.`)
     if (step.onFailure === 'stop') this.requestStop(live, 'policy')
@@ -596,11 +619,19 @@ export class WorkflowEngine extends EventEmitter {
     item.outcome = closing === 'cancelled' ? 'cancelled' : closing === 'completed' ? 'success' : 'failure'
   }
 
-  private toAttention(live: Live, item: ItemRun) {
+  /** The item waits for the person. Not while the run is stopping: then it is closed as stopped and its cleanup follows (false). */
+  private toAttention(live: Live, item: ItemRun): boolean {
+    if (live.run.control.stop) {
+      for (const e of item.steps) e.attention = false
+      this.closeItem(item, 'cancelled', 'Not run: the run was stopped.')
+      item.status = 'active'
+      return false
+    }
     item.status = 'attention'
     live.run.control.pause ??= { at: now(), reason: 'attention' }
     this.save(live, true)
     this.kick(live)
+    return true
   }
 
   private clearAttentionPause(live: Live) {
@@ -723,12 +754,23 @@ export class WorkflowEngine extends EventEmitter {
             attempt.error = redact(r.error, this.secretValues(live))
             const tries = exec.attempts.length - first
             const stopping = !!live.run.control.stop && !cleanup
+            if (stopping) {
+              // The run is stopping: what ends now ends because of the stop, and no failure setting (pause, skip) applies.
+              exec.status = 'cancelled'
+              exec.reason = `Ended by Stop. ${attempt.error}`
+              return 'cancelled'
+            }
             if (tries <= step.retry.count && !ctrl.signal.aborted && !stopping) {
               exec.status = 'retry-wait'
               exec.reason = `Attempt ${attempt.n} failed: ${attempt.error} Next attempt in ${step.retry.delaySec} s.`
               this.save(live)
               await sleep(step.retry.delaySec * 1000, ctrl.signal)
               if (!ctrl.signal.aborted) continue
+              if (live.run.control.stop && !cleanup) {
+                exec.status = 'cancelled'
+                exec.reason = `Ended by Stop while waiting to try again. ${attempt.error}`
+                return 'cancelled'
+              }
             }
             exec.status = 'failed'
             exec.reason = attempt.error
@@ -907,6 +949,7 @@ export class WorkflowEngine extends EventEmitter {
     for (;;) {
       if (signal.aborted) return { kind: 'cancelled', reason: 'Stopped before the scan was started.' }
       prepared = await this.deps.scans.prepare(draft, origin)
+      if (signal.aborted) return { kind: 'cancelled', reason: 'Stopped before the scan was started.' }
       if (!prepared.wait) break
       exec.status = 'waiting'
       attempt.waiting = `${prepared.wait} The scan starts as soon as that has passed.`
@@ -1057,7 +1100,11 @@ export class WorkflowEngine extends EventEmitter {
         throw new Error('name')
       },
       onCollision: c.onCollision,
-      previous
+      previous,
+      onFile: (f) => {
+        attempt.published = [...(attempt.published ?? []), f]
+        this.save(live, true)
+      }
     })
     if (nameError) return nameError
     attempt.published = res.files
@@ -1082,8 +1129,9 @@ export class WorkflowEngine extends EventEmitter {
     const undone = this.undoneExecs(live, step, item)
     if (step.undoes.length && !undone.some((u) => this.launched(u.exec) && u.exec.effect?.state !== 'undone')) return { kind: 'not-needed', reason: `Nothing to undo: ${undone.map((u) => `“${u.step.title}”`).join(', ') || 'the steps it undoes'} did not start.` }
     if (!exec.force) {
-      const scope = item ? item.steps : live.run.nodes.filter((n): n is StepExec => !isLoopExec(n))
-      const unconfirmed = scope.find((e) => !e.resolution && e.attempts.some((a) => a.terminationUnconfirmed))
+      // Anything of the item (its other cleanup steps too), or of the whole run for the workflow cleanup, that may still be running.
+      const scope = item ? [...item.steps, ...item.cleanup] : allExecs(live.run).map((x) => x.exec)
+      const unconfirmed = scope.find((e) => e !== exec && !e.resolution && e.attempts.some((a) => a.terminationUnconfirmed))
       if (unconfirmed) {
         const a = unconfirmed.attempts.find((x) => x.terminationUnconfirmed)!
         return { kind: 'blocked', reason: `“${this.stepById(live.run, unconfirmed.stepId)?.title}” could not be confirmed to have ended${a.pid ? ` (process ${a.pid})` : ''}, so cleanup waits. Check it, then choose Run cleanup anyway.` }
@@ -1158,14 +1206,21 @@ export class WorkflowEngine extends EventEmitter {
   resume(id: string, secrets: Record<string, string> = {}): WorkflowActionResult {
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
-    for (const [k, v] of Object.entries(secrets)) if (v) live.secrets.set(k, v)
+    const refused = this.takeSecrets(live, secrets)
+    if (refused) return { ok: false, error: refused }
     const missing = this.missingSecrets(live)
     if (missing.length && !live.run.endedAt) return { ok: false, needSecrets: missing }
     const run = live.run
-    if (run.interruptedAt) this.act(live, 'continue after interruption')
-    else this.act(live, 'resume')
-    delete run.interruptedAt
-    delete run.control.pause
+    if (run.interruptedAt) {
+      // Continue after THOR UI ended: a pause the person had set stays; waiting for a decision stays while something waits.
+      this.act(live, 'continue after interruption')
+      delete run.interruptedAt
+      this.clearAttentionPause(live)
+    } else {
+      this.act(live, 'resume')
+      if (run.control.pause?.reason === 'user') delete run.control.pause
+      else this.clearAttentionPause(live)
+    }
     this.save(live, true)
     this.kick(live)
     return { ok: true }
@@ -1256,15 +1311,19 @@ export class WorkflowEngine extends EventEmitter {
     const found = this.locate(live, t)
     if (!found) return { ok: false, steps: [], reason: 'This step is not part of the run.' }
     const { exec, step, item, cleanup } = found
+    const stop = live.run.control.stop
+    if (stop && (hasActiveWork(live.run) || live.cleaningUp)) return { ok: false, steps: [], reason: 'The run is stopping. Wait until it has stopped.' }
     // While other work goes on, a cleanup step, a step that waits for the person and a step of an item that has ended can be retried.
     const allowedWhileBusy = cleanup || exec.attention || item?.status === 'attention' || (!!item && FINAL_ITEM.includes(item.status))
     if (hasActiveWork(live.run) && !allowedWhileBusy) return { ok: false, steps: [], reason: 'Wait until the work in progress has ended.' }
     if (live.running.has(exec)) return { ok: false, steps: [], reason: 'The step is running.' }
     if (cleanup) {
       if (!['failed', 'blocked', 'uncertain'].includes(exec.status)) return { ok: false, steps: [], reason: 'Only a cleanup step that failed or could not run can be retried.' }
+      if (item && (item.status === 'cleaning-up' || live.itemsInFlight.has(item.index))) return { ok: false, steps: [], reason: 'Wait until the cleanup of this item has finished.' }
       return { ok: true, mode: 'direct', steps: [{ stepId: step.id, title: step.title, reason: 'The cleanup step runs again with the values of its item.' }] }
     }
     if (!['failed', 'blocked', 'cancelled'].includes(exec.status)) return { ok: false, steps: [], reason: 'Only a step that failed, could not start or was cancelled can be retried.' }
+    if (stop && stop.reason !== 'policy') return { ok: false, steps: [], reason: 'This run was stopped. Start the workflow again to process its items; its cleanup steps can still be retried.' }
     const loopNode = this.loopNode(live.run)
     if (!item && loopNode && loopOf(live.run)?.collectedAt && parseTemplate(loopNode.collection).refs.some((r) => r.path[1] === step.key)) {
       return { ok: false, steps: [], reason: 'The items were taken from this step’s result. Start the workflow again to use a new result.' }
@@ -1331,7 +1390,8 @@ export class WorkflowEngine extends EventEmitter {
   retry(id: string, t: ExecTarget, secrets: Record<string, string> = {}): WorkflowActionResult {
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
-    for (const [k, v] of Object.entries(secrets)) if (v) live.secrets.set(k, v)
+    const refused = this.takeSecrets(live, secrets)
+    if (refused) return { ok: false, error: refused }
     const plan = this.retryPlan(id, t)
     if (!plan.ok) return { ok: false, error: plan.reason }
     const found = this.locate(live, t)!
@@ -1340,17 +1400,33 @@ export class WorkflowEngine extends EventEmitter {
     const run = live.run
     const { item, cleanup, exec } = found
     this.act(live, plan.mode === 'from' ? `retry from ${plan.steps[0].title}` : 'retry', found.step.title + (item ? ` (${item.label})` : ''))
-    delete run.interruptedAt
     if (cleanup) {
+      // Choosing Retry for a cleanup step whose end was not confirmed is the person's decision that it may run again.
+      exec.resolution = exec.status === 'uncertain' ? 'run-again' : undefined
       exec.status = 'pending'
       exec.reason = undefined
-      exec.resolution = undefined
       this.save(live, true)
-      void this.runOneCleanup(live, found.step as CleanupStep, exec, item?.outcome ?? this.workflowOutcome(run), item).then(() => this.save(live, true))
+      void this.cleanupAction(live, found.step as CleanupStep, exec, item)
       return { ok: true }
     }
     const rerun = new Set(plan.steps.map((s) => s.stepId))
-    if (run.control.stop) delete run.control.stop
+    delete run.interruptedAt
+    if (run.control.stop) {
+      // The failure setting of a step stopped the run: retrying goes on with what the stop left out (the items not started, the steps after).
+      delete run.control.stop
+      const loop = loopOf(run)
+      for (const i of loop?.items ?? []) if (i.status === 'not-run' && i.steps.every((e) => e.status === 'pending')) i.status = 'pending'
+      if (loop?.status === 'done' && loop.items.some((i) => i.status === 'pending')) loop.status = 'running'
+      for (const n of run.nodes) if (n.status === 'skipped' && n.reason === 'Not run: the run was stopped.') n.status = 'pending'
+    }
+    if (run.endedAt || run.cleanupDone) {
+      // The run had ended: its workflow cleanup is looked at again at the new end. A cleanup step that undoes a step runs only when that step ran again.
+      run.cleanupDone = false
+      for (const e of run.cleanup) {
+        e.status = 'pending'
+        e.reason = undefined
+      }
+    }
     run.endedAt = undefined
     if (item) {
       const node = this.loopNode(run)!
@@ -1432,6 +1508,8 @@ export class WorkflowEngine extends EventEmitter {
     const found = this.locate(live, t)
     if (!found || found.exec.status !== 'uncertain') return { ok: false, error: 'This step does not wait for a decision.' }
     const { exec, step, item, cleanup, index } = found
+    const closed = !!item && !cleanup && (!!item.closing || FINAL_ITEM.includes(item.status))
+    if (closed && decision === 'run-again') return { ok: false, error: 'This item has ended. Treat the step as failed or as done; a failed step can then be retried.' }
     if (decision === 'treated-as-done' && step.kind !== 'command') return { ok: false, error: 'Only a command can be treated as done: other steps produce values that cannot be made up.' }
     if (decision === 'treated-as-done' && step.kind === 'command' && step.config.outputs.some((o) => o.required)) return { ok: false, error: 'This command has required outputs, so it cannot be treated as done. Run it again or treat it as failed.' }
     exec.resolution = decision
@@ -1448,9 +1526,10 @@ export class WorkflowEngine extends EventEmitter {
       exec.status = 'failed'
       exec.reason = 'Treated as failed by you.'
     }
-    if (cleanup) {
-      if (exec.status === 'pending') void this.runOneCleanup(live, step as CleanupStep, exec, item?.outcome ?? this.workflowOutcome(run), item).then(() => this.save(live, true))
+    if (cleanup || closed) {
       this.save(live, true)
+      // A decision can let the cleanup that waited for it go on.
+      void this.cleanupAction(live, cleanup ? (step as CleanupStep) : undefined, cleanup ? exec : undefined, item)
       return { ok: true }
     }
     if (item) {
@@ -1480,19 +1559,54 @@ export class WorkflowEngine extends EventEmitter {
     found.exec.force = true
     found.exec.status = 'pending'
     this.act(live, 'run cleanup anyway', found.step.title)
-    void this.runOneCleanup(live, found.step as CleanupStep, found.exec, found.item?.outcome ?? this.workflowOutcome(live.run), found.item).then(() => this.save(live, true))
+    void this.cleanupAction(live, found.step as CleanupStep, found.exec, found.item)
     return { ok: true }
   }
 
-  /** A file of the run (an attempt's log), by its path relative to the run folder. Nothing outside the run folder is handed out. */
-  runFile(id: string, rel: string): string | undefined {
+  /**
+   * Runs one cleanup step the person asked for (a retry, Run anyway, a decision), then looks again at the cleanup steps of the same scope that
+   * waited (blocked) and at the run, so that nothing stays waiting for a wake-up that never comes.
+   */
+  private async cleanupAction(live: Live, step: CleanupStep | undefined, exec: StepExec | undefined, item?: ItemRun) {
+    const run = live.run
+    const outcome = item?.outcome ?? this.workflowOutcome(run)
+    if (step && exec) await this.runOneCleanup(live, step, exec, outcome, item)
+    const steps = item ? this.loopNode(run)!.cleanup : run.definition.cleanup
+    const execs = item ? item.cleanup : run.cleanup
+    const scopeDone = item ? FINAL_ITEM.includes(item.status) : run.cleanupDone
+    if (scopeDone) {
+      for (const e of execs) if (e.status === 'blocked') e.status = 'pending'
+      await this.runCleanup(live, steps, execs, outcome, item)
+      if (item) this.releaseWorkDir(live, item)
+    }
+    this.save(live, true)
+    this.kick(live)
+  }
+
+  /**
+   * The output file of an attempt, by the path the run recorded for it. Only recorded logs are handed out, only regular files, and only inside
+   * the run folder as it really is (a link placed there by a command does not lead elsewhere).
+   */
+  runLog(id: string, rel: string): string | undefined {
+    const live = this.liveOf(id)
+    if (!live || !allExecs(live.run).some((x) => x.exec.attempts.some((a) => a.logFile === rel))) return
+    const folder = this.deps.store.runFolder(live.run)
+    try {
+      const file = fs.realpathSync(path.resolve(folder, rel))
+      const r = path.relative(fs.realpathSync(folder), file)
+      if (!r || r.startsWith('..') || path.isAbsolute(r) || !fs.lstatSync(file).isFile()) return
+      return file
+    } catch {
+      return undefined
+    }
+  }
+
+  /** The run folder, or the work folder an item left in place. */
+  runFolderOf(id: string, item?: number): string | undefined {
     const live = this.liveOf(id)
     if (!live) return
-    const folder = this.deps.store.runFolder(live.run)
-    const file = path.resolve(folder, rel)
-    const r = path.relative(folder, file)
-    if (!r || r.startsWith('..') || path.isAbsolute(r)) return
-    return fs.existsSync(file) ? file : undefined
+    if (item === undefined) return this.deps.store.runFolder(live.run)
+    return loopOf(live.run)?.items[item]?.workDirLeft
   }
 
   /** Whether a path is one this run published (so it may be shown in its folder). */
@@ -1518,35 +1632,41 @@ export class WorkflowEngine extends EventEmitter {
         }
         exec.status = 'pending'
       }
-      if (!a || a.phase === 'prepared' || exec.status === 'retry-wait') notLaunched()
+      if (exec.status === 'retry-wait') exec.status = 'pending'
+      else if (!a || a.phase === 'prepared') notLaunched()
       else if (step?.kind === 'command') {
         a.outcome = 'uncertain'
         a.phase = 'ended'
         a.terminationUnconfirmed = true
         exec.status = 'uncertain'
         exec.reason = `THOR UI ended while this command was running${a.pid ? ` (process ${a.pid})` : ''}. It may have finished, failed or still be running. It is not run again by itself: check, then decide.`
-        if (item && !isCleanup(step)) item.status = 'attention'
-      } else if (step?.kind === 'thor-scan') this.reconcileScan(exec, a, step, item)
-      else notLaunched()
+        if (item && !isCleanup(step)) {
+          item.status = 'attention'
+          run.control.pause ??= { at: now(), reason: 'attention' }
+        }
+      } else if (step?.kind === 'thor-scan') {
+        if (this.reconcileScan(exec, a, step, item)) run.control.pause ??= { at: now(), reason: 'attention' }
+      } else notLaunched()
     }
     run.interruptedAt = now()
     this.save(live, true)
   }
 
-  private reconcileScan(exec: StepExec, a: Attempt, step: Extract<Step, { kind: 'thor-scan' }>, item?: ItemRun) {
+  /** True when the step now waits for the person. */
+  private reconcileScan(exec: StepExec, a: Attempt, step: Extract<Step, { kind: 'thor-scan' }>, item?: ItemRun): boolean {
     const s = a.scan && this.deps.scans.get(a.scan.id)
     a.phase = 'ended'
     if (!s) {
       a.outcome = 'not-launched'
       exec.status = 'pending'
-      return
+      return false
     }
     if (s.state === 'Interrupted' && !s.launch) {
       // It was still waiting in the queue: THOR never started on it.
       a.outcome = 'not-launched'
       a.scan = { ...a.scan!, state: s.state }
       exec.status = 'pending'
-      return
+      return false
     }
     const r = this.scanResult(step, a, s, false)
     a.scan = { id: s.config.id, hostname: s.config.sourceHostname, state: s.state, partial: s.partial, counts: { ...s.counts }, resultsFolder: s.config.outputDir }
@@ -1555,12 +1675,13 @@ export class WorkflowEngine extends EventEmitter {
       a.warnings = [...(a.warnings ?? []), 'THOR finished this scan while THOR UI was closed.']
       exec.status = 'succeeded'
       exec.outputs = r.outputs
-      return
+      return false
     }
     a.outcome = 'interrupted'
     exec.status = 'failed'
     exec.attention = true
     exec.reason = `THOR UI ended during this scan, which is now “${s.state}”. THOR does not continue an interrupted scan: retry to run a new one${item ? ', skip the item' : ''} or stop the run.`
     if (item) item.status = 'attention'
+    return true
   }
 }

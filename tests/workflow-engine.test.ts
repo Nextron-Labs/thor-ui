@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { WorkflowEngine } from '../src/main/workflows/engine'
+import { runScript } from '../src/main/workflows/exec'
 import { detectShells } from '../src/main/workflows/exec'
 import { WorkflowStore } from '../src/main/workflows/store'
 import { isTerminal, itemCounts, loopOf, outstanding } from '../src/shared/workflow/status'
@@ -478,5 +479,149 @@ describe.skipIf(process.platform === 'win32')('workflow runs', () => {
     expect(statusOf(id)).toBe('failed')
     expect(runOf(id).cleanup.map((e) => e.status)).toEqual(['succeeded', 'not-needed'])
     expect(runOf(id).cleanup[1].reason).toMatch(/Runs only after success; the run ended with a failure/)
+  })
+
+  // ---- Found in review: Stop, retries after a stop, cleanup that has to wake the run ----
+
+  it('stops an item that waits for a retry: no pause, its cleanup runs, the run ends stopped', async () => {
+    const marker = path.join(base, 'mounted')
+    const def = definition([
+      step('input-list', 'list', { columns: ['value'], rows: [['a']] }),
+      loop('each', '{{ steps.list.items }}', [command('mount', `touch "${marker}"`), command('check', 'exit 3', {}, { onFailure: 'pause', retry: { count: 2, delaySec: 5 } })], [cleanup(command('unmount', `rm -f "${marker}"`), ['mount'])])
+    ])
+    const id = start(def)
+    await until(() => itemsOf(id)[0]?.steps[1]?.status === 'retry-wait')
+    engine.stop(id)
+    await settle(id)
+    expect(statusOf(id)).toBe('stopped')
+    const item = itemsOf(id)[0]
+    expect(item.status).toBe('cancelled')
+    expect(item.steps[1]).toMatchObject({ status: 'cancelled', reason: expect.stringMatching(/^Ended by Stop/) })
+    expect(item.cleanup[0].status).toBe('succeeded')
+    expect(fs.existsSync(marker)).toBe(false)
+    expect(runOf(id).control.pause).toBeUndefined()
+  })
+
+  it('stops a top-level step that waits for a retry without leaving the run waiting', async () => {
+    const def = definition([command('check', 'exit 3', {}, { onFailure: 'pause', retry: { count: 2, delaySec: 5 } }), command('after', 'true')])
+    const id = start(def)
+    await until(() => (runOf(id).nodes[0] as StepExec).status === 'retry-wait')
+    engine.stop(id)
+    await settle(id)
+    expect(statusOf(id)).toBe('stopped')
+    expect((runOf(id).nodes[1] as StepExec).status).toBe('skipped')
+  })
+
+  it('goes on with the items a failure setting left out when the failed step is retried', async () => {
+    const flag = path.join(base, 'ok')
+    const def = definition([
+      step('input-list', 'list', { columns: ['value'], rows: [['a'], ['b'], ['c']] }),
+      loop('each', '{{ steps.list.items }}', [command('work', `[ "$V" != a ] || [ -e "${flag}" ]`, { inputs: [{ name: 'V', value: '{{ item }}' }] }, { onFailure: 'stop' })]),
+      command('after', 'true')
+    ])
+    const id = start(def)
+    await settle(id)
+    expect(statusOf(id)).toBe('failed')
+    expect(itemsOf(id).map((i) => i.status)).toEqual(['failed', 'not-run', 'not-run'])
+    fs.writeFileSync(flag, '')
+    expect(engine.retry(id, { item: 0, stepId: (def.steps[1] as ForEachNode).steps[0].id })).toEqual({ ok: true })
+    await until(() => itemsOf(id)[0].round === 2)
+    await settle(id)
+    expect(statusOf(id)).toBe('completed')
+    expect(itemsOf(id).map((i) => i.status)).toEqual(['completed', 'completed', 'completed'])
+    expect((runOf(id).nodes[2] as StepExec).status).toBe('succeeded')
+  })
+
+  it('does not retry the steps of a run the person stopped, only its cleanup', async () => {
+    scans.fallback = { state: 'Completed', ms: 5000 }
+    const def = subdirectories(folders('A'))
+    const id = start(def)
+    await until(() => scans.enqueued.length === 1)
+    engine.stop(id)
+    await settle(id)
+    const plan = engine.retryPlan(id, { item: 0, stepId: (def.steps[1] as ForEachNode).steps[0].id })
+    expect(plan).toMatchObject({ ok: false, reason: expect.stringMatching(/was stopped/) })
+  })
+
+  it('runs the workflow cleanup again when a retry ran a step it had undone', async () => {
+    const dir = path.join(base, 'mnt')
+    const flag = path.join(base, 'ok')
+    const def = definition(
+      [
+        command('mount', `mkdir -p "${dir}" && echo "dir=${dir}" >> "$THOR_UI_OUTPUT"`, { outputs: [{ name: 'dir', kind: 'path', required: true }] }),
+        command('use', `[ -e "${flag}" ]`, { inputs: [{ name: 'D', value: '{{ steps.mount.dir }}' }] }, { onFailure: 'stop' })
+      ],
+      { cleanup: [cleanup(command('release', 'rmdir "$D"', { inputs: [{ name: 'D', value: '{{ steps.mount.dir }}' }] }), ['mount'])] }
+    )
+    const id = start(def)
+    await settle(id)
+    expect(fs.existsSync(dir)).toBe(false)
+    fs.writeFileSync(flag, '')
+    const plan = engine.retryPlan(id, { stepId: def.steps[1].id })
+    expect(plan.steps.map((x) => x.title)).toEqual(['mount', 'use'])
+    engine.retry(id, { stepId: def.steps[1].id })
+    await until(() => (runOf(id).nodes[1] as StepExec).status === 'succeeded')
+    await settle(id)
+    expect(statusOf(id)).toBe('completed')
+    expect(runOf(id).cleanup[0]).toMatchObject({ status: 'succeeded' })
+    expect(runOf(id).cleanup[0].attempts).toHaveLength(2)
+    expect(fs.existsSync(dir)).toBe(false)
+  })
+
+  it('wakes the run after a cleanup retry: the next cleanup step and the end follow', async () => {
+    const marker = path.join(base, 'second-ran')
+    const def = definition([command('work', 'true')], { cleanup: [cleanup(command('slow', 'sleep 0.6')), cleanup(command('second', `touch "${marker}"`))] })
+    const id = start(def)
+    await until(() => runOf(id).cleanup[0]?.attempts[0]?.phase === 'running')
+    engine.flush()
+    const snapshot = fs.readFileSync(path.join(engine.get(id)!.folder, 'workflow-run.json'), 'utf8')
+    engine.killAll()
+    await new Promise((r) => setTimeout(r, 300))
+    fs.writeFileSync(path.join(engine.get(id)!.folder, 'workflow-run.json'), snapshot)
+    const next = newEngine()
+    next.restore()
+    expect(runOf(id, next).cleanup[0].status).toBe('uncertain')
+    expect(next.resume(id)).toEqual({ ok: true })
+    await until(() => runOf(id, next).cleanup[1].status === 'blocked')
+    expect(next.retry(id, { stepId: def.cleanup[0].id })).toEqual({ ok: true })
+    await settle(id, next)
+    expect(runOf(id, next).cleanup.map((e) => e.status)).toEqual(['succeeded', 'succeeded'])
+    expect(fs.existsSync(marker)).toBe(true)
+  })
+
+  it('holds back the next cleanup step while an earlier one could not be confirmed to have ended', async () => {
+    const marker = path.join(base, 'b-ran')
+    const e = new WorkflowEngine({
+      store: new WorkflowStore(path.join(base, 'defs'), () => path.join(results, 'workflow-runs')),
+      scans,
+      shells: () => shells,
+      killGraceMs: 300,
+      minuteMs: 1000,
+      exec: async (req) => {
+        const r = await runScript(req)
+        return req.scriptBase.includes(`${path.sep}detach${path.sep}`) ? { ...r, timedOut: true, terminationUnconfirmed: true } : r
+      }
+    })
+    engines.push(e)
+    const def = definition([
+      step('input-list', 'list', { columns: ['value'], rows: [['a']] }),
+      loop('each', '{{ steps.list.items }}', [command('mount', 'true')], [cleanup(command('detach', 'true'), ['mount']), cleanup(command('rmmnt', `touch "${marker}"`), ['mount'])])
+    ])
+    const id = start(def, {}, {}, e)
+    await settle(id, e)
+    const item = itemsOf(id, e)[0]
+    expect(item.cleanup.map((c) => c.status)).toEqual(['uncertain', 'blocked'])
+    expect(fs.existsSync(marker)).toBe(false)
+  })
+
+  it('refuses a secret that is too short when the run continues', async () => {
+    const def = definition([command('print', 'echo "pw=$PW"', { inputs: [{ name: 'PW', value: '{{ params.pw }}' }] })], { parameters: [{ name: 'pw', label: 'pw', type: 'secret', required: true }] })
+    const id = start(def, {}, { pw: 'longsecret' })
+    engine.pause(id)
+    await until(() => ['paused', 'completed'].includes(statusOf(id)))
+    engine.flush()
+    const next = newEngine()
+    next.restore()
+    expect(next.resume(id, { pw: 'ab' })).toMatchObject({ ok: false, error: expect.stringMatching(/too short/) })
   })
 })

@@ -231,7 +231,7 @@ function OutstandingPanel({ run, items, act, onRetry }: { run: WorkflowRun; item
                 </Button>
               )}
               {o.actions.includes('open-folder') && o.item !== undefined && (
-                <Button size="sm" icon={FolderOpen} onClick={() => void window.lab.openRunFolder(run.id, `items/${String(o.item! + 1).padStart(4, '0')}/work`)}>
+                <Button size="sm" icon={FolderOpen} onClick={() => void window.lab.openRunFolder(run.id, o.item)}>
                   Open folder
                 </Button>
               )}
