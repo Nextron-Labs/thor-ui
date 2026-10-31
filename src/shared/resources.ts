@@ -6,8 +6,8 @@
  *  - The CPU limit (--cpu-limit at start, SetCPULimit over the command channel afterwards) is a SYSTEM-WIDE ceiling: THOR pauses
  *    its work while the whole computer is busier than the limit. It is clipped to 15..100 %. Scans with the same limit share the
  *    CPU about evenly; a scan with a lower limit than another one stops almost completely while the other one is busy.
- * So the budget is one number that every scan gets: it is the thread count a new scan starts with, and, as a percentage of the
- * cores, the ceiling for all scans together. Running scans share it without anyone having to rebalance threads.
+ * So the budget is one number for all scans: as a percentage of the cores it is the ceiling for all scans together, and a new scan starts
+ * with its share of it in threads (the whole budget when it runs alone). Running scans share the ceiling without anyone rebalancing threads.
  */
 
 /** THOR clips the CPU limit to this range (`thor --help`). */
@@ -31,6 +31,28 @@ export function cpuCeiling(budget: number, cores: number): number {
 
 /** What a CPU limit allows, in cores. */
 export const ceilingCores = (limit: number, cores: number) => (Math.max(0, limit) / 100) * wholeCores(cores)
+
+/**
+ * How many scans will run at the same time as one that starts now, itself included: those running and those waiting to start, as many as
+ * the limit of scans at a time lets run. A workflow runs `hint` items at once, whose scans start a moment apart: `batch` of them (this one
+ * included; 1 for a scan of its own) are running or waiting already, and the rest are counted as if they were. A scan that runs alone (file
+ * scan mode) is 1.
+ */
+export function scansTogether(o: { running: number; waiting: number; maxConcurrent: number; hint?: number; batch?: number; alone?: boolean }): number {
+  if (o.alone) return 1
+  const cap = Math.max(1, Math.floor(o.maxConcurrent) || 1)
+  const batch = Math.max(1, o.batch ?? 1)
+  const others = Math.max(0, o.running + o.waiting - batch)
+  return Math.min(cap, Math.max(1, others + Math.max(batch, Math.floor(o.hint ?? 1) || 1)))
+}
+
+/**
+ * Threads for a scan that follows the CPU budget: its share of the budget among the scans that run with it, at least one. THOR cannot change
+ * the thread count of a running scan, so the share is fixed when THOR starts: a scan that started alone keeps the whole budget.
+ */
+export function autoThreads(budget: number, cores: number, together: number): number {
+  return Math.max(1, Math.floor(clampThreads(budget, cores) / Math.max(1, Math.floor(together) || 1)))
+}
 
 /** Even split of a budget between running scans, for explanations ("about 5 threads each"). */
 export const fairShare = (budget: number, scans: number) => budget / Math.max(1, scans)

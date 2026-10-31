@@ -197,6 +197,8 @@ What a command printed is kept in `attempt-N.log` beside its script (up to 50 MB
 
 A THOR scan step is checked like a scan from the New scan page (the sources are there, the results do not land in the evidence, exclusions leave something to scan, THOR accepts the custom flags, the license covers what is asked) and waits in the same queue, so the limit on scans at a time, the CPU budget and the license apply to workflow scans too. Original locations are sent as configured: when the license does not cover them, the scan is refused with that reason. While thor-util updates THOR, or another scan keeps the license check busy, the step waits and tries again.
 
+A scan step without its own thread count (the usual case) starts with its share of the CPU budget, like any scan: the budget divided by the scans that run with it when THOR starts. Scans of a For each that runs several items at once take that many shares between them even though they start a moment apart, so three items at once on a budget of 15 threads start with 5 threads each.
+
 The step ends when THOR has finished and the results are written (the scan is *Completed*, *Completed with issues*, *Failed*, *Cancelled* or *Interrupted*; *Finalizing* is not the end), so the steps after it read complete results. Three things are kept apart:
 
 - **Execution failure**: the scan failed or was cancelled. The step fails.

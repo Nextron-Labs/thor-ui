@@ -164,10 +164,10 @@ THOR can do two things about its CPU use, and neither is "change the number of t
 
 (Measured numbers are in [docs/integration-note.md](docs/integration-note.md).) So the app has one setting, the **CPU budget** in threads, which defaults to all cores:
 
-- A new scan starts with that many threads (unless you chose a number for it on the New scan page) and with the CPU limit the budget stands for (budget ÷ cores, e.g. 8 of 15 threads is 53 %).
+- A new scan starts with its share of the budget in threads, unless you chose a number for it on the New scan page: the budget divided by the scans that run with it when THOR starts it (those running, those waiting to start, and the items its workflow runs at once), up to the limit of scans at a time, at least one. Alone it gets the whole budget; three scans of a workflow that runs three items at once get a third each. It starts with the CPU limit the budget stands for (budget ÷ cores, e.g. 8 of 15 threads is 53 %).
 - Every running scan gets the same limit, so the scans share the budget. Two scans each take about half; a third takes a share from both. When one ends the others get the CPU back. Nothing has to be rebalanced by hand.
 - Changing the budget on the Scans page (or in Settings) sets the new limit on all running scans at once. The scan page shows the limit as a line next to the CPU use.
-- Scans whose threads add up to more than the cores of the computer are flagged: they share the budget, so each runs slower than it would alone.
+- THOR cannot change the threads of a running scan, so a scan that started alone keeps the whole budget when others join it later. Scans whose threads then add up to more than the cores of the computer are flagged: they share the budget, so each runs slower than it would alone.
 
 A scan whose limit is *lower* than another's would be starved while the other is busy, so the app never sets different limits. The live channel is THOR's hidden `--command-pipe` option (the ThorCommand interface); builds without it, or a connection that never opens, leave the scan with the limit it started with, and the scan page says so. `THORLAB_NO_COMMAND=1` turns the channel off.
 

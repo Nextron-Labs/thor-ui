@@ -44,6 +44,8 @@ export interface ScanOrigin {
   itemLabel?: string
   stepKey: string
   stepTitle: string
+  /** Scans of the same workflow expected to run at the same time (the items it runs at once), so each takes its share of the CPU budget. */
+  together?: number
 }
 
 export interface RunConfig {
@@ -66,8 +68,10 @@ export interface RunConfig {
   targetOs: TargetOs
   /** Worker threads THOR was started with (--threads). Always explicit, and fixed for the lifetime of the scan. */
   threads: number
-  /** The thread count was not chosen for this scan; it followed the CPU budget at the time the scan was created. */
+  /** The thread count was not chosen for this scan: it is the scan's share of the CPU budget, set when THOR starts. */
   threadsAuto?: boolean
+  /** With automatic threads: the scans the budget was shared by when THOR started (this one included), when more than one. */
+  threadsShared?: number
   /** e.g. "200MB"; undefined keeps the THOR Lab default. */
   fileSizeLimit?: string
   excludePaths: string[]

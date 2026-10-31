@@ -14,7 +14,7 @@ const check = (cond, what) => {
 }
 
 const THOR = process.env.THOR_DIR ?? path.join(os.homedir(), 'Downloads', 'thor11-macos-tp')
-const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: THOR, threadBudget: 2, maxConcurrent: 1 } })
+const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: THOR, threadBudget: 4, maxConcurrent: 2 } })
 const ev = path.join(sb.base, 'evidence')
 for (const n of ['SYS-A', 'SYS-B']) {
   fs.mkdirSync(path.join(ev, n, 'Users', 'analyst'), { recursive: true })
@@ -39,6 +39,8 @@ try {
   // ---- Subdirectories, the example as it is ----
   const sub = await page.evaluate(() => window.lab.workflowFromExample('subdirectories'))
   sub.steps[1].confirmItems = false
+  // Two folders at a time: each scan starts with half the CPU budget of 4 threads.
+  sub.steps[1].maxActive = 2
   const saved = await page.evaluate((d) => window.lab.saveWorkflow(d), sub)
   check(saved.issues.filter((i) => i.severity === 'error').length === 0, 'the subdirectory example is valid as it ships')
   const r1 = await page.evaluate(([id, folder]) => window.lab.startWorkflow(id, { folder }, {}), [saved.definition.id, ev])
@@ -51,6 +53,7 @@ try {
   check(scans.length === 2 && scans.every((s) => s.state === 'Completed' || s.state === 'Completed with issues'), `two real THOR scans ended (${scans.map((s) => s.state).join(', ')})`)
   check(scans.map((s) => s.config.sourceHostname).sort().join() === 'SYS-A,SYS-B', 'each named after its folder')
   check(scans.every((s) => s.thorVersion && s.config.roots[0].path.startsWith(ev)), `scanned by THOR ${scans[0].thorVersion}`)
+  check(scans.every((s) => s.launch?.args?.[s.launch.args.indexOf('--threads') + 1] === '2' && s.config.threadsShared === 2), `both scans started with their share of the budget: ${scans.map((s) => s.launch?.args?.[s.launch.args.indexOf('--threads') + 1]).join(' and ')} threads of 4`)
   // What THOR reported about the scan itself (not findings), for the record: tiny folders often give "Completed with issues".
   for (const i of await page.evaluate((id) => window.lab.issues(id), scans[0].config.id)) console.log(`      scan issue: ${i.level} ${i.module ?? ''} ${i.message.slice(0, 160)}`)
 

@@ -4,6 +4,7 @@ import { hasAdvancedValues, isEmptyForm, scanFormToDraft, type ScanForm } from '
 import { DEEP_FILE_SIZE_LIMIT, SIZE_LIMIT_HELP } from '../../shared/sizelimit'
 import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
 import { unavailableReason } from '../../shared/mode'
+import { autoThreads, scansTogether } from '../../shared/resources'
 import { versionWarning } from '../../shared/version'
 import { cleanError } from '../lib/hooks'
 import { hrefFor, navigate } from '../lib/router'
@@ -52,6 +53,10 @@ export function NewScanPage() {
   const cores = capabilities.cpuCores
   // Without lab mode scans run one at a time: this one waits for those that are running or already waiting.
   const ahead = view.oneAtATime ? runs.filter((r) => ['Queued', 'Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state)).length : 0
+  // What an automatic thread count would be if THOR started this scan now: its share of the budget among the scans running and waiting.
+  const others = runs.filter((r) => ['Queued', 'Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state)).length
+  const together = scansTogether({ running: others + 1, waiting: 0, maxConcurrent: settings.maxConcurrent, alone: view.oneAtATime })
+  const share = autoThreads(settings.threadBudget, cores, together)
   // The form starts as it was left: what was entered last time (see lib/scanForm.ts), or empty.
   const [kept] = useState(readScanForm)
   const [restored, setRestored] = useState(!!kept)
@@ -408,13 +413,13 @@ export function NewScanPage() {
               optional
               help={
                 <>
-                  Leave empty to use the CPU budget ({settings.threadBudget} {settings.threadBudget === 1 ? 'thread' : 'threads'}). A lower number keeps this scan from using more than that many cores, which leaves more for other scans. THOR cannot change it once the scan has started; the budget on the Scans page can.
+                  Leave empty and the scan gets its share of the CPU budget ({settings.threadBudget} {settings.threadBudget === 1 ? 'thread' : 'threads'}) when THOR starts it: the budget divided by the scans running then{together > 1 ? `, ${share} ${share === 1 ? 'thread' : 'threads'} if it started now` : ', all of it when it runs alone'}. A lower number keeps this scan from using more than that many cores. THOR cannot change it once the scan has started; the budget on the Scans page sets the CPU limit of all running scans.
                   {threadsOk && threads !== '' && Number(threads) > cores && ` This is more than the ${cores} cores of this computer, which only helps on slow storage.`}
                 </>
               }
               error={threadsOk ? undefined : 'Enter a whole number from 1 to 256, or leave it empty'}
             >
-              {(p) => <input {...p} className="input input--num" inputMode="numeric" value={threads} onChange={(e) => setThreads(e.target.value)} placeholder={`Automatic (${settings.threadBudget})`} />}
+              {(p) => <input {...p} className="input input--num" inputMode="numeric" value={threads} onChange={(e) => setThreads(e.target.value)} placeholder={`Automatic (${share})`} />}
             </Field>
             <Field label="File size limit" optional help={SIZE_LIMIT_HELP}>
               {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder={`${DEEP_FILE_SIZE_LIMIT} (default)`} />}

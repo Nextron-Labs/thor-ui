@@ -936,6 +936,9 @@ export class WorkflowEngine extends EventEmitter {
     }
     // Original locations are sent as configured: when the license does not cover them, the scan is refused with that reason, never started without them.
     const draft = scanFormToDraft(form, { pathRemap: true })
+    // Items of the loop that run at the same time take their share of the CPU budget each, also when their scans start a moment apart.
+    const loopNode = this.loopNode(run)
+    const together = item && loopNode ? Math.min(loopNode.maxActive, loopOf(run)!.items.filter((i) => i.status !== 'not-run').length) : 1
     const origin: ScanOrigin = {
       kind: 'workflow',
       workflowId: run.definition.id,
@@ -943,7 +946,8 @@ export class WorkflowEngine extends EventEmitter {
       workflowRunId: run.id,
       ...(item ? { itemIndex: item.index, itemLabel: item.label } : {}),
       stepKey: step.key,
-      stepTitle: step.title
+      stepTitle: step.title,
+      ...(together > 1 ? { together } : {})
     }
     let prepared: PreparedScan
     for (;;) {
