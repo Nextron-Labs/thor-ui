@@ -2061,6 +2061,14 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.scans__wfrun {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.wfrun .wf-scanslink {
+  color: var(--accent);
+}
 .scans__wfrun .select {
   width: auto;
   max-width: 280px;

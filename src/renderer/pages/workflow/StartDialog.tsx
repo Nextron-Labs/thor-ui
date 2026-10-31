@@ -91,6 +91,7 @@ export function StartDialog({ definition, onClose, onStarted }: { definition: Wo
   const [issues, setIssues] = useState<WorkflowIssue[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
+  const [touched, setTouched] = useState(false)
   const first = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null
@@ -124,16 +125,34 @@ export function StartDialog({ definition, onClose, onStarted }: { definition: Wo
   const general = issues.filter((i) => !i.field?.startsWith('params.'))
   return (
     <>
-      <div className="scrim scrim--dialog" onClick={onClose} />
-      <div
+      {/* A click beside the dialog closes it only while nothing has been typed: a host table must not vanish by accident. */}
+      <div className="scrim scrim--dialog" onClick={() => !touched && onClose()} />
+      <form
         className="dialog dialog--wide"
         role="dialog"
         aria-modal="true"
         aria-labelledby="wf-start-title"
+        onSubmit={(e) => {
+          e.preventDefault()
+          void start()
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation()
             onClose()
+          }
+          if (e.key === 'Tab') {
+            // Keep focus inside the dialog.
+            const f = e.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])')
+            const firstEl = f[0]
+            const last = f[f.length - 1]
+            if (e.shiftKey && document.activeElement === firstEl) {
+              e.preventDefault()
+              last.focus()
+            } else if (!e.shiftKey && document.activeElement === last) {
+              e.preventDefault()
+              firstEl.focus()
+            }
           }
         }}
       >
@@ -143,7 +162,16 @@ export function StartDialog({ definition, onClose, onStarted }: { definition: Wo
         <div className="wf-start" ref={first}>
           {definition.parameters.length === 0 ? <p className="muted">This workflow has no parameters. It starts with the steps as they are saved.</p> : <p className="muted">The run keeps these values and the steps as they are now. Editing the workflow later does not change it.</p>}
           {definition.parameters.map((p) => (
-            <ParamInput key={p.name} p={p} value={values[p.name]} onChange={(v) => setValues((x) => ({ ...x, [p.name]: v }))} error={issues.find((i) => i.field === `params.${p.name}`)?.message} />
+            <ParamInput
+              key={p.name}
+              p={p}
+              value={values[p.name]}
+              onChange={(v) => {
+                setTouched(true)
+                setValues((x) => ({ ...x, [p.name]: v }))
+              }}
+              error={issues.find((i) => i.field === `params.${p.name}`)?.message}
+            />
           ))}
           {general.length > 0 && (
             <div className="banner banner--error" role="alert">
@@ -163,11 +191,11 @@ export function StartDialog({ definition, onClose, onStarted }: { definition: Wo
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <Button variant="primary" loading={busy} onClick={() => void start()}>
+          <Button type="submit" variant="primary" loading={busy}>
             Start
           </Button>
         </div>
-      </div>
+      </form>
     </>
   )
 }

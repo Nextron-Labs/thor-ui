@@ -1,7 +1,7 @@
-import { ChevronDown, ChevronRight, CircleAlert, CirclePause, CirclePlay, ExternalLink, FileText, FolderOpen, OctagonX, RotateCcw } from 'lucide-react'
+import { ChevronDown, ChevronRight, CircleAlert, CirclePause, CirclePlay, ExternalLink, FileText, FolderOpen, OctagonX, Radar, RotateCcw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { formatDuration, formatShortDateTime, plural } from '../../shared/format'
-import { itemCounts, loopOf, type Outstanding } from '../../shared/workflow/status'
+import { itemCounts, loopOf, scanIdsOf, type Outstanding } from '../../shared/workflow/status'
 import { placedSteps, STEP_TYPES } from '../../shared/workflow/steps'
 import { isLoopExec, type Attempt, type CleanupStep, type ExecTarget, type ItemRun, type RetryPlan, type Step, type StepExec, type WorkflowRun } from '../../shared/workflow/types'
 import { useNow } from '../lib/hooks'
@@ -179,9 +179,13 @@ function StepBlock({ run, exec, step, item, marker }: { run: WorkflowRun; exec: 
   )
 }
 
+type Decision = { title: string; body: string; confirm: string; run: () => Promise<{ ok: boolean; error?: string; needSecrets?: string[] } | void> }
+
 function OutstandingPanel({ run, items, act, onRetry }: { run: WorkflowRun; items: Outstanding[]; act: Act; onRetry: (t: ExecTarget, title: string) => void }) {
+  const [decision, setDecision] = useState<Decision | null>(null)
   if (!items.length) return null
   const target = (o: Outstanding): ExecTarget => ({ stepId: o.stepId!, ...(o.item !== undefined ? { item: o.item } : {}) })
+  const ask = (d: Decision) => setDecision(d)
   return (
     <section className="wf-outstanding" aria-labelledby="wf-out">
       <h2 className="h2" id="wf-out">
@@ -202,27 +206,27 @@ function OutstandingPanel({ run, items, act, onRetry }: { run: WorkflowRun; item
                 </Button>
               )}
               {o.actions.includes('run-again') && (
-                <Button size="sm" onClick={() => void act(() => window.lab.resolveStep(run.id, target(o), 'run-again'))}>
+                <Button size="sm" onClick={() => ask({ title: `Run “${o.title}” again?`, body: 'If the earlier attempt is still running or did part of its work, running it again can do that work twice (mount an image a second time, copy files again). Check first.', confirm: 'Run it again', run: () => window.lab.resolveStep(run.id, target(o), 'run-again') })}>
                   Run it again
                 </Button>
               )}
               {o.actions.includes('treat-failed') && (
-                <Button size="sm" onClick={() => void act(() => window.lab.resolveStep(run.id, target(o), 'treated-as-failed'))}>
+                <Button size="sm" onClick={() => ask({ title: `Treat “${o.title}” as failed?`, body: 'Its failure setting then applies: the workflow stops, the item is skipped (its cleanup runs), or it waits for you.', confirm: 'Treat as failed', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-failed') })}>
                   Treat as failed
                 </Button>
               )}
               {o.actions.includes('treat-done') && (
-                <Button size="sm" onClick={() => void act(() => window.lab.resolveStep(run.id, target(o), 'treated-as-done'))}>
+                <Button size="sm" onClick={() => ask({ title: `Treat “${o.title}” as done?`, body: 'Do this only when you have checked that it did its work. The steps after it then go on as if it had succeeded.', confirm: 'Treat as done', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-done') })}>
                   Treat as done
                 </Button>
               )}
               {o.actions.includes('run-anyway') && (
-                <Button size="sm" onClick={() => void act(() => window.lab.runCleanupAnyway(run.id, target(o)))}>
+                <Button size="sm" onClick={() => ask({ title: `Run “${o.title}” now?`, body: `${o.message} If that command is still running, the cleanup may release what it is still using.`, confirm: 'Run cleanup now', run: () => window.lab.runCleanupAnyway(run.id, target(o)) })}>
                   Run cleanup anyway
                 </Button>
               )}
               {o.actions.includes('skip-item') && o.item !== undefined && (
-                <Button size="sm" onClick={() => void act(() => window.lab.skipItem(run.id, o.item!))}>
+                <Button size="sm" onClick={() => ask({ title: `Skip the item ${o.title.replace(/^.*\(|\)$/g, '')}?`, body: 'Its remaining steps do not run, its cleanup runs, and the failure stays recorded with the item. The next item starts.', confirm: 'Skip the item', run: () => window.lab.skipItem(run.id, o.item!) })}>
                   Skip the item
                 </Button>
               )}
@@ -235,6 +239,22 @@ function OutstandingPanel({ run, items, act, onRetry }: { run: WorkflowRun; item
           </li>
         ))}
       </ul>
+      {decision && (
+        <ConfirmDialog
+          title={decision.title}
+          confirmLabel={decision.confirm}
+          cancelLabel="Cancel"
+          tone="primary"
+          onClose={() => setDecision(null)}
+          onConfirm={() => {
+            const d = decision
+            setDecision(null)
+            void act(d.run)
+          }}
+        >
+          {decision.body}
+        </ConfirmDialog>
+      )}
     </section>
   )
 }
@@ -279,7 +299,7 @@ function ChooseItems({ run, act }: { run: WorkflowRun; act: Act }) {
   )
 }
 
-type ItemFilter = 'all' | 'active' | 'completed' | 'failed' | 'skipped' | 'pending'
+type ItemFilter = 'all' | 'active' | 'attention' | 'completed' | 'failed' | 'skipped' | 'cancelled' | 'pending'
 
 export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
   const { view, error, loaded, reload } = useWorkflowRun(id)
@@ -311,6 +331,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
   const loop = loopOf(run)
   const loopNode = def.steps.find((n) => n.kind === 'for-each')
   const counts = itemCounts(run)
+  const scanCount = scanIdsOf(run).length
   const active = isRunActive(run.status)
   const ended = !!run.endedAt && !active
   const elapsed = (run.endedAt ? Date.parse(run.endedAt) : now) - Date.parse(run.createdAt)
@@ -324,11 +345,17 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
   const topBefore = def.steps.map((n, i) => ({ n, e: run.nodes[i], i })).filter(({ n, i }) => n.kind !== 'for-each' && (loopIdx < 0 || i < loopIdx))
   const topAfter = def.steps.map((n, i) => ({ n, e: run.nodes[i], i })).filter(({ n, i }) => n.kind !== 'for-each' && loopIdx >= 0 && i > loopIdx)
   const shown = (loop?.items ?? []).filter((i) =>
-    filter === 'all' ? true : filter === 'active' ? ['active', 'cleaning-up', 'attention'].includes(i.status) : filter === 'pending' ? i.status === 'pending' || i.status === 'not-run' : i.status === filter
+    filter === 'all' ? true : filter === 'active' ? ['active', 'cleaning-up'].includes(i.status) : filter === 'pending' ? i.status === 'pending' || i.status === 'not-run' : i.status === filter
   )
+  /** What to say beside an item: the step it is on, or where it stopped. */
   const currentStep = (i: ItemRun) => {
     const e = [...i.steps, ...i.cleanup].find((x) => ['running', 'waiting', 'retry-wait'].includes(x.status))
-    return e ? steps.get(e.stepId)?.title : undefined
+    if (e) return steps.get(e.stepId)?.title
+    if (['failed', 'skipped', 'attention', 'cancelled'].includes(i.status)) {
+      const at = i.steps.find((x) => ['failed', 'blocked', 'uncertain', 'cancelled'].includes(x.status))
+      if (at) return `${i.status === 'cancelled' ? 'Stopped at' : 'Failed at'}: ${steps.get(at.stepId)?.title ?? 'a step'}`
+    }
+    if (i.cleanup.some((x) => x.status === 'failed' || x.status === 'blocked')) return 'Cleanup is outstanding'
   }
 
   const openRetry = async (target: ExecTarget, title: string) => {
@@ -354,7 +381,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
               Pause
             </Button>
           )}
-          {(run.status === 'paused' || run.status === 'interrupted' || (run.status === 'needs-attention' && run.control.pause?.reason === 'user')) && (
+          {(run.status === 'paused' || run.status === 'pausing' || run.status === 'interrupted' || (run.status === 'needs-attention' && run.control.pause?.reason === 'user')) && (
             <Button
               variant="primary"
               icon={CirclePlay}
@@ -365,7 +392,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
                 void reload()
               }}
             >
-              {run.status === 'interrupted' ? 'Continue' : 'Resume'}
+              {run.status === 'interrupted' ? 'Continue' : run.status === 'pausing' ? 'Keep running' : 'Resume'}
             </Button>
           )}
           {!ended && run.status !== 'stopping' && (
@@ -390,9 +417,12 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
             {counts.notRun ? ` · ${counts.notRun} not run` : ''}
           </span>
         )}
-        <a className="runmeta__item runmeta__link" href={hrefFor({ name: 'scans', workflowRun: run.id })}>
-          Scans of this run
-        </a>
+        {scanCount > 0 && (
+          <a className="runmeta__item runmeta__link wf-scanslink" href={hrefFor({ name: 'scans', workflowRun: run.id })}>
+            <Ic as={Radar} size={14} />
+            {plural(scanCount, 'scan')} of this run
+          </a>
+        )}
         <span className="runmeta__item mono">{run.id}</span>
       </div>
       {pendingNote && <p className="notice-line" role="status">{pendingNote}</p>}
@@ -425,13 +455,15 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
                 value={filter}
                 onChange={setFilter}
                 options={[
-                  { value: 'all', label: 'All', count: loop.items.length },
-                  { value: 'active', label: 'Active', count: (counts?.active ?? 0) + (counts?.attention ?? 0) },
-                  { value: 'completed', label: 'Completed', count: counts?.completed ?? 0 },
-                  { value: 'failed', label: 'Failed', count: counts?.failed ?? 0 },
-                  { value: 'skipped', label: 'Skipped', count: counts?.skipped ?? 0 },
-                  { value: 'pending', label: 'Pending', count: (counts?.pending ?? 0) + (counts?.notRun ?? 0) }
-                ]}
+                  { value: 'all' as const, label: 'All', count: loop.items.length },
+                  { value: 'active' as const, label: 'Active', count: counts?.active ?? 0 },
+                  { value: 'attention' as const, label: 'Needs attention', count: counts?.attention ?? 0 },
+                  { value: 'completed' as const, label: 'Completed', count: counts?.completed ?? 0 },
+                  { value: 'failed' as const, label: 'Failed', count: counts?.failed ?? 0 },
+                  { value: 'skipped' as const, label: 'Skipped', count: counts?.skipped ?? 0 },
+                  { value: 'cancelled' as const, label: 'Cancelled', count: counts?.cancelled ?? 0 },
+                  { value: 'pending' as const, label: 'Pending or not run', count: (counts?.pending ?? 0) + (counts?.notRun ?? 0) }
+                ].filter((o) => o.count > 0 || o.value === 'all' || o.value === filter)}
               />
             )}
           </div>
@@ -561,8 +593,8 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
       {retry && (
         <ConfirmDialog
           title={retry.plan?.ok ? (retry.plan.mode === 'from' ? `Retry from “${retry.plan.steps[0].title}”?` : `Retry “${retry.title}”?`) : `“${retry.title}” cannot be retried`}
-          confirmLabel={retry.plan?.ok ? 'Retry' : 'Close'}
-          cancelLabel="Cancel"
+          confirmLabel={retry.plan?.ok ? 'Retry' : undefined}
+          cancelLabel={retry.plan?.ok ? 'Cancel' : 'Close'}
           tone="primary"
           onClose={() => setRetry(null)}
           onConfirm={() => {

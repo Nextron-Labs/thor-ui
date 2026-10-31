@@ -1,4 +1,4 @@
-import { renameStepRefs } from './refs'
+import { parseTemplate, renameStepRefs } from './refs'
 import { clone, findStep, isCleanup, placedSteps, templateFields } from './steps'
 import type { CleanupStep, ForEachNode, Step, WorkflowDefinition } from './types'
 
@@ -23,6 +23,30 @@ export function renameKey(def: WorkflowDefinition, from: string, to: string): Wo
     if (n.key === from) n.key = to
     n.collection = renameStepRefs(n.collection, from, to)
   }
+  return next
+}
+
+/** Gives a parameter a new name and rewrites every reference to it ({{ params.<name> }}) and the input lists that take their rows from it. */
+export function renameParam(def: WorkflowDefinition, from: string, to: string): WorkflowDefinition {
+  const next = clone(def)
+  if (from === to) return next
+  const rewrite = (t: string) => {
+    if (!t.includes(from)) return t
+    let out = ''
+    let pos = 0
+    for (const r of parseTemplate(t).refs) {
+      if (r.path[0] !== 'params' || r.path[1] !== from) continue
+      out += t.slice(pos, r.start) + r.raw.replace(new RegExp(`params\\.${from}(?=[.\\s}?])`), `params.${to}`)
+      pos = r.end
+    }
+    return out + t.slice(pos)
+  }
+  for (const p of next.parameters) if (p.name === from) p.name = to
+  for (const p of placedSteps(next)) {
+    for (const f of templateFields(p.step)) f.set(p.step, rewrite(f.value))
+    if (p.step.kind === 'input-list' && p.step.config.parameter === from) p.step.config.parameter = to
+  }
+  for (const n of next.steps) if (n.kind === 'for-each') n.collection = rewrite(n.collection)
   return next
 }
 

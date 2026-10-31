@@ -1,15 +1,16 @@
-import { ArrowDown, ArrowUp, ChevronRight, CircleAlert, Copy, Plus, Repeat, Save, Settings2, Trash2, Play, TriangleAlert } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronRight, CircleAlert, Copy, Plus, Repeat, Save, Settings2, Trash2, Play, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { duplicateStep, insertNode, moveNode, removeNode, renameKey, updateStep, type Section } from '../../shared/workflow/edit'
+import { duplicateStep, insertNode, moveNode, removeNode, renameKey, renameParam, updateStep, type Section } from '../../shared/workflow/edit'
 import { allKeys, clone, keyFor, newCleanupStep, newDefinition, newForEach, newId, newStep, placedSteps, STEP_KINDS, STEP_TYPES } from '../../shared/workflow/steps'
 import type { CleanupStep, ForEachNode, Step, StepKind, WorkflowDefinition, WorkflowIssue } from '../../shared/workflow/types'
 import { errorsOf, validateDefinition } from '../../shared/workflow/validate'
 import { cleanError } from '../lib/hooks'
-import { hrefFor, navigate } from '../lib/router'
+import { hrefFor, leaveTo, navigate, setLeaveGuard } from '../lib/router'
 import { useLab } from '../lib/store'
 import { useShells } from '../lib/workflows'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
+import { ConfirmDialog } from '../ui/Dialog'
 import { EmptyState } from '../ui/EmptyState'
 import { Ic } from '../ui/Ic'
 import { STEP_ICONS } from './workflow/icons'
@@ -18,34 +19,41 @@ import { LoopPanel, StepPanel, WorkflowPanel } from './workflow/StepPanel'
 
 type Selected = { kind: 'workflow' } | { kind: 'node'; id: string }
 
-/** The Add step menu of a section: the kinds of step it takes, each with what it does. */
+/** The Add step list of a section: the kinds of step it takes, each with what it does. A disclosure of buttons, reachable with Tab. */
 function AddStep({ label, kinds, onAdd, extra }: { label: string; kinds: StepKind[]; onAdd: (k: StepKind) => void; extra?: { label: string; summary: string; onPick: () => void } }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!open) return
+    box.current?.querySelector<HTMLButtonElement>('.wf-menu button')?.focus()
     const close = (e: MouseEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
     document.addEventListener('mousedown', close)
     return () => document.removeEventListener('mousedown', close)
   }, [open])
+  const pick = (f: () => void) => {
+    f()
+    setOpen(false)
+  }
   return (
-    <div className="wf-add" ref={box}>
-      <Button variant="ghost" size="sm" icon={Plus} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+    <div
+      className="wf-add"
+      ref={box}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && open) {
+          e.stopPropagation()
+          setOpen(false)
+          trigger.current?.focus()
+        }
+      }}
+    >
+      <Button ref={trigger} variant="ghost" size="sm" icon={Plus} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         {label}
       </Button>
       {open && (
-        <div className="wf-menu wf-menu--steps" role="menu" onKeyDown={(e) => e.key === 'Escape' && setOpen(false)}>
+        <div className="wf-menu wf-menu--steps" role="group" aria-label={label}>
           {kinds.map((k) => (
-            <button
-              key={k}
-              type="button"
-              role="menuitem"
-              className="wf-menu__item wf-menu__item--step"
-              onClick={() => {
-                onAdd(k)
-                setOpen(false)
-              }}
-            >
+            <button key={k} type="button" className="wf-menu__item wf-menu__item--step" onClick={() => pick(() => onAdd(k))}>
               <Ic as={STEP_ICONS[k]} size={16} />
               <span>
                 <span className="wf-menu__title">{STEP_TYPES[k].label}</span>
@@ -54,15 +62,7 @@ function AddStep({ label, kinds, onAdd, extra }: { label: string; kinds: StepKin
             </button>
           ))}
           {extra && (
-            <button
-              type="button"
-              role="menuitem"
-              className="wf-menu__item wf-menu__item--step"
-              onClick={() => {
-                extra.onPick()
-                setOpen(false)
-              }}
-            >
+            <button type="button" className="wf-menu__item wf-menu__item--step" onClick={() => pick(extra.onPick)}>
               <Ic as={Repeat} size={16} />
               <span>
                 <span className="wf-menu__title">{extra.label}</span>
@@ -135,6 +135,8 @@ export function WorkflowEditorPage({ id }: { id: string }) {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ tone: 'error' | 'success'; text: string }>()
   const [starting, setStarting] = useState<WorkflowDefinition | null>(null)
+  const [leaving, setLeaving] = useState<string>()
+  const [undo, setUndo] = useState<{ text: string; def: WorkflowDefinition }>()
 
   useEffect(() => {
     let stale = false
@@ -161,6 +163,11 @@ export function WorkflowEditorPage({ id }: { id: string }) {
   const issues = useMemo(() => (def ? validateDefinition(def, { shells: shells.length ? shells : undefined }) : []), [def, shells])
   const errors = errorsOf(issues)
   const dirty = !!def && JSON.stringify(def) !== saved
+  // Unsaved work holds navigation: the person is asked first.
+  useEffect(() => {
+    setLeaveGuard(dirty ? (to) => (setLeaving(to), false) : undefined)
+    return () => setLeaveGuard(undefined)
+  }, [dirty])
 
   if (loadError) return <div className="page"><EmptyState icon={CircleAlert} title="This workflow cannot be opened" actions={<Button onClick={() => navigate({ name: 'workflows' })}>Back to workflows</Button>}>{loadError}</EmptyState></div>
   if (!def) return null
@@ -168,6 +175,7 @@ export function WorkflowEditorPage({ id }: { id: string }) {
   const edit = (next: WorkflowDefinition) => {
     setDef(next)
     setMessage(undefined)
+    setUndo((u) => (u && u.def !== def ? undefined : u))
   }
   const loopIndex = def.steps.findIndex((n) => n.kind === 'for-each')
   const loop = loopIndex >= 0 ? (def.steps[loopIndex] as ForEachNode) : undefined
@@ -215,6 +223,7 @@ export function WorkflowEditorPage({ id }: { id: string }) {
           setSelected({ kind: 'node', id: nid })
         }}
         onRemove={() => {
+          setUndo({ text: `Removed “${step.title || STEP_TYPES[step.kind].label}”.`, def })
           edit(removeNode(def, step.id))
           setSelected({ kind: 'workflow' })
         }}
@@ -284,6 +293,22 @@ export function WorkflowEditorPage({ id }: { id: string }) {
           </div>
         </div>
         {message && <p className={`notice-line ${message.tone === 'error' ? 'status--err' : ''}`} role={message.tone === 'error' ? 'alert' : 'status'}>{message.text}</p>}
+        {undo && (
+          <p className="notice-line" role="status">
+            <span>{undo.text}</span>
+            <button
+              type="button"
+              className="linkbtn"
+              onClick={() => {
+                setDef(undo.def)
+                setUndo(undefined)
+              }}
+            >
+              Undo
+            </button>
+            <Button variant="ghost" size="sm" iconOnly icon={X} aria-label="Close this message" title="Close" onClick={() => setUndo(undefined)} />
+          </p>
+        )}
       </header>
       <div className="wfedit__body">
         <div className="wfedit__seq" aria-label="Steps">
@@ -318,8 +343,9 @@ export function WorkflowEditorPage({ id }: { id: string }) {
                   <Ic as={Repeat} size={16} />
                   <span className="wf-step__text">
                     <span className="wf-type" id="seq-loop">For each item</span>
-                    <span className="wf-step__title">
-                      {loop.collection ? <span className="mono">{loop.collection}</span> : <span className="status--err">Choose the list of items</span>} · up to {loop.maxActive} at a time
+                    <span className="wf-step__title">{loop.title || 'For each item'}</span>
+                    <span className="meta">
+                      {loop.collection ? <span className="mono">{loop.collection}</span> : <span className="status--err">Choose the list of items</span>} · up to {loop.maxActive} at a time{loop.confirmItems ? ' · you choose the items' : ''}
                     </span>
                   </span>
                   {issuesOf(loop.id).some((i) => i.severity === 'error') && <Ic as={CircleAlert} size={16} className="status--err" />}
@@ -328,6 +354,7 @@ export function WorkflowEditorPage({ id }: { id: string }) {
                   <Button variant="ghost" size="sm" iconOnly icon={ArrowUp} aria-label="Move the For each up" title="Move up" disabled={loopIndex === 0} onClick={() => edit(moveNode(def, loop.id, -1))} />
                   <Button variant="ghost" size="sm" iconOnly icon={ArrowDown} aria-label="Move the For each down" title="Move down" disabled={loopIndex === def.steps.length - 1} onClick={() => edit(moveNode(def, loop.id, 1))} />
                   <Button variant="ghost" size="sm" iconOnly icon={Trash2} aria-label="Remove the For each and its steps" title="Remove the For each and its steps" onClick={() => {
+                    setUndo({ text: `Removed the For each with ${loop.steps.length + loop.cleanup.length === 1 ? 'its step' : `its ${loop.steps.length + loop.cleanup.length} steps`}.`, def })
                     edit(removeNode(def, loop.id))
                     setSelected({ kind: 'workflow' })
                   }} />
@@ -364,11 +391,16 @@ export function WorkflowEditorPage({ id }: { id: string }) {
 
         <aside className="wfedit__panel" aria-label="Settings of the selected step">
           {selected.kind === 'workflow' || !selectedNode ? (
-            <WorkflowPanel def={def} issues={issues} onChange={(m) => {
-              const next = clone(def)
-              m(next)
-              edit(next)
-            }} />
+            <WorkflowPanel
+              def={def}
+              issues={issues}
+              onChange={(m) => {
+                const next = clone(def)
+                m(next)
+                edit(next)
+              }}
+              onRenameParam={(a, b) => edit(renameParam(def, a, b))}
+            />
           ) : selectedNode.kind === 'for-each' ? (
             <LoopPanel def={def} loop={selectedNode} issues={issuesOf(selectedNode.id)} onChange={(m) => edit(updateStep(def, selectedNode.id, (n) => m(n as ForEachNode)))} onRename={(a, b) => edit(renameKey(def, a, b))} />
           ) : (
@@ -396,7 +428,12 @@ export function WorkflowEditorPage({ id }: { id: string }) {
           </Banner>
         </div>
       )}
-      {starting && <StartDialog definition={starting} onClose={() => setStarting(null)} onStarted={(rid) => navigate({ name: 'workflow-run', id: rid })} />}
+      {starting && <StartDialog definition={starting} onClose={() => setStarting(null)} onStarted={(rid) => leaveTo(hrefFor({ name: 'workflow-run', id: rid }))} />}
+      {leaving && (
+        <ConfirmDialog title="Leave without saving?" confirmLabel="Discard changes" cancelLabel="Keep editing" onClose={() => setLeaving(undefined)} onConfirm={() => leaveTo(leaving)}>
+          The changes to “{def.name || 'Untitled workflow'}” since it was last saved are lost.
+        </ConfirmDialog>
+      )}
     </div>
   )
 }

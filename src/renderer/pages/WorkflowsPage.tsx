@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { formatShortDateTime, plural } from '../../shared/format'
 import type { ExampleInfo } from '../../shared/workflow/examples'
 import type { RunListEntry, WorkflowDefinition, WorkflowListEntry } from '../../shared/workflow/types'
+import { errorsOf, validateDefinition } from '../../shared/workflow/validate'
 import { cleanError } from '../lib/hooks'
 import { hrefFor, navigate } from '../lib/router'
 import { RUN_STATUS, useWorkflowRuns } from '../lib/workflows'
@@ -135,7 +136,18 @@ export function WorkflowsPage() {
           Saved workflows
         </h2>
         {list && entries.length === 0 ? (
-          <EmptyState icon={Workflow} title="No workflows yet" actions={<LinkButton variant="primary" icon={Plus} href={hrefFor({ name: 'workflow', id: 'new' })}>New workflow</LinkButton>}>
+          <EmptyState
+            icon={Workflow}
+            title="No workflows yet"
+            actions={
+              <>
+                <Button onClick={() => setShowExamples(true)}>New from example</Button>
+                <LinkButton variant="primary" icon={Plus} href={hrefFor({ name: 'workflow', id: 'new' })}>
+                  New workflow
+                </LinkButton>
+              </>
+            }
+          >
             A workflow repeats the same steps for many targets: find them, prepare each with your own commands, scan it with THOR and copy the reports. Start from an example to see how.
           </EmptyState>
         ) : (
@@ -161,6 +173,7 @@ export function WorkflowsPage() {
               {entries.map(({ definition: d, lastRun }) => {
                 const loop = d.steps.find((n) => n.kind === 'for-each')
                 const count = d.steps.reduce((n, s) => n + (s.kind === 'for-each' ? s.steps.length + s.cleanup.length : 1), 0) + d.cleanup.length
+                const problems = errorsOf(validateDefinition(d)).length
                 return (
                   <tr key={d.id}>
                     <td>
@@ -168,6 +181,11 @@ export function WorkflowsPage() {
                         {d.name}
                       </a>
                       {d.description && <div className="meta wf-desc">{d.description}</div>}
+                      {problems > 0 && (
+                        <a className="meta status--err" href={hrefFor({ name: 'workflow', id: d.id })}>
+                          {plural(problems, 'problem')} to solve before it can start
+                        </a>
+                      )}
                     </td>
                     <td className="muted">
                       {plural(count, 'step')}
@@ -189,7 +207,7 @@ export function WorkflowsPage() {
                         <Button variant="ghost" size="sm" iconOnly icon={Download} aria-label={`Export workflow ${d.name}`} title="Export to a file" onClick={() => void exportOne(d)} />
                         <Button variant="ghost" size="sm" iconOnly icon={Copy} aria-label={`Duplicate workflow ${d.name}`} title="Duplicate" onClick={() => void duplicate(d)} />
                         <LinkButton variant="ghost" size="sm" iconOnly icon={Pencil} aria-label={`Edit workflow ${d.name}`} title="Edit" href={hrefFor({ name: 'workflow', id: d.id })} />
-                        <Button size="sm" icon={Play} aria-label={`Start workflow ${d.name}`} onClick={() => setStarting(d)}>
+                        <Button size="sm" icon={Play} aria-label={`Start workflow ${d.name}`} disabled={problems > 0} title={problems ? `Open the workflow to solve ${plural(problems, 'problem')} first.` : undefined} onClick={() => setStarting(d)}>
                           Start
                         </Button>
                       </div>

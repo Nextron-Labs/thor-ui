@@ -10,9 +10,11 @@ import { Button } from '../../ui/Button'
 export function InsertValueMenu({ values, onPick, label = 'Insert value', disabledReason }: { values: ScopeValue[]; onPick: (v: ScopeValue) => void; label?: string; disabledReason?: string }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
-  const menuId = useId()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const listId = useId()
   useEffect(() => {
     if (!open) return
+    box.current?.querySelector<HTMLButtonElement>('.wf-menu button')?.focus()
     const close = (e: MouseEvent) => {
       if (!box.current?.contains(e.target as Node)) setOpen(false)
     }
@@ -21,23 +23,24 @@ export function InsertValueMenu({ values, onPick, label = 'Insert value', disabl
   }, [open])
   const groups = new Map<string, ScopeValue[]>()
   for (const v of values) groups.set(v.from, [...(groups.get(v.from) ?? []), v])
+  const reason = disabledReason ?? (values.length === 0 ? 'No values yet: add a parameter, or a step before this one that produces values.' : undefined)
   return (
-    <div className="wf-insert" ref={box}>
-      <Button size="sm" icon={Braces} aria-haspopup="menu" aria-expanded={open} aria-controls={menuId} title={disabledReason ?? 'Insert a workflow value'} disabled={!!disabledReason || values.length === 0} onClick={() => setOpen((o) => !o)}>
+    <div
+      className="wf-insert"
+      ref={box}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && open) {
+          e.stopPropagation()
+          setOpen(false)
+          trigger.current?.focus()
+        }
+      }}
+    >
+      <Button ref={trigger} size="sm" icon={Braces} aria-expanded={open} aria-controls={open ? listId : undefined} title={reason ?? 'Insert a workflow value'} disabled={!!reason} onClick={() => setOpen((o) => !o)}>
         {label}
       </Button>
       {open && (
-        <div
-          className="wf-menu"
-          id={menuId}
-          role="menu"
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation()
-              setOpen(false)
-            }
-          }}
-        >
+        <div className="wf-menu" id={listId} role="group" aria-label="Workflow values">
           {[...groups].map(([from, list]) => (
             <div key={from} role="group" aria-label={from}>
               <div className="wf-menu__group">{from}</div>
@@ -45,7 +48,6 @@ export function InsertValueMenu({ values, onPick, label = 'Insert value', disabl
                 <button
                   key={v.path}
                   type="button"
-                  role="menuitem"
                   className="wf-menu__item"
                   onClick={() => {
                     onPick(v)
@@ -74,9 +76,12 @@ export function ValueField({
   invalid,
   describedBy,
   multiline,
-  extra
+  extra,
+  label
 }: {
   id?: string
+  /** Accessible name when the field has no visible label of its own. */
+  label?: string
   value: string
   onChange: (v: string) => void
   values: ScopeValue[]
@@ -98,7 +103,7 @@ export function ValueField({
       el?.setSelectionRange(start + text.length, start + text.length)
     })
   }
-  const common = { id, ref, value, placeholder, 'aria-invalid': invalid || undefined, 'aria-describedby': describedBy, onChange: (e: { target: { value: string } }) => onChange(e.target.value) }
+  const common = { id, ref, value, placeholder, 'aria-label': label, 'aria-invalid': invalid || undefined, 'aria-describedby': describedBy, onChange: (e: { target: { value: string } }) => onChange(e.target.value) }
   return (
     <div className={multiline ? 'wf-value' : 'wf-value wf-value--inline'}>
       {multiline ? <textarea {...common} className="textarea" rows={3} /> : <input {...common} className="input input--mono" spellCheck={false} />}

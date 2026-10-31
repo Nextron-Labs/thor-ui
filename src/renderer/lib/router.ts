@@ -72,10 +72,29 @@ export const navigate = (r: Route) => {
   window.location.hash = hrefFor(r)
 }
 
+/**
+ * A page with unsaved work can hold navigation: the guard gets the address asked for and returns false to stay. The address then goes back to
+ * where it was, and the page asks the person; it lets go with `leaveTo`, which clears the guard first.
+ */
+let leaveGuard: ((to: string) => boolean) | undefined
+export const setLeaveGuard = (g: ((to: string) => boolean) | undefined) => {
+  leaveGuard = g
+}
+export const leaveTo = (hash: string) => {
+  leaveGuard = undefined
+  window.location.hash = hash
+}
+
 export function useRoute(): Route {
   const [route, setRoute] = useState<Route>(() => parseRoute(window.location.hash))
   useEffect(() => {
-    const on = () => setRoute(parseRoute(window.location.hash))
+    const on = (e: HashChangeEvent) => {
+      if (leaveGuard && !leaveGuard(window.location.hash)) {
+        window.history.replaceState(null, '', new URL(e.oldURL).hash || '#/')
+        return
+      }
+      setRoute(parseRoute(window.location.hash))
+    }
     window.addEventListener('hashchange', on)
     return () => window.removeEventListener('hashchange', on)
   }, [])

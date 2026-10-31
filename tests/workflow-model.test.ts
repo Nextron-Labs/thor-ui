@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { emptyScanForm, scanFormToDraft } from '../src/shared/scanForm'
-import { duplicateStep, moveNode, removeNode, renameKey } from '../src/shared/workflow/edit'
+import { duplicateStep, moveNode, removeNode, renameKey, renameParam } from '../src/shared/workflow/edit'
 import { globToRegExp, matcher, splitPatterns } from '../src/shared/workflow/glob'
 import { parseTemplate, renameStepRefs, resolveText, resolveValue, soleRef } from '../src/shared/workflow/refs'
 import { collectionsFor, itemShape, scopeFor } from '../src/shared/workflow/scope'
@@ -179,6 +179,15 @@ describe('editing a workflow', () => {
     expect((def.steps[1] as ForEachNode).steps[0].key).toBe('prepare')
     const renamedLoop = renameKey(renameKey(def, 'images', 'found'), 'each', 'every')
     expect((renamedLoop.steps[1] as ForEachNode).collection).toBe('{{ steps.found.files }}')
+  })
+
+  it('renames a parameter everywhere it is referenced', () => {
+    const def = remote('/shares')
+    ;(def.steps[1] as ForEachNode).steps[0].config = { ...(def.steps[1] as ForEachNode).steps[0].config, inputs: [{ name: 'H', value: '{{ params.hosts }}' }, { name: 'X', value: '{{ params.hostsx ?? "" }}' }] } as never
+    const next = renameParam(def, 'hosts', 'targets')
+    expect(next.parameters[0].name).toBe('targets')
+    expect((next.steps[0] as any).config.parameter).toBe('targets')
+    expect(((next.steps[1] as ForEachNode).steps[0].config as any).inputs.map((i: any) => i.value)).toEqual(['{{ params.targets }}', '{{ params.hostsx ?? "" }}'])
   })
 
   it('moves, duplicates and removes steps within their section', () => {

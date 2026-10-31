@@ -162,8 +162,8 @@ export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: Run
             >
               <Ic as={Workflow} size={14} />
               <span>
-                Workflow run {c.origin.workflowName}
-                {c.origin.itemLabel !== undefined && ` · item ${c.origin.itemLabel}`}
+                Workflow run “{c.origin.workflowName}”
+                {c.origin.itemLabel !== undefined && `, item ${c.origin.itemLabel}`}
               </span>
             </a>
           )}

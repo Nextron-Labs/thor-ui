@@ -42,7 +42,7 @@ try {
   // ---- Build the workflow in the editor ----
   await go(page, '#/workflows/new')
   await page.getByLabel('Name', { exact: true }).fill('E2E folders')
-  const addStep = (section, kind) => page.getByRole('button', { name: section, exact: true }).first().click().then(() => page.getByRole('menuitem', { name: new RegExp(`^${kind}`) }).click())
+  const addStep = (section, kind) => page.getByRole('button', { name: section, exact: true }).first().click().then(() => page.locator('.wf-menu').getByRole('button', { name: new RegExp(`^${kind}`) }).click())
   await addStep('Add step', 'Find folders')
   await page.getByLabel('Directory', { exact: true }).fill(ev)
   await addStep('Add step', 'For each item')
@@ -57,6 +57,11 @@ try {
   const rows = await page.locator('.wf-loop .wf-step').allInnerTexts()
   check(rows.length === 2 && rows[0].includes('THOR SCAN') && rows[1].includes('PUBLISH REPORTS') && rows.every((r) => r.includes('Each item')), 'the steps inside the For each are marked as running for each item, with their kind in words')
   check(await page.getByText('Ready to start').isVisible(), 'the editor finds nothing missing')
+  // Unsaved work holds navigation.
+  await page.locator('.appnav').getByRole('link', { name: 'Scans' }).click()
+  await page.getByRole('heading', { name: 'Leave without saving?' }).waitFor({ timeout: 3000 })
+  check(page.url().includes('#/workflows/new'), 'leaving the editor with unsaved changes asks first and stays')
+  await page.getByRole('button', { name: 'Keep editing' }).click()
   await page.getByRole('button', { name: 'Save and start' }).click()
   await page.locator('.dialog').getByRole('button', { name: 'Start' }).click()
   await waitFor(() => page.url().includes('#/workflow-runs/'), { timeout: 15000, label: 'run page' })
@@ -134,11 +139,15 @@ try {
   check(view.run.status === 'needs-attention' && view.run.nodes[0].attempts.length === 1, 'continuing does not run the uncertain command again by itself')
   check((await page.locator('.wf-outstanding').innerText()).includes('Run it again'), 'the person decides: run it again, treat it as failed or as done')
   await page.locator('.wf-outstanding').getByRole('button', { name: 'Treat as failed' }).click()
+  check((await page.locator('.dialog').innerText()).includes('failure setting then applies'), 'the decision is confirmed first, with what it does')
+  await page.locator('.dialog').getByRole('button', { name: 'Treat as failed' }).click()
   await waitFor(async () => (await runView(started.runId))?.run.status === 'failed', { timeout: 10000, label: 'run failed after the decision' })
   check(true, 'treating it as failed applies the step’s failure policy (stop)')
 
   check(page.errors.length === 0, 'no renderer errors')
   ok = true
+} catch (e) {
+  console.log(e?.message ?? e)
 } finally {
   if (sleeper) {
     try {

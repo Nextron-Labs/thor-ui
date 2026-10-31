@@ -169,12 +169,12 @@ export function ScansPage({ workflowRun }: { workflowRun?: string }) {
         />
         {origins.length > 0 && (
           <label className="scans__wfrun">
-            <span className="sr-only">Show the scans of a workflow run</span>
+            <span className="meta">Workflow run</span>
             <select className="select select--sm" value={workflowRun ?? ''} onChange={(e) => navigate({ name: 'scans', ...(e.target.value ? { workflowRun: e.target.value } : {}) })}>
-              <option value="">All scans</option>
+              <option value="">All</option>
               {origins.map((r) => (
                 <option key={r.config.origin!.workflowRunId} value={r.config.origin!.workflowRunId}>
-                  Workflow run: {r.config.origin!.workflowName} ({formatShortDateTime(r.config.createdAt)})
+                  {formatShortDateTime(r.config.createdAt)} · {r.config.origin!.workflowName}
                 </option>
               ))}
               {workflowRun && !origins.some((r) => r.config.origin!.workflowRunId === workflowRun) && <option value={workflowRun}>Workflow run {workflowRun}</option>}

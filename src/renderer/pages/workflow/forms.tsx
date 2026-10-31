@@ -1,5 +1,5 @@
 import { FolderOpen, Plus, X } from 'lucide-react'
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { unavailableReason } from '../../../shared/mode'
 import type { ScopeValue } from '../../../shared/workflow/scope'
 import { PUBLISH_LOCALS, SHELL_KINDS, SHELLS } from '../../../shared/workflow/steps'
@@ -23,6 +23,35 @@ export interface FormProps<K extends Step['kind']> {
 
 /** The message of the first issue for a field (or one of its parts). */
 export const errFor = (issues: WorkflowIssue[], field: string) => issues.find((i) => i.severity === 'error' && (i.field === field || i.field?.startsWith(`${field}.`)))?.message
+
+/**
+ * A whole number typed as text and applied when it is one within the range, on leaving the field: clearing the field to type another number
+ * never turns it into something else on the way.
+ */
+export function NumberField({ label, value, min, max, onChange, help, error }: { label: string; value: number; min: number; max: number; onChange: (n: number) => void; help?: string; error?: string }) {
+  const [text, setText] = useState(String(value))
+  useEffect(() => setText(String(value)), [value])
+  const n = Number(text)
+  const problem = !/^\d+$/.test(text.trim()) || n < min || n > max ? `Use a whole number from ${min.toLocaleString('en')} to ${max.toLocaleString('en')}.` : undefined
+  return (
+    <Field label={label} help={help} error={problem ?? error}>
+      {(a) => (
+        <input
+          {...a}
+          className="input input--num"
+          inputMode="numeric"
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value)
+            const v = Number(e.target.value)
+            if (/^\d+$/.test(e.target.value.trim()) && v >= min && v <= max) onChange(v)
+          }}
+          onBlur={() => !problem || setText(String(value))}
+        />
+      )}
+    </Field>
+  )
+}
 
 const textValues = (scope: ScopeValue[]) => scope.filter((v) => v.kind === 'text' && !v.sensitive)
 
@@ -117,7 +146,7 @@ export function CommandForm({ step, scope, issues, change, shells }: FormProps<'
               onChange={(e) => change((s) => void (s.config.inputs[i].name = e.target.value.toUpperCase()))}
             />
             <span className="wf-input__eq" aria-hidden="true">=</span>
-            <ValueField value={input.value} onChange={(v) => change((s) => void (s.config.inputs[i].value = v))} values={scope.filter((x) => x.stepKey !== step.key)} invalid={!!errFor(issues, `inputs.${i}`)} />
+            <ValueField label={`Value of input ${input.name || i + 1}`} value={input.value} onChange={(v) => change((s) => void (s.config.inputs[i].value = v))} values={scope.filter((x) => x.stepKey !== step.key)} invalid={!!errFor(issues, `inputs.${i}`)} />
             <Button variant="ghost" size="sm" iconOnly icon={X} aria-label={`Remove input ${input.name || i + 1}`} onClick={() => change((s) => void s.config.inputs.splice(i, 1))} />
           </div>
         ))}
@@ -167,9 +196,7 @@ export function CommandForm({ step, scope, issues, change, shells }: FormProps<'
         <Field label="Working directory" optional help="Empty: the folder of the step's attempt in the run folder. THOR_UI_WORK_DIR names a work folder of the item for mount points and copies." error={errFor(issues, 'workingDir')}>
           {(a) => <ValueField id={a.id} describedBy={a['aria-describedby']} value={c.workingDir ?? ''} onChange={(v) => change((s) => void (s.config.workingDir = v || undefined))} values={textValues(scope)} />}
         </Field>
-        <Field label="Time limit in minutes" help="0 has no limit. At the limit the command and everything it started are ended." error={errFor(issues, 'timeoutMin')}>
-          {(a) => <input {...a} className="input input--num" inputMode="numeric" value={String(c.timeoutMin)} onChange={(e) => change((s) => void (s.config.timeoutMin = Number(e.target.value) || 0))} />}
-        </Field>
+        <NumberField label="Time limit in minutes" min={0} max={10080} value={c.timeoutMin} help="0 has no limit. At the limit the command and everything it started are ended." error={errFor(issues, 'timeoutMin')} onChange={(n) => change((s) => void (s.config.timeoutMin = n))} />
       </fieldset>
 
       <fieldset className="wf-group">
@@ -241,9 +268,9 @@ export function ScanForm({ step, scope, issues, change }: FormProps<'thor-scan'>
         )}
         {f.mappings.map((m, i) => (
           <div key={i} className="wf-mapping">
-            <ValueField value={m.current} onChange={(v) => set((x) => void (x.mappings[i].current = v))} values={text} placeholder="{{ steps.mount.dir }}" />
+            <ValueField label={`Path here, original location ${i + 1}`} value={m.current} onChange={(v) => set((x) => void (x.mappings[i].current = v))} values={text} placeholder="{{ steps.mount.dir }}" />
             <span aria-hidden="true">→</span>
-            <ValueField value={m.original} onChange={(v) => set((x) => void (x.mappings[i].original = v))} values={text} placeholder="C:\" />
+            <ValueField label={`Original path, original location ${i + 1}`} value={m.original} onChange={(v) => set((x) => void (x.mappings[i].original = v))} values={text} placeholder="C:\" />
             <Button variant="ghost" size="sm" iconOnly icon={X} aria-label={`Remove original location ${i + 1}`} onClick={() => set((x) => void x.mappings.splice(i, 1))} />
           </div>
         ))}
@@ -333,14 +360,10 @@ export function FindForm({ step, scope, issues, change }: FormProps<'find-files'
       {step.kind === 'find-files' ? (
         <Checkbox checked={step.config.recursive} onChange={(v) => change((s) => void ((s.config as Of<'find-files'>['config']).recursive = v))} label="Look in subdirectories too" help="Links are never followed." />
       ) : (
-        <Field label="Depth" help="1: only the immediate subdirectories." error={errFor(issues, 'depth')}>
-          {(a) => <input {...a} className="input input--num" inputMode="numeric" value={String(step.config.depth)} onChange={(e) => change((s) => void ((s.config as Of<'find-folders'>['config']).depth = Number(e.target.value) || 1))} />}
-        </Field>
+        <NumberField label="Depth" min={1} max={32} value={step.config.depth} help="1: only the immediate subdirectories." error={errFor(issues, 'depth')} onChange={(n) => change((s) => void ((s.config as Of<'find-folders'>['config']).depth = n))} />
       )}
       <Checkbox checked={c.hidden} onChange={(v) => change((s) => void (s.config.hidden = v))} label="Include names that start with a dot" />
-      <Field label="Most matches" help="More fail the step instead of starting work on all of them." error={errFor(issues, 'limit')}>
-        {(a) => <input {...a} className="input input--num" inputMode="numeric" value={String(c.limit)} onChange={(e) => change((s) => void (s.config.limit = Number(e.target.value) || 0))} />}
-      </Field>
+      <NumberField label="Most matches" min={1} max={100000} value={c.limit} help="More fail the step instead of starting work on all of them." error={errFor(issues, 'limit')} onChange={(n) => change((s) => void (s.config.limit = n))} />
     </>
   )
 }

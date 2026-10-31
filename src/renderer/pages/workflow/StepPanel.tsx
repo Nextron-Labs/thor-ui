@@ -8,7 +8,7 @@ import { IDENT, KEY } from '../../../shared/workflow/validate'
 import { Button } from '../../ui/Button'
 import { Checkbox, Field } from '../../ui/Field'
 import { Ic } from '../../ui/Ic'
-import { CommandForm, errFor, FindForm, InputListForm, PublishForm, ScanForm } from './forms'
+import { CommandForm, errFor, FindForm, InputListForm, NumberField, PublishForm, ScanForm } from './forms'
 import { STEP_ICONS } from './icons'
 
 function IssueList({ issues }: { issues: WorkflowIssue[] }) {
@@ -125,12 +125,8 @@ export function StepPanel({
       <section className="wf-panel__section" aria-label="When it fails">
         <h3 className="h3">When it fails</h3>
         <div className="wf-row">
-          <Field label="Retries" help="0 to 10." error={errFor(issues, 'retry')}>
-            {(a) => <input {...a} className="input input--num" inputMode="numeric" value={String(step.retry.count)} onChange={(e) => onChange((s) => void (s.retry.count = Number(e.target.value) || 0))} />}
-          </Field>
-          <Field label="Seconds between attempts">
-            {(a) => <input {...a} className="input input--num" inputMode="numeric" value={String(step.retry.delaySec)} onChange={(e) => onChange((s) => void (s.retry.delaySec = Number(e.target.value) || 0))} />}
-          </Field>
+          <NumberField label="Retries" min={0} max={10} value={step.retry.count} error={errFor(issues, 'retry')} onChange={(n) => onChange((s) => void (s.retry.count = n))} />
+          <NumberField label="Seconds between attempts" min={0} max={3600} value={step.retry.delaySec} onChange={(n) => onChange((s) => void (s.retry.delaySec = n))} />
         </div>
         {cleanup ? (
           <p className="field__help">When its retries are used up, a cleanup step is listed as outstanding with its error, and can be retried on its own. The other cleanup steps still run.</p>
@@ -193,12 +189,8 @@ export function LoopPanel({ def, loop, issues, onChange, onRename }: { def: Work
         </Field>
       )}
       <div className="wf-row">
-        <Field label="Items at the same time" help="1 to 16. Also limits preparation and work folders; scans still wait for a free slot." error={errFor(issues, 'maxActive')}>
-          {(a) => <input {...a} className="input input--num" inputMode="numeric" value={String(loop.maxActive)} onChange={(e) => onChange((n) => void (n.maxActive = Number(e.target.value) || 1))} />}
-        </Field>
-        <Field label="Most items" help="A longer list fails the step." error={errFor(issues, 'maxItems')}>
-          {(a) => <input {...a} className="input input--num" inputMode="numeric" value={String(loop.maxItems)} onChange={(e) => onChange((n) => void (n.maxItems = Number(e.target.value) || 1))} />}
-        </Field>
+        <NumberField label="Items at the same time" min={1} max={16} value={loop.maxActive} help="Also limits preparation and work folders; scans still wait for a free slot." error={errFor(issues, 'maxActive')} onChange={(v) => onChange((n) => void (n.maxActive = v))} />
+        <NumberField label="Most items" min={1} max={100000} value={loop.maxItems} help="A longer list fails the step." error={errFor(issues, 'maxItems')} onChange={(v) => onChange((n) => void (n.maxItems = v))} />
       </div>
       <Checkbox checked={loop.confirmItems} onChange={(v) => onChange((n) => void (n.confirmItems = v))} label="Let me choose the items before they are processed" help="The run stops once the items are known and shows them as a list to tick." />
     </div>
@@ -213,7 +205,19 @@ const PARAM_TYPES: { value: ParamType; label: string }[] = [
   { value: 'secret', label: 'Secret (asked for at every start, never saved)' }
 ]
 
-export function WorkflowPanel({ def, issues, onChange }: { def: WorkflowDefinition; issues: WorkflowIssue[]; onChange: (mutate: (d: WorkflowDefinition) => void) => void }) {
+/** A text that is applied when leaving the field (a parameter name, a list of columns), and follows the definition when it changes. */
+function CommitField({ label, value, onCommit, help, mono, check }: { label: string; value: string; onCommit: (v: string) => void; help?: string; mono?: boolean; check?: (v: string) => string | undefined }) {
+  const [text, setText] = useState(value)
+  useEffect(() => setText(value), [value])
+  const problem = check?.(text)
+  return (
+    <Field label={label} help={help} error={problem}>
+      {(a) => <input {...a} className={`input ${mono ? 'input--mono' : ''}`} spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} onBlur={() => (!problem && text !== value ? onCommit(text) : setText(value))} />}
+    </Field>
+  )
+}
+
+export function WorkflowPanel({ def, issues, onChange, onRenameParam }: { def: WorkflowDefinition; issues: WorkflowIssue[]; onChange: (mutate: (d: WorkflowDefinition) => void) => void; onRenameParam: (from: string, to: string) => void }) {
   const setParam = (i: number, mutate: (p: WorkflowParameter) => void) => onChange((d) => mutate(d.parameters[i]))
   return (
     <div className="wf-panel">
@@ -231,11 +235,16 @@ export function WorkflowPanel({ def, issues, onChange }: { def: WorkflowDefiniti
         <h3 className="h3">Parameters</h3>
         <p className="field__help">Values asked for when the workflow starts, used as {'{{ params.<name> }}'}. The run keeps them, secrets excepted.</p>
         {def.parameters.map((p, i) => (
-          <div key={i} className="wf-param">
+          <div key={`${i}:${p.name}`} className="wf-param">
             <div className="wf-row">
-              <Field label="Name" error={!IDENT.test(p.name) ? 'Letters, digits and _, starting with a letter.' : undefined}>
-                {(a) => <input {...a} className="input input--mono" value={p.name} spellCheck={false} onChange={(e) => setParam(i, (x) => void (x.name = e.target.value))} />}
-              </Field>
+              <CommitField
+                label="Name"
+                mono
+                value={p.name}
+                help="Changing it updates the references to it."
+                check={(v) => (!IDENT.test(v) ? 'Letters, digits and _, starting with a letter.' : v !== p.name && def.parameters.some((x) => x.name === v) ? 'Another parameter has this name.' : undefined)}
+                onCommit={(v) => onRenameParam(p.name, v)}
+              />
               <Field label="Label">
                 {(a) => <input {...a} className="input" value={p.label} onChange={(e) => setParam(i, (x) => void (x.label = e.target.value))} />}
               </Field>
@@ -263,11 +272,7 @@ export function WorkflowPanel({ def, issues, onChange }: { def: WorkflowDefiniti
                   </select>
                 )}
               </Field>
-              {p.type === 'table' && (
-                <Field label="Columns" help="Separated by commas.">
-                  {(a) => <input {...a} className="input input--mono" defaultValue={(p.columns ?? []).join(', ')} onBlur={(e) => setParam(i, (x) => void (x.columns = e.target.value.split(',').map((c) => c.trim()).filter(Boolean)))} />}
-                </Field>
-              )}
+              {p.type === 'table' && <CommitField label="Columns" mono help="Separated by commas." value={(p.columns ?? []).join(', ')} onCommit={(v) => setParam(i, (x) => void (x.columns = v.split(',').map((c) => c.trim()).filter(Boolean)))} />}
               {(p.type === 'text' || p.type === 'path') && (
                 <Field label="Default" optional>
                   {(a) => <input {...a} className="input input--mono" value={(p.default as string) ?? ''} onChange={(e) => setParam(i, (x) => void (x.default = e.target.value || undefined))} />}
@@ -276,7 +281,7 @@ export function WorkflowPanel({ def, issues, onChange }: { def: WorkflowDefiniti
             </div>
             <div className="wf-param__foot">
               <Checkbox checked={p.required} onChange={(v) => setParam(i, (x) => void (x.required = v))} label="Required" />
-              <Button variant="ghost" size="sm" icon={X} onClick={() => onChange((d) => void d.parameters.splice(i, 1))}>
+              <Button variant="ghost" size="sm" icon={X} aria-label={`Remove parameter ${p.name}`} onClick={() => onChange((d) => void d.parameters.splice(i, 1))}>
                 Remove
               </Button>
             </div>
