@@ -5,24 +5,23 @@ import os from 'node:os'
 import path from 'node:path'
 import { notificationSettings } from '../shared/notifications'
 import { NotificationTracker, type ScanNotification } from './notifications'
-import { CUSTOM_FLAGS_MAX_CHARS, checkFlagsText, thorSaid } from '../shared/customFlags'
-import { excludeIssues } from '../shared/excludes'
+import { CUSTOM_FLAGS_MAX_CHARS, checkFlagsText } from '../shared/customFlags'
 import { plural } from '../shared/format'
 import { isOpenableLink } from '../shared/links'
 import { clampThreads } from '../shared/resources'
-import type { Capabilities, FindingQuery, FlagCheck, RunActionResult, RunConfig, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
+import type { Capabilities, FindingQuery, FlagCheck, RunActionResult, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
-import { inferTargetOs, validateScope } from './pathmap'
 import { createQuitGuard } from './quitGuard'
 import { handoverHtml } from './handover'
 import { RunManager } from './runner'
-import { sourceProbe, sourceAvailable, utilityProbeProcess } from './sourceHealth'
+import { prepareScan } from './scanPrepare'
+import { sourceProbe, utilityProbeProcess } from './sourceHealth'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
 import { lookup, PORTAL_URL, SetupError } from './portal'
 import { install, installForLicenseFile } from './setup'
 import { splashEnabled } from './splash'
 import { defaultWindowSize, WINDOW_MIN } from './windowSize'
-import { checkCustomFlags, findBinary, getThorInfo, importLicenseFile, killHelpers, licenseProbe } from './thor'
+import { checkCustomFlags, findBinary, getThorInfo, importLicenseFile, killHelpers } from './thor'
 import { UPDATE_URL } from './update'
 import { cancelUtil, runThorUtil, utilRunning } from './util'
 import { cpuCores } from './usage'
@@ -123,86 +122,6 @@ const real = (p: string) => {
   } catch {
     return p
   }
-}
-
-async function prepare(draft: ScanDraft) {
-  const roots = draft.roots.map((p) => ({ path: p }))
-  const id = crypto.randomBytes(4).toString('hex')
-  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
-  const safeHost = draft.sourceHostname.replace(/[^\w.-]+/g, '_').slice(0, 40) || 'evidence'
-  const outputDir = path.join(settings.resultsDir, `${safeHost}_${stamp}_${id}`)
-  const sources = await Promise.all(roots.map((r) => sourceProbe.check(r.path)))
-  const issues = validateScope({
-    roots,
-    mappings: draft.mappings,
-    outputDir,
-    sourceHostname: draft.sourceHostname,
-    realRoots: sources.map((s) => s.identity?.realPath ?? s.path),
-    realOutputDir: path.join(real(settings.resultsDir), path.basename(outputDir))
-  })
-  sources.forEach((source, index) => {
-    if (!sourceAvailable(source)) issues.push({ field: 'roots', index, message: `Source unavailable: ${source.path}. ${source.detail ?? ''}` })
-  })
-  // An exclusion that matches the evidence directory itself leaves THOR nothing to scan, and it says nothing about that.
-  issues.push(...excludeIssues(draft.excludePaths, sources.map((s) => ({ path: s.path, real: s.identity?.realPath ?? s.path }))))
-  // The custom flags (Settings → Advanced): THOR UI refuses the ones it sets itself, and THOR, which reads all its flags before it acts on
-  // any, says whether it understands the rest. One flag it refuses would fail every scan, so that is found here and not in a failed run.
-  const flags = checkFlagsText(settings.customFlags ?? '')
-  for (const message of flags.problems) issues.push({ field: 'customFlags', message: `Custom flags in Settings: ${message}` })
-  if (!flags.problems.length && flags.args.length && settings.thorDir && !utilRunning()) {
-    const check = await checkCustomFlags(settings.thorDir, flags.args)
-    if (check.status === 'rejected') issues.push({ field: 'customFlags', message: `THOR does not accept the custom flags in Settings → Advanced. ${thorSaid(check.message ?? '')}${check.hint ? ` ${check.hint}` : ''}` })
-  }
-  // A thread count chosen for this scan is used as given; without one, the scan gets the CPU budget. More threads than cores can
-  // help on slow storage, so this only guards against nonsense.
-  const manual = draft.threads
-  if (manual !== undefined && !(Number.isInteger(manual) && manual >= 1 && manual <= 256)) {
-    issues.push({ field: 'threads', message: 'Use a whole number from 1 to 256, or leave it empty to use the CPU budget' })
-  }
-  // What the license covers decides how THOR is started. The answer is cached, so only the first scan after a new license waits for it.
-  // While thor-util replaces the program and the signatures THOR is not started at all.
-  const updating = utilRunning()
-  const license = settings.thorDir && !updating ? await licenseProbe(settings.thorDir) : undefined
-  const caps = license?.capabilities
-  const mode = license?.scanMode
-  if (updating) {
-    issues.push({ field: 'license', message: 'thor-util is updating THOR. Start the scan when it has finished.' })
-  } else if (!license || license.busy) {
-    issues.push({ field: 'license', message: license?.busy ? 'Another THOR scan is running, so the license cannot be checked right now. Try again when it has finished.' : 'Choose the THOR folder in Settings first.' })
-  } else if (!license.usable || !mode || !caps) {
-    // THOR can fail for a reason that is not the license (a broken installation): then its own words say what, not "import a license".
-    const [first, ...more] = license.problems ?? []
-    issues.push({
-      field: 'license',
-      message: first
-        ? `THOR could not complete its license check. It reported “${first}”${more.length ? ` and ${more.length} more` : ''}. See Settings.`
-        : 'THOR has no usable license on this computer. Import one in Settings.'
-    })
-  } else if (draft.mappings.length > 0 && !caps.pathRemap) {
-    issues.push({ field: 'mappings', message: `Original locations need a Forensic Lab license. ${caps.reasons.pathRemap ?? ''}`.trim() })
-  }
-  const config: RunConfig = {
-    id,
-    mode,
-    rewriteHostname: caps?.hostname,
-    evidenceLabel: draft.sourceHostname,
-    sourceHostname: draft.sourceHostname.trim(),
-    roots,
-    sourceBaseline: sources,
-    mappings: draft.mappings,
-    targetOs: draft.targetOs === 'auto' ? inferTargetOs(draft.mappings) : draft.targetOs,
-    threads: manual === undefined ? clampThreads(settings.threadBudget, cpuCores()) : Math.max(1, Math.floor(manual) || 1),
-    threadsAuto: manual === undefined,
-    fileSizeLimit: draft.fileSizeLimit || undefined,
-    excludePaths: draft.excludePaths.filter(Boolean),
-    // Kept with the scan, split into arguments: a scan that waits in the queue still starts with what was set when it was created.
-    customFlags: flags.args.length && !flags.problems.length ? flags.args : undefined,
-    // The audit trail is part of some editions only (THOR Lite has none).
-    auditTrail: (draft.auditTrail ?? settings.auditTrail) && caps?.auditTrail !== false,
-    outputDir,
-    createdAt: new Date().toISOString()
-  }
-  return { config, issues }
 }
 
 let win: BrowserWindow | null = null
@@ -440,9 +359,9 @@ app.whenReady().then(async () => {
     if (utilRunning()) return { status: 'unchecked', message: 'thor-util is replacing files in the THOR folder. Try again when it has finished.' }
     return checkCustomFlags(settings.thorDir, args)
   })
-  ipcMain.handle('scan:validate', async (_e, d: ScanDraft) => (await prepare(d)).issues)
+  ipcMain.handle('scan:validate', async (_e, d: ScanDraft) => (await prepareScan(d, settings)).issues)
   ipcMain.handle('scan:start', async (_e, d: ScanDraft) => {
-    const { config, issues } = await prepare(d)
+    const { config, issues } = await prepareScan(d, settings)
     if (issues.length) return { issues }
     return { summary: runs.enqueue(config), issues: [] }
   })

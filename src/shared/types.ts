@@ -33,7 +33,22 @@ export interface SourceHealth {
   detail?: string
 }
 
+/** A scan started by a workflow: the run, item and step it belongs to. Shown on the scan, with links back to the run. */
+export interface ScanOrigin {
+  kind: 'workflow'
+  workflowId: string
+  workflowName: string
+  workflowRunId: string
+  /** The item of the For each it was started for, when it was. */
+  itemIndex?: number
+  itemLabel?: string
+  stepKey: string
+  stepTitle: string
+}
+
 export interface RunConfig {
+  /** Set for scans a workflow started. */
+  origin?: ScanOrigin
   /** Read-only source identity captured when the scan was created. */
   sourceBaseline?: SourceHealth[]
   id: string
