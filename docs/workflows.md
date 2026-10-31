@@ -4,6 +4,87 @@ A workflow repeats the same steps for many targets: find them, prepare each one 
 
 A **definition** is what you edit and save: its name, parameters, steps and settings. A **run** is one execution of it. Every run keeps its own copy of the definition and the parameter values it was started with, so editing a saved workflow never changes a run, finished or not.
 
+**Contents:** [Try it on the demo images](#try-it-on-the-demo-images) · [Your own workflow](#your-own-workflow) · [Steps](#steps) · [Values and references](#values-and-references) · [Commands](#commands) · [THOR scan steps](#thor-scan-steps) · [Publish reports](#publish-reports) · [When a step fails](#when-a-step-fails) · [Cleanup](#cleanup) · [Retrying a failed step](#retrying-a-failed-step) · [Pause, resume and stop](#pause-resume-and-stop) · [When THOR UI ends during a run](#when-thor-ui-ends-during-a-run) · [Secrets](#secrets) · [Where workflows are kept](#where-workflows-are-kept) · [Examples](#examples) · [Platforms and what was verified](#platforms-and-what-was-verified)
+
+## Try it on the demo images
+
+The quickest way to see a workflow at work is a folder of small disk images made for it. On macOS, in a checkout of this repository:
+
+```bash
+node scripts/make-demo-images.mjs
+```
+
+It writes `demo-images/` (git ignores it) with:
+
+| Image | What is in it | What THOR reports |
+| --- | --- | --- |
+| `WKS-ACCT-01.dd` | Accounting workstation | nothing |
+| `WKS-HR-02.dd` | HR workstation | nothing |
+| `SRV-WEB-01.dd` | Web server with two webshells in its upload folder, and a line in its log that calls one | three Warnings (two files, one log line) |
+| `WKS-DEV-03.dd` | Developer workstation with a hack tool name and a download cradle | an Alert and a Warning |
+| `LAPTOP-SALES-04.dd` | Sales laptop | nothing |
+| `WKS-OLD-05.dd` | Damaged: no file system is recognised | it cannot be mounted, so it is not scanned |
+| `case-notes.txt` | Not an image | left out by a Find files step for `*.dd` |
+
+The images are raw copies (`dd`) of small FAT volumes with the folders of made-up Windows systems. Nothing in them is malware: what THOR reports is a few lines of text that look like attack tools. The folder also holds `process-demo-images.thor-workflow.json`, a workflow that mounts each image read-only with `hdiutil`, scans it, publishes the HTML report and detaches the image again.
+
+1. Open **Workflows**, choose **Import** and pick `process-demo-images.thor-workflow.json`. The workflow opens in the list; **Edit** shows its steps. The mount step is a Command: THOR UI runs the script you see and knows nothing else about mounting.
+
+   ![The mount step of the demo workflow in the editor](screenshots/41-workflow-editor-command.png)
+
+   The THOR scan step takes its host name and its evidence directory from the item and from the mount step. **Insert value** beside each field lists what it can use.
+
+   ![The THOR scan step, with values of the item and of the mount step](screenshots/42-workflow-editor-scan.png)
+
+2. **Start** asks for the parameters. They are filled in with the demo folder and a `published-reports` folder beside the images.
+
+   ![The start dialog](screenshots/43-workflow-start.png)
+
+3. The For each of the demo workflow lets you choose the images before any is processed. Untick what you do not want; the choice is recorded with the run.
+
+   ![Choosing the images to process](screenshots/44-workflow-choose-items.png)
+
+4. The run page shows what happens: one image at a time is mounted, scanned and published, its cleanup detaches it, and the next one starts. The current step of each active item is shown beside it.
+
+   ![A run with one image being scanned](screenshots/45-workflow-run-active.png)
+
+5. `WKS-OLD-05.dd` cannot be mounted. Its mount step fails, the item is skipped (the setting of that step), and the run goes on with the next image; at the end the run is *Completed with failures* and the failed step is listed under **Open actions**, where it could be retried. Its cleanup had nothing to detach.
+
+   ![The finished run: the open action for the damaged image, and the steps of one image](screenshots/46-workflow-run-done.png)
+
+   Every attempt of every step can be opened: the command as it ran with its inputs, the checks, the output, and the scan with its findings.
+
+   ![An image with its mount command, its scan and its report](screenshots/47-workflow-run-item.png)
+
+6. The scans are on the Scans page with all their findings, each with a **Workflow** label that links to its run; **Workflow run** in the page head shows the scans of one run. The reports are in `demo-images/published-reports/`.
+
+   ![The scans of the run on the Scans page](screenshots/48-workflow-scans.png)
+
+Things to try next with the same folder:
+
+- Set **Items at the same time** of the For each to 2: two images are prepared at once, and their scans still wait for a free slot under the limit of Settings.
+- Change the mount step's **Then** to **Wait for me**: the damaged image then stops the run with **Needs attention**, and you retry, skip the image or stop.
+- Change the file name of the publish step to `{{ scan.hostname }}.html` and start the workflow twice. The second run finds the reports of the first under the same names: the publication fails and leaves the existing files alone (with **Add a number** it writes `-2` copies instead). Move a file away and **Retry** the publication: it publishes without another scan. With the default name, which holds the scan ID, runs never collide.
+- Press **Pause** while an image is scanned: it finishes, including its cleanup, and the next one waits. **Stop** cancels the scan and detaches the image.
+- Quit THOR UI from the Dock while an image is being mounted and start it again: the run is *Interrupted* and the mount is marked *outcome unknown* until you decide.
+
+Mounting uses `hdiutil attach -readonly -nobrowse`. Recent macOS prints that the command is deprecated; it still works, and output on stderr does not fail a step. If an image stays mounted after an experiment, `hdiutil info` lists it and `hdiutil detach <mount point>` releases it.
+
+## Your own workflow
+
+**New workflow** starts empty; **New from example** starts from one of the [examples](#examples). Then:
+
+1. Under **Workflow**, give it a name and add the **parameters** that change from run to run (the folder with the images, the report folder, a host list, a password as a *secret*).
+2. **Add step** adds the steps that run once, for example a **Find files** step for the images. **Add step** → **For each item** adds the loop; it goes through the list of the step before it.
+3. **Add step for each item** adds what happens to every item: a **Command** that makes it readable and reports where (`dir`), a **THOR scan** of `{{ steps.<key>.dir }}`, a **Publish reports** step.
+4. **Add cleanup step** under the For each adds what undoes the preparation, with **Undoes** set to the step it undoes.
+5. Set what happens when a step fails (**When it fails**), and the success checks of commands.
+6. **Save**. The problems listed at the bottom keep the workflow from starting until they are solved; each links to its step.
+
+The editor's own help texts describe every field; the rest of this page explains how each part behaves.
+
+![The list of workflows with the run history](screenshots/49-workflows.png)
+
 ## Steps
 
 | Step | What it does |

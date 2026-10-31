@@ -4,7 +4,7 @@
 
 # THOR UI
 
-A desktop app for Windows, Linux and macOS that sets up, runs and watches THOR 11 scans of mounted evidence: findings, progress, CPU and memory, and what every thread is doing, all live in one window. It uses THOR's `--lab` mode (several scans at once) when the license has it, and it works with THOR Lite too ([how](#thor-lite-and-licenses-without-lab-mode)).
+A desktop app for Windows, Linux and macOS that sets up, runs and watches THOR 11 scans of mounted evidence: findings, progress, CPU and memory, and what every thread is doing, all live in one window. [Workflows](docs/workflows.md) take it from one scan to many: find the disk images or take a host list, prepare each target with your own commands, scan it, publish the reports and clean up. It uses THOR's `--lab` mode (several scans at once) when the license has it, and it works with THOR Lite too ([how](#thor-lite-and-licenses-without-lab-mode)).
 
 > **It works well only with THOR 11.** The app reads THOR 11's log format and starts THOR with the flag names of version 11, so earlier versions (10.x) are not supported: scans may not start, or may show no findings. See [THOR versions](#thor-versions).
 
@@ -90,6 +90,8 @@ Taken from the running app (`docs/screenshots/`, the scripts that produce them a
 | What each thread is working on (real THOR) | First start: THOR folder, then a license |
 | ![A thread that may be hanging](docs/screenshots/27-activity-hanging-simulated.png) | ![Skip dialog](docs/screenshots/28-skip-dialog-simulated.png) |
 | An element in progress for 21 minutes (simulated scanner) | Skip the entry or the whole archive (simulated scanner) |
+| ![A workflow in the editor](docs/screenshots/41-workflow-editor-command.png) | ![A workflow run](docs/screenshots/46-workflow-run-done.png) |
+| A workflow in the editor: a mount command for each disk image (real THOR) | Its run: six images, one damaged and skipped, with an open action (real THOR) |
 
 ## Building from source
 ```bash
@@ -266,7 +268,16 @@ The **Workflows** area repeats the same steps for many targets. A workflow is a 
 
 Workflow scans are checked and queued like any other scan, so the limit on scans at a time, the CPU budget and the license apply. They appear on the Scans page with a **Workflow** label and a link to their run, and the Scans page can show the scans of one run. A failed step stops the run, skips the item (its cleanup still runs) or waits for you; a retry runs the failed step alone when what it needs is still good, so retrying a publication never scans again. Pause lets active items finish, Stop ends commands and cancels scans and then runs cleanup, and after a crash a command that was running is marked *outcome unknown* and never run again by itself. Secrets are asked for at every start, never saved and concealed in all output. New from example offers three starting points (scan every subdirectory, process disk images, scan remote file systems), and workflows can be exported and imported.
 
-Everything about values, commands, outputs, cleanup, retries and where runs are kept is in [docs/workflows.md](docs/workflows.md).
+To try it, `node scripts/make-demo-images.mjs` (macOS) builds a folder of small disk images of made-up systems, two of them with files THOR reports and one damaged, with a workflow to import that mounts them read-only, scans them, publishes the reports and detaches them again ([walkthrough](docs/workflows.md#try-it-on-the-demo-images)).
+
+| | |
+| --- | --- |
+| ![The THOR scan step takes the item's name and the mount step's folder](docs/screenshots/42-workflow-editor-scan.png) | ![Choosing the images before the run goes on](docs/screenshots/44-workflow-choose-items.png) |
+| A THOR scan step uses the values of the item and of the mount step | Choosing the images to process |
+| ![One image with its steps, attempts and scan](docs/screenshots/47-workflow-run-item.png) | ![The scans of a run on the Scans page](docs/screenshots/48-workflow-scans.png) |
+| Every attempt: the command with its inputs, the checks, the output and the scan | The scans of the run on the Scans page, with the Workflow label |
+
+**[The workflows guide](docs/workflows.md)** walks through the demo and a workflow of your own, and describes values, commands and their outputs, cleanup, retries, pause and stop, restarts, secrets and where runs are kept.
 
 ## Results of a scan
 Each scan has its own folder under the results folder, with explicit file names so the app never has to guess them from THOR's host-name-and-time-stamp defaults:
@@ -371,7 +382,7 @@ The Activity tab: `scripts/e2e-activity.mjs` (the list of threads is the last se
 
 What a scan does before the counter moves, archiving and deleting: `scripts/e2e-scan-steps.mjs` (a real THOR scan with a CPU budget of 4 threads, `THOR_DIR=<THOR folder with a usable license>`, `DATA=<folder to scan>`, default `/opt/homebrew/Cellar`: the step names on the scan page and in the Scans table in THOR's order, then archiving with Undo and the Archived filter, still archived after a restart, the order of the row's buttons, Delete turning red under the pointer, the Size column against the folder on disk, no horizontal scrolling at 1280 and 1440 pixels, the delete question and its Archive instead, Keep it, Delete permanently, and on macOS a folder that cannot be emptied, then deleted on the second try; `SHOTS=<folder>` saves screenshots).
 
-Workflows: `scripts/e2e-workflows.mjs` (a workflow built in the editor, Find folders, For each, THOR scan and Publish reports, started from the start dialog; one scan per folder, with the Workflow label and the filter on the Scans page and the links between scan and run; a publication that runs into an existing file fails while the scan stays Completed, and retrying it publishes without another scan; export and import; the application killed while a command sleeps, then Interrupted, *outcome unknown*, not run again, and the decision that follows; a stand-in scanner and bash, no real THOR needed; it runs on CI) and `scripts/e2e-workflows-real.mjs` (`THOR_DIR=<THOR folder with a usable license>`: the subdirectory example with real scans, and on macOS the image example with two disk images attached read-only with `hdiutil`, scanned, their reports published and detached again by the cleanup step). The engine itself is covered by `tests/workflow-*.test.ts`, with real shells and the simulated scanner.
+Workflows: `scripts/e2e-workflows.mjs` (a workflow built in the editor, Find folders, For each, THOR scan and Publish reports, started from the start dialog; one scan per folder, with the Workflow label and the filter on the Scans page and the links between scan and run; a publication that runs into an existing file fails while the scan stays Completed, and retrying it publishes without another scan; export and import; the application killed while a command sleeps, then Interrupted, *outcome unknown*, not run again, and the decision that follows; a stand-in scanner and bash, no real THOR needed; it runs on CI) and `scripts/e2e-workflows-real.mjs` (`THOR_DIR=<THOR folder with a usable license>`: the subdirectory example with real scans, and on macOS the image example with two disk images attached read-only with `hdiutil`, scanned, their reports published and detached again by the cleanup step). `scripts/capture-workflows.mjs` takes the workflow screenshots above from a real THOR run on the demo images of `scripts/make-demo-images.mjs`, and checks what THOR reports for each image (macOS, `THOR_DIR=<THOR folder with a usable license>`). The engine itself is covered by `tests/workflow-*.test.ts`, with real shells and the simulated scanner.
 
 Leaving while scans run: `scripts/e2e-quit.mjs` (closing the window and Quit both ask first; Keep open keeps the window and the scan, Cancel scans and exit stops THOR and then leaves; a stand-in scanner, no real THOR needed).
 
