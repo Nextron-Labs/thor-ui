@@ -326,6 +326,8 @@ export interface StepExec {
   effect?: { state: 'undone' | 'unknown'; by: string; at: string }
   /** What the person decided about an uncertain step. */
   resolution?: 'run-again' | 'treated-as-failed' | 'treated-as-done'
+  /** A cleanup step the person told to run although a command of its scope could not be confirmed to have ended. */
+  force?: boolean
 }
 
 export interface ItemRun {
@@ -341,6 +343,8 @@ export interface ItemRun {
   history: { round: number; steps: StepExec[]; cleanup: StepExec[] }[]
   startedAt?: string
   endedAt?: string
+  /** What the item becomes once its cleanup has run. */
+  closing?: 'completed' | 'failed' | 'skipped' | 'cancelled'
   /** A work folder that was not empty after cleanup and was left where it is (it may hold a mount point). */
   workDirLeft?: string
 }
@@ -380,6 +384,14 @@ export interface WorkflowRun {
   cleanup: StepExec[]
   /** What the person did after the start: retries, skips, decisions. */
   actions: { at: string; action: string; target?: string }[]
+  /** The workflow cleanup has been evaluated; it runs once per run. */
+  cleanupDone?: boolean
+}
+
+/** Where a step execution is: at the top level of the run, or in an item. */
+export interface ExecTarget {
+  item?: number
+  stepId: string
 }
 
 /** Shell availability on this computer, as main found it. */
@@ -418,3 +430,15 @@ export interface RunListEntry {
   scanIds: string[]
   outstanding: number
 }
+
+/** What a retry of a failed step would run. */
+export interface RetryPlan {
+  ok: boolean
+  /** 'direct': only the step (and what follows it); 'from': earlier steps run again first. */
+  mode?: 'direct' | 'from'
+  steps: { stepId: string; title: string; reason: string }[]
+  /** Why it cannot be retried. */
+  reason?: string
+}
+
+export type WorkflowActionResult = { ok: true } | { ok: false; error?: string; needSecrets?: string[] }

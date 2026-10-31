@@ -25,6 +25,14 @@ import { checkCustomFlags, findBinary, getThorInfo, importLicenseFile, killHelpe
 import { UPDATE_URL } from './update'
 import { cancelUtil, runThorUtil, utilRunning } from './util'
 import { cpuCores } from './usage'
+import { DefinitionService } from './workflows/definitions'
+import { WorkflowEngine } from './workflows/engine'
+import { detectShells } from './workflows/exec'
+import { runManagerScans } from './workflows/scans'
+import { WorkflowStore } from './workflows/store'
+import { EXAMPLES, exampleDefinition } from '../shared/workflow/examples'
+import type { ExecTarget, ParamValue } from '../shared/workflow/types'
+import { validateDefinition } from '../shared/workflow/validate'
 import windowIconFile from '../../build/icons/512x512.png?asset'
 
 const launch ={ platform: process.platform, execPath: process.execPath, env: process.env }
@@ -126,6 +134,7 @@ const real = (p: string) => {
 
 let win: BrowserWindow | null = null
 let runs: RunManager
+let workflows: WorkflowEngine | undefined
 
 /** Tells the page something. Once the window has been closed there is nobody to tell, and a closed window must not be touched. */
 function send(channel: string, ...args: unknown[]) {
@@ -164,22 +173,31 @@ function showNotification(n: ScanNotification): Promise<{ ok: boolean; error?: s
   })
 }
 
-/** Closing the window and quitting ask first while scans run (see quitGuard.ts). */
+/** Closing the window and quitting ask first while scans or workflows run (see quitGuard.ts). */
 const quitGuard = createQuitGuard({
-  activeCount: () => runs?.activeCount() ?? 0,
-  ask: async (active) => {
+  activeCount: () => (runs?.activeCount() ?? 0) + (workflows?.activeCount() ?? 0),
+  ask: async () => {
+    const scans = runs?.activeCount() ?? 0
+    const flows = workflows?.activeCount() ?? 0
+    const what = [scans ? plural(scans, 'scan') : '', flows ? plural(flows, 'workflow') : ''].filter(Boolean).join(' and ')
     const options = {
       type: 'warning' as const,
-      message: `${plural(active, 'scan')} ${active === 1 ? 'is' : 'are'} still running.`,
-      detail: 'Exiting cancels them; what they found so far is kept. Or keep the application open until they have finished.',
-      buttons: ['Keep open', 'Cancel scans and exit'],
+      message: `${what} ${scans + flows === 1 ? 'is' : 'are'} still running.`,
+      detail: flows
+        ? 'Exiting stops them: scans are cancelled (what they found so far is kept), commands are ended, and the cleanup steps of the workflows run before the application closes. Or keep the application open until they have finished.'
+        : 'Exiting cancels them; what they found so far is kept. Or keep the application open until they have finished.',
+      buttons: ['Keep open', flows ? 'Stop and exit' : 'Cancel scans and exit'],
       defaultId: 0,
       cancelId: 0
     }
     const r = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)
     return r.response === 1
   },
-  cancelAll: () => runs.cancelAll(),
+  cancelAll: () => {
+    // Workflows first: their scans are then cancelled as part of a stop, not from outside.
+    workflows?.stopAll('app-quit')
+    runs.cancelAll()
+  },
   exit: () => app.quit()
 })
 
@@ -262,6 +280,14 @@ app.whenReady().then(async () => {
   runs = new RunManager(() => settings, { command: process.env.THORLAB_NO_COMMAND !== '1' })
   runs.on('update', (s) => send('runs:update', s))
   await restoreRuns()
+  // Workflows after the scans: a scan step that was running is reconciled with what became of its scan.
+  const workflowStore = new WorkflowStore(path.join(app.getPath('userData'), 'workflows'), () => path.join(settings.resultsDir, 'workflow-runs'))
+  let shells = detectShells()
+  const engine = new WorkflowEngine({ store: workflowStore, scans: runManagerScans(runs, (draft, origin) => prepareScan(draft, settings, { origin })), shells: () => shells })
+  workflows = engine
+  const runProblems = engine.restore()
+  const definitions = new DefinitionService(workflowStore)
+  engine.on('update', (entry) => send('workflows:update', entry))
   if (process.platform === 'win32') app.setAppUserModelId('com.nextron-systems.thor-ui')
   const notifications = new NotificationTracker(() => settings.notifications, n => { void showNotification(n) })
   notifications.seed(runs.list())
@@ -429,6 +455,100 @@ app.whenReady().then(async () => {
     if (what === 'folder') return shell.openPath(s.config.outputDir)
     if (s.reportPath && fs.existsSync(s.reportPath)) return shell.openPath(s.reportPath)
   })
+
+  // ---- Workflows ----
+  const text = (v: unknown, max = 200) => (typeof v === 'string' ? v.slice(0, max) : '')
+  const target = (t: unknown): ExecTarget => {
+    const o = (t && typeof t === 'object' ? t : {}) as Record<string, unknown>
+    return { stepId: text(o.stepId), ...(Number.isInteger(o.item) ? { item: o.item as number } : {}) }
+  }
+  const strings = (v: unknown): Record<string, string> => Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).filter(([, x]) => typeof x === 'string')) as Record<string, string>
+  ipcMain.handle('workflows:list', () => {
+    const { entries, problems } = definitions.list(engine.list())
+    return { entries, problems: [...problems, ...runProblems] }
+  })
+  ipcMain.handle('workflows:get', (_e, id: unknown) => definitions.get(text(id)))
+  ipcMain.handle('workflows:save', (_e, def: unknown) => {
+    try {
+      const saved = definitions.save(def)
+      return { definition: saved, issues: validateDefinition(saved, { shells }) }
+    } catch (e: any) {
+      return { error: e?.message ?? String(e) }
+    }
+  })
+  ipcMain.handle('workflows:delete', (_e, id: unknown) => definitions.delete(text(id)))
+  ipcMain.handle('workflows:duplicate', (_e, id: unknown) => definitions.duplicate(text(id)))
+  ipcMain.handle('workflows:validate', (_e, def: unknown) => {
+    try {
+      return validateDefinition(definitions.check(def), { shells })
+    } catch (e: any) {
+      return [{ message: e?.message ?? String(e), severity: 'error' }]
+    }
+  })
+  ipcMain.handle('workflows:shells', (_e, refresh: unknown) => {
+    if (refresh === true) shells = detectShells()
+    return shells
+  })
+  ipcMain.handle('workflows:examples', () => EXAMPLES)
+  ipcMain.handle('workflows:fromExample', (_e, key: unknown) => (EXAMPLES.some((x) => x.key === key) ? exampleDefinition(key as (typeof EXAMPLES)[number]['key'], process.platform) : undefined))
+  ipcMain.handle('workflows:import', async () => {
+    const r = await dialog.showOpenDialog(win!, { title: 'Import a workflow', properties: ['openFile'], filters: [{ name: 'THOR UI workflow', extensions: ['json'] }] })
+    if (r.canceled || !r.filePaths[0]) return { cancelled: true }
+    try {
+      const st = fs.statSync(r.filePaths[0])
+      if (st.size > 5 * 1024 * 1024) throw new Error('This file is too large to be a workflow.')
+      return { definition: definitions.import(fs.readFileSync(r.filePaths[0], 'utf8')) }
+    } catch (e: any) {
+      return { error: e?.message ?? String(e) }
+    }
+  })
+  ipcMain.handle('workflows:export', async (_e, id: unknown) => {
+    const def = definitions.get(text(id))
+    if (!def) return { error: 'This workflow is not available.' }
+    const safe = def.name.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'workflow'
+    const r = await dialog.showSaveDialog(win!, { title: 'Export the workflow', defaultPath: `${safe}.thor-workflow.json`, filters: [{ name: 'THOR UI workflow', extensions: ['json'] }] })
+    if (r.canceled || !r.filePath) return { cancelled: true }
+    try {
+      fs.writeFileSync(r.filePath, JSON.stringify(def, null, 2) + '\n')
+      return { ok: true, path: r.filePath }
+    } catch (e: any) {
+      return { error: `The file could not be written (${e?.code ?? e?.message}).` }
+    }
+  })
+  ipcMain.handle('wfrun:start', (_e, id: unknown, params: unknown, secrets: unknown) => {
+    const def = definitions.get(text(id))
+    if (!def) return { issues: [{ message: 'This workflow is not available. Save it first.', severity: 'error' }] }
+    const r = engine.start(def, (params && typeof params === 'object' ? params : {}) as Record<string, ParamValue>, strings(secrets))
+    return 'run' in r ? { runId: r.run.id } : r
+  })
+  ipcMain.handle('wfrun:list', () => engine.list())
+  ipcMain.handle('wfrun:get', (_e, id: unknown) => engine.get(text(id)))
+  ipcMain.handle('wfrun:pause', (_e, id: unknown) => engine.pause(text(id)))
+  ipcMain.handle('wfrun:resume', (_e, id: unknown, secrets: unknown) => engine.resume(text(id), strings(secrets)))
+  ipcMain.handle('wfrun:stop', (_e, id: unknown) => engine.stop(text(id)))
+  ipcMain.handle('wfrun:retryPlan', (_e, id: unknown, t: unknown) => engine.retryPlan(text(id), target(t)))
+  ipcMain.handle('wfrun:retry', (_e, id: unknown, t: unknown, secrets: unknown) => engine.retry(text(id), target(t), strings(secrets)))
+  ipcMain.handle('wfrun:skipItem', (_e, id: unknown, index: unknown) => engine.skipItem(text(id), Number(index)))
+  ipcMain.handle('wfrun:chooseItems', (_e, id: unknown, indexes: unknown) => engine.chooseItems(text(id), Array.isArray(indexes) ? indexes.filter((i): i is number => Number.isInteger(i)) : []))
+  ipcMain.handle('wfrun:resolve', (_e, id: unknown, t: unknown, decision: unknown) =>
+    decision === 'run-again' || decision === 'treated-as-failed' || decision === 'treated-as-done' ? engine.resolve(text(id), target(t), decision) : { ok: false, error: 'Unknown decision.' }
+  )
+  ipcMain.handle('wfrun:runAnyway', (_e, id: unknown, t: unknown) => engine.runCleanupAnyway(text(id), target(t)))
+  // Files are named by the run and a path inside its folder; the engine refuses anything outside it.
+  ipcMain.handle('wfrun:openLog', (_e, id: unknown, rel: unknown) => {
+    const file = engine.runFile(text(id), text(rel, 1000))
+    return file ? shell.openPath(file) : 'This file is not available.'
+  })
+  ipcMain.handle('wfrun:openFolder', (_e, id: unknown, rel: unknown) => {
+    const view = engine.get(text(id))
+    if (!view) return
+    const dir = rel ? engine.runFile(text(id), text(rel, 1000)) : view.folder
+    if (dir) return shell.openPath(dir)
+  })
+  ipcMain.handle('wfrun:revealPublished', (_e, id: unknown, file: unknown) => {
+    if (engine.published(text(id), text(file, 4000))) shell.showItemInFolder(text(file, 4000))
+  })
+
   await createWindow()
   if (smoke) app.exit((await runSmokeTest(win!, smoke, { dataDir: portable?.dataDir })) ? 0 : 1)
 })
@@ -437,5 +557,5 @@ app.on('before-quit', (e) => {
   if (!quitGuard.allow()) e.preventDefault()
 })
 
-app.on('will-quit', () => { killHelpers(); sourceProbe.close() })
+app.on('will-quit', () => { workflows?.killAll(); killHelpers(); sourceProbe.close() })
 app.on('window-all-closed', () => app.quit())

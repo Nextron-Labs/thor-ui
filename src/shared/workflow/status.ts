@@ -1,0 +1,190 @@
+import { placedSteps } from './steps'
+import { isLoopExec, type ExecStatus, type ItemRun, type LoopExec, type RunListEntry, type RunStatus, type StepExec, type WorkflowRun } from './types'
+
+/**
+ * What a run's state is, worked out from its record each time instead of being kept beside it, so that it can never disagree with what
+ * the steps did. The engine stores the result in the run for lists; the run view works it out the same way.
+ */
+
+const ACTIVE_EXEC: ExecStatus[] = ['running', 'waiting', 'retry-wait']
+
+export interface ExecRef {
+  exec: StepExec
+  item?: ItemRun
+  cleanup: boolean
+}
+
+export function allExecs(run: WorkflowRun): ExecRef[] {
+  const out: ExecRef[] = []
+  for (const n of run.nodes) {
+    if (isLoopExec(n)) {
+      for (const item of n.items) {
+        for (const exec of item.steps) out.push({ exec, item, cleanup: false })
+        for (const exec of item.cleanup) out.push({ exec, item, cleanup: true })
+      }
+    } else out.push({ exec: n, cleanup: false })
+  }
+  for (const exec of run.cleanup) out.push({ exec, cleanup: true })
+  return out
+}
+
+export const loopOf = (run: WorkflowRun): LoopExec | undefined => run.nodes.find(isLoopExec)
+
+export function hasActiveWork(run: WorkflowRun): boolean {
+  if (allExecs(run).some((x) => ACTIVE_EXEC.includes(x.exec.status))) return true
+  return !!loopOf(run)?.items.some((i) => i.status === 'active' || i.status === 'cleaning-up')
+}
+
+/** Something waits for the person: an item after a failure, the choice of items, a top-level step after a failure. */
+export function needsAttention(run: WorkflowRun): boolean {
+  const loop = loopOf(run)
+  if (loop?.status === 'choosing') return true
+  if (loop?.items.some((i) => i.status === 'attention')) return true
+  return run.nodes.some((n) => !isLoopExec(n) && (n.attention || n.status === 'uncertain'))
+}
+
+export function finalStatus(run: WorkflowRun): RunStatus {
+  if (run.control.stop?.reason === 'user' || run.control.stop?.reason === 'app-quit') return 'stopped'
+  if (run.control.stop?.reason === 'policy') return 'failed'
+  if (run.nodes.some((n) => (isLoopExec(n) ? n.status === 'failed' : n.status === 'failed' || n.status === 'blocked' || n.status === 'uncertain'))) return 'failed'
+  if (loopOf(run)?.items.some((i) => i.status === 'failed' || i.status === 'skipped' || i.status === 'cancelled')) return 'completed-with-failures'
+  return 'completed'
+}
+
+export function deriveStatus(run: WorkflowRun): RunStatus {
+  if (run.interruptedAt) return 'interrupted'
+  if (hasActiveWork(run)) return run.control.stop ? 'stopping' : run.control.pause ? 'pausing' : 'running'
+  if (needsAttention(run)) return 'needs-attention'
+  if (run.endedAt) return finalStatus(run)
+  if (run.control.stop) return 'stopping'
+  if (run.control.pause) return 'paused'
+  return 'running'
+}
+
+export const isTerminal = (s: RunStatus) => s === 'completed' || s === 'completed-with-failures' || s === 'failed' || s === 'stopped'
+
+export interface ItemCounts {
+  total: number
+  completed: number
+  failed: number
+  skipped: number
+  cancelled: number
+  active: number
+  pending: number
+  attention: number
+  notRun: number
+}
+
+export function itemCounts(run: WorkflowRun): ItemCounts | undefined {
+  const loop = loopOf(run)
+  if (!loop || !loop.collectedAt) return undefined
+  const c: ItemCounts = { total: loop.items.length, completed: 0, failed: 0, skipped: 0, cancelled: 0, active: 0, pending: 0, attention: 0, notRun: 0 }
+  for (const i of loop.items) {
+    if (i.status === 'completed') c.completed++
+    else if (i.status === 'failed') c.failed++
+    else if (i.status === 'skipped') c.skipped++
+    else if (i.status === 'cancelled') c.cancelled++
+    else if (i.status === 'active' || i.status === 'cleaning-up') c.active++
+    else if (i.status === 'attention') c.attention++
+    else if (i.status === 'not-run') c.notRun++
+    else c.pending++
+  }
+  return c
+}
+
+export type OutstandingKind = 'cleanup' | 'attention' | 'uncertain' | 'choose-items' | 'failed-step' | 'work-dir' | 'interrupted'
+export type OutstandingAction = 'retry' | 'skip-item' | 'stop' | 'run-anyway' | 'run-again' | 'treat-failed' | 'treat-done' | 'choose-items' | 'continue' | 'open-folder'
+
+export interface Outstanding {
+  key: string
+  kind: OutstandingKind
+  item?: number
+  stepId?: string
+  title: string
+  message: string
+  actions: OutstandingAction[]
+}
+
+const titleOf = (run: WorkflowRun, stepId: string) => placedSteps(run.definition).find((p) => p.step.id === stepId)?.step.title ?? 'A step'
+
+/**
+ * What is left for the person: cleanup that failed or could not run, decisions the run waits for, steps whose outcome is not known, failed
+ * steps that can be tried again, work folders left in place.
+ */
+export function outstanding(run: WorkflowRun): Outstanding[] {
+  const out: Outstanding[] = []
+  const status = deriveStatus(run)
+  const active = hasActiveWork(run)
+  if (run.interruptedAt) out.push({ key: 'interrupted', kind: 'interrupted', title: 'THOR UI ended during this run', message: 'Work that was in progress is marked below. Nothing is run again by itself: continue the run when you have checked it.', actions: ['continue', 'stop'] })
+  const loop = loopOf(run)
+  if (loop?.status === 'choosing') out.push({ key: 'choose', kind: 'choose-items', title: 'Choose the items to process', message: `${loop.items.length} items were found. The run continues with the ones you choose.`, actions: ['choose-items', 'stop'] })
+  for (const { exec, item, cleanup } of allExecs(run)) {
+    const where = item ? ` (${item.label})` : ''
+    const key = `${item?.index ?? 'run'}:${exec.stepId}`
+    const title = titleOf(run, exec.stepId) + where
+    if (exec.status === 'uncertain' && !active) {
+      out.push({ key, kind: 'uncertain', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'It is not known what this step did.', actions: cleanup ? ['retry', 'treat-done'] : ['run-again', 'treat-failed', 'treat-done'] })
+    } else if (cleanup && (exec.status === 'failed' || exec.status === 'blocked')) {
+      const termination = exec.status === 'blocked' && exec.reason?.includes('could not be confirmed')
+      out.push({ key, kind: 'cleanup', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The cleanup step failed.', actions: termination ? ['run-anyway'] : ['retry'] })
+    } else if (exec.attention) {
+      out.push({ key, kind: 'attention', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The step failed.', actions: item ? ['retry', 'skip-item', 'stop'] : ['retry', 'stop'] })
+    } else if (!cleanup && !active && isTerminal(status) && (exec.status === 'failed' || exec.status === 'blocked')) {
+      out.push({ key, kind: 'failed-step', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The step failed.', actions: ['retry'] })
+    }
+  }
+  for (const item of loop?.items ?? []) {
+    if (item.workDirLeft) out.push({ key: `work:${item.index}`, kind: 'work-dir', item: item.index, title: `Work folder of ${item.label}`, message: `It was not empty after the cleanup, so it was left in place (it may still hold a mount point): ${item.workDirLeft}`, actions: ['open-folder'] })
+  }
+  return out
+}
+
+/** Scans a run started, oldest first. */
+export function scanIdsOf(run: WorkflowRun): string[] {
+  const ids: string[] = []
+  // Steps carried over into a new round keep their attempts, so a scan can appear twice.
+  const add = (e: StepExec) => e.attempts.forEach((a) => a.scan && !ids.includes(a.scan.id) && ids.push(a.scan.id))
+  for (const n of run.nodes) {
+    if (!isLoopExec(n)) add(n)
+    else for (const i of n.items) [...i.history.flatMap((h) => h.steps), ...i.steps].forEach(add)
+  }
+  return ids
+}
+
+export function listEntry(run: WorkflowRun): RunListEntry {
+  const c = itemCounts(run)
+  return {
+    id: run.id,
+    workflowId: run.definition.id,
+    name: run.definition.name,
+    status: deriveStatus(run),
+    createdAt: run.createdAt,
+    endedAt: run.endedAt,
+    items: c && { total: c.total, completed: c.completed, failed: c.failed, skipped: c.skipped, active: c.active, pending: c.pending },
+    scanIds: scanIdsOf(run),
+    outstanding: outstanding(run).filter((o) => o.kind !== 'interrupted').length
+  }
+}
+
+export const RUN_STATUS_LABEL: Record<RunStatus, string> = {
+  running: 'Running',
+  pausing: 'Pausing',
+  paused: 'Paused',
+  'needs-attention': 'Needs attention',
+  stopping: 'Stopping',
+  completed: 'Completed',
+  'completed-with-failures': 'Completed with failures',
+  failed: 'Failed',
+  stopped: 'Stopped',
+  interrupted: 'Interrupted'
+}
+
+/** A run as the run view gets it. */
+export interface RunView {
+  run: WorkflowRun
+  folder: string
+  outstanding: Outstanding[]
+  saveError?: string
+  /** Secret parameters the run needs to continue that are not known (they are not kept when THOR UI ends). */
+  missingSecrets: string[]
+}

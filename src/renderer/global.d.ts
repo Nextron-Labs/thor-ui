@@ -30,6 +30,9 @@ import type {
   ValidationIssue,
   WorkersSnapshot
 } from '../shared/types'
+import type { ExampleInfo } from '../shared/workflow/examples'
+import type { RunView } from '../shared/workflow/status'
+import type { ExecTarget, ParamValue, RetryPlan, RunListEntry, ShellInfo, WorkflowActionResult, WorkflowDefinition, WorkflowIssue, WorkflowListEntry } from '../shared/workflow/types'
 
 export interface LabApi {
   testNotification(): Promise<{ ok: boolean; error?: string }>
@@ -98,6 +101,40 @@ export interface LabApi {
   /** Free space in bytes where a folder is (or would be created); undefined when it cannot be determined. */
   freeSpace(dir: string): Promise<number | undefined>
   onUpdate(cb: (s: RunSummary) => void): () => void
+  // ---- Workflows ----
+  /** Saved workflows with their last run, and files that could not be read. */
+  workflows(): Promise<{ entries: WorkflowListEntry[]; problems: string[] }>
+  workflow(id: string): Promise<WorkflowDefinition | undefined>
+  saveWorkflow(def: WorkflowDefinition): Promise<{ definition?: WorkflowDefinition; issues?: WorkflowIssue[]; error?: string }>
+  deleteWorkflow(id: string): Promise<void>
+  duplicateWorkflow(id: string): Promise<WorkflowDefinition | undefined>
+  validateWorkflow(def: WorkflowDefinition): Promise<WorkflowIssue[]>
+  /** The shells of this computer; `refresh` looks again (after one was installed). */
+  shells(refresh?: boolean): Promise<ShellInfo[]>
+  workflowExamples(): Promise<ExampleInfo[]>
+  /** A new, unsaved definition from an example, for this platform. */
+  workflowFromExample(key: string): Promise<WorkflowDefinition | undefined>
+  importWorkflow(): Promise<{ definition?: WorkflowDefinition; error?: string; cancelled?: boolean }>
+  exportWorkflow(id: string): Promise<{ ok?: boolean; path?: string; error?: string; cancelled?: boolean }>
+  startWorkflow(id: string, params: Record<string, ParamValue>, secrets: Record<string, string>): Promise<{ runId?: string; issues?: WorkflowIssue[] }>
+  workflowRuns(): Promise<RunListEntry[]>
+  workflowRun(id: string): Promise<RunView | undefined>
+  pauseWorkflowRun(id: string): Promise<WorkflowActionResult>
+  resumeWorkflowRun(id: string, secrets?: Record<string, string>): Promise<WorkflowActionResult>
+  stopWorkflowRun(id: string): Promise<WorkflowActionResult>
+  retryPlan(id: string, target: ExecTarget): Promise<RetryPlan>
+  retryStep(id: string, target: ExecTarget, secrets?: Record<string, string>): Promise<WorkflowActionResult>
+  skipItem(id: string, index: number): Promise<WorkflowActionResult>
+  chooseItems(id: string, indexes: number[]): Promise<WorkflowActionResult>
+  resolveStep(id: string, target: ExecTarget, decision: 'run-again' | 'treated-as-failed' | 'treated-as-done'): Promise<WorkflowActionResult>
+  runCleanupAnyway(id: string, target: ExecTarget): Promise<WorkflowActionResult>
+  /** Opens a file of the run (an attempt's output) by its path inside the run folder. Resolves with an error text when it cannot. */
+  openRunLog(id: string, rel: string): Promise<string | undefined>
+  /** Opens the run folder, or a folder inside it. */
+  openRunFolder(id: string, rel?: string): Promise<void>
+  /** Shows a file the run published in its folder. */
+  revealPublished(id: string, file: string): Promise<void>
+  onWorkflowUpdate(cb: (e: RunListEntry) => void): () => void
 }
 
 declare global {

@@ -56,6 +56,37 @@ contextBridge.exposeInMainWorld('lab', {
   archive: (id: string, on: boolean) => call('run:archive', id, on),
   folderBytes: (id: string) => call('run:folderBytes', id),
   remove: (id: string) => call('run:delete', id),
+  workflows: () => call('workflows:list'),
+  workflow: (id: string) => call('workflows:get', id),
+  saveWorkflow: (def: unknown) => call('workflows:save', def),
+  deleteWorkflow: (id: string) => call('workflows:delete', id),
+  duplicateWorkflow: (id: string) => call('workflows:duplicate', id),
+  validateWorkflow: (def: unknown) => call('workflows:validate', def),
+  shells: (refresh?: boolean) => call('workflows:shells', refresh),
+  workflowExamples: () => call('workflows:examples'),
+  workflowFromExample: (key: string) => call('workflows:fromExample', key),
+  importWorkflow: () => call('workflows:import'),
+  exportWorkflow: (id: string) => call('workflows:export', id),
+  startWorkflow: (id: string, params: unknown, secrets: unknown) => call('wfrun:start', id, params, secrets),
+  workflowRuns: () => call('wfrun:list'),
+  workflowRun: (id: string) => call('wfrun:get', id),
+  pauseWorkflowRun: (id: string) => call('wfrun:pause', id),
+  resumeWorkflowRun: (id: string, secrets?: unknown) => call('wfrun:resume', id, secrets),
+  stopWorkflowRun: (id: string) => call('wfrun:stop', id),
+  retryPlan: (id: string, target: unknown) => call('wfrun:retryPlan', id, target),
+  retryStep: (id: string, target: unknown, secrets?: unknown) => call('wfrun:retry', id, target, secrets),
+  skipItem: (id: string, index: number) => call('wfrun:skipItem', id, index),
+  chooseItems: (id: string, indexes: number[]) => call('wfrun:chooseItems', id, indexes),
+  resolveStep: (id: string, target: unknown, decision: string) => call('wfrun:resolve', id, target, decision),
+  runCleanupAnyway: (id: string, target: unknown) => call('wfrun:runAnyway', id, target),
+  openRunLog: (id: string, rel: string) => call('wfrun:openLog', id, rel),
+  openRunFolder: (id: string, rel?: string) => call('wfrun:openFolder', id, rel),
+  revealPublished: (id: string, file: string) => call('wfrun:revealPublished', id, file),
+  onWorkflowUpdate: (cb: (e: unknown) => void) => {
+    const h = (_: unknown, e: unknown) => cb(e)
+    ipcRenderer.on('workflows:update', h)
+    return () => ipcRenderer.removeListener('workflows:update', h)
+  },
   onUtilProgress: (cb: (line: string) => void) => {
     const h = (_: unknown, l: string) => cb(l)
     ipcRenderer.on('util:progress', h)
