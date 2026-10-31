@@ -697,6 +697,8 @@ export class WorkflowEngine extends EventEmitter {
         switch (r.kind) {
           case 'succeeded':
             attempt.outcome = 'succeeded'
+            // Lists can be long: the attempt keeps how many there were, the step its result.
+            if (!attempt.outputs && typeof r.outputs.count === 'string') attempt.outputs = { count: r.outputs.count }
             exec.status = 'succeeded'
             exec.outputs = r.outputs
             return 'succeeded'

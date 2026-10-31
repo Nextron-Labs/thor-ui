@@ -1,9 +1,9 @@
-import { Archive, ArchiveRestore, ChevronRight, CircleAlert, CircleCheck, CircleX, FolderOpen, Plus, Radar, Settings as SettingsIcon, Trash2, X } from 'lucide-react'
+import { Archive, ArchiveRestore, ChevronRight, CircleAlert, CircleCheck, CircleX, FolderOpen, Plus, Radar, Settings as SettingsIcon, Trash2, Workflow, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { formatBytes, formatMiB, formatShortDateTime, formatThreads, plural } from '../../shared/format'
 import type { RunSummary } from '../../shared/types'
 import { useNow } from '../lib/hooks'
-import { hrefFor } from '../lib/router'
+import { hrefFor, navigate } from '../lib/router'
 import { elapsedText, isActive, isFinished, mappingText, matchesFilter, type StateFilter } from '../lib/runs'
 import { barPercent, filesText, hasTotal, percentText, scanStep } from '../lib/progress'
 import { useLab } from '../lib/store'
@@ -81,8 +81,11 @@ function ResourceCell({ run }: { run: RunSummary }) {
 /** "WKS007 (23 Oct, 11:43)": a host is often scanned more than once, so the time tells the scans apart. */
 const scanName = (r: RunSummary) => `${r.config.sourceHostname} (${formatShortDateTime(r.startedAt ?? r.config.createdAt)})`
 
-export function ScansPage() {
-  const { runs, scanner, reloadRuns } = useLab()
+export function ScansPage({ workflowRun }: { workflowRun?: string }) {
+  const { runs: allRuns, scanner, reloadRuns } = useLab()
+  // Scans of one workflow run, when the page was opened for one (from the run, or with the filter below).
+  const runs = workflowRun ? allRuns.filter((r) => r.config.origin?.workflowRunId === workflowRun) : allRuns
+  const origins = [...new Map(allRuns.filter((r) => r.config.origin).map((r) => [r.config.origin!.workflowRunId, r])).values()]
   const [filter, setFilter] = useState<StateFilter>('all')
   const [confirm, setConfirm] = useState<RunSummary | null>(null)
   const [removing, setRemoving] = useState<RunSummary | null>(null)
@@ -117,7 +120,7 @@ export function ScansPage() {
     </p>
   )
 
-  if (runs.length === 0) {
+  if (allRuns.length === 0) {
     const ready = !!scanner?.ok
     return (
       <div className="page">
@@ -164,12 +167,40 @@ export function ScansPage() {
             { value: 'archived', label: 'Archived', count: count('archived') }
           ]}
         />
+        {origins.length > 0 && (
+          <label className="scans__wfrun">
+            <span className="sr-only">Show the scans of a workflow run</span>
+            <select className="select select--sm" value={workflowRun ?? ''} onChange={(e) => navigate({ name: 'scans', ...(e.target.value ? { workflowRun: e.target.value } : {}) })}>
+              <option value="">All scans</option>
+              {origins.map((r) => (
+                <option key={r.config.origin!.workflowRunId} value={r.config.origin!.workflowRunId}>
+                  Workflow run: {r.config.origin!.workflowName} ({formatShortDateTime(r.config.createdAt)})
+                </option>
+              ))}
+              {workflowRun && !origins.some((r) => r.config.origin!.workflowRunId === workflowRun) && <option value={workflowRun}>Workflow run {workflowRun}</option>}
+            </select>
+          </label>
+        )}
       </div>
+      {workflowRun && (
+        <p className="notice-line" role="status">
+          <Ic as={Workflow} size={16} />
+          <span>
+            Showing the {plural(runs.length, 'scan')} of the workflow run{runs[0]?.config.origin ? ` “${runs[0].config.origin.workflowName}”` : ''}.
+          </span>
+          <a href={hrefFor({ name: 'workflow-run', id: workflowRun })}>Open the run</a>
+          <a href={hrefFor({ name: 'scans' })}>Show all scans</a>
+        </p>
+      )}
       {doneLine}
       <FreeLicenseNotice />
       {runs.some((r) => isActive(r.state) || r.state === 'Queued') && <CpuBudget />}
       {shown.length === 0 ? (
-        filter === 'all' ? (
+        workflowRun && runs.length === 0 ? (
+          <EmptyState icon={Workflow} title="No scans of this workflow run" actions={<LinkButton href={hrefFor({ name: 'scans' })}>Show all scans</LinkButton>}>
+            The run has not started a scan yet, or its scans were deleted.
+          </EmptyState>
+        ) : filter === 'all' ? (
           <EmptyState icon={Archive} title="All scans are archived" actions={<Button onClick={() => setFilter('archived')}>Show archived scans</Button>} />
         ) : (
           <EmptyState icon={Radar} title={filter === 'archived' ? 'No archived scans' : 'No scans in this state'} actions={<Button onClick={() => setFilter('all')}>Show all scans</Button>}>
@@ -227,6 +258,18 @@ export function ScansPage() {
                       <span className="scanmeta__sep"> · </span>
                       <span className="mono scanmeta__id">{c.id}</span>
                     </div>
+                    {c.origin && (
+                      <div className="meta scans__origin">
+                        <span className="badge badge--outline">Workflow</span>
+                        <a
+                          href={hrefFor({ name: 'workflow-run', id: c.origin.workflowRunId, ...(c.origin.itemIndex !== undefined ? { item: c.origin.itemIndex } : {}) })}
+                          title={`Started by the step “${c.origin.stepTitle}” of the workflow “${c.origin.workflowName}”`}
+                        >
+                          {c.origin.workflowName}
+                          {c.origin.itemLabel !== undefined && ` · ${c.origin.itemLabel}`}
+                        </a>
+                      </div>
+                    )}
                   </td>
                   <td>
                     <PathText value={c.roots[0]?.path ?? ''} className="mono" />

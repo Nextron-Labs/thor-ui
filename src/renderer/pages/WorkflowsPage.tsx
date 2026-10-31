@@ -1,0 +1,300 @@
+import { ChevronRight, CircleCheck, CircleX, Copy, Download, FileUp, Pencil, Play, Plus, Trash2, Workflow, X } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { formatShortDateTime, plural } from '../../shared/format'
+import type { ExampleInfo } from '../../shared/workflow/examples'
+import type { RunListEntry, WorkflowDefinition, WorkflowListEntry } from '../../shared/workflow/types'
+import { cleanError } from '../lib/hooks'
+import { hrefFor, navigate } from '../lib/router'
+import { RUN_STATUS, useWorkflowRuns } from '../lib/workflows'
+import { Banner } from '../ui/Banner'
+import { Button, LinkButton } from '../ui/Button'
+import { ConfirmDialog } from '../ui/Dialog'
+import { EmptyState } from '../ui/EmptyState'
+import { Ic } from '../ui/Ic'
+import { StartDialog } from './workflow/StartDialog'
+
+export function RunStatusBadge({ status }: { status: RunListEntry['status'] }) {
+  const s = RUN_STATUS[status]
+  return (
+    <span className={`badge ${s.tone ? `badge--${s.tone}` : ''}`}>
+      <Ic as={s.icon} size={14} className={s.spin ? 'spinner' : ''} />
+      {s.label}
+    </span>
+  )
+}
+
+/** "12 of 40 items completed" when the run goes through items; what can be said without one otherwise. */
+export function progressText(r: RunListEntry): string {
+  if (!r.items) return r.scanIds.length ? plural(r.scanIds.length, 'scan') : 'No items'
+  const parts = [`${r.items.completed} of ${plural(r.items.total, 'item')} completed`]
+  if (r.items.failed) parts.push(`${r.items.failed} failed`)
+  if (r.items.skipped) parts.push(`${r.items.skipped} skipped`)
+  if (r.items.active) parts.push(`${r.items.active} active`)
+  return parts.join(' · ')
+}
+
+export function WorkflowsPage() {
+  const [list, setList] = useState<{ entries: WorkflowListEntry[]; problems: string[] }>()
+  const [examples, setExamples] = useState<ExampleInfo[]>([])
+  const [showExamples, setShowExamples] = useState(false)
+  const [starting, setStarting] = useState<WorkflowDefinition | null>(null)
+  const [deleting, setDeleting] = useState<WorkflowDefinition | null>(null)
+  const [done, setDone] = useState<{ text: string; tone?: 'err' } | null>(null)
+  const { runs } = useWorkflowRuns()
+  const [only, setOnly] = useState<string>()
+
+  const reload = useCallback(async () => setList(await window.lab.workflows()), [])
+  useEffect(() => {
+    void reload()
+    void window.lab.workflowExamples().then(setExamples)
+  }, [reload])
+  // A run ending changes the "last run" of its workflow.
+  useEffect(() => {
+    void reload()
+  }, [runs.length, reload])
+
+  const act = async (work: () => Promise<string | undefined>) => {
+    try {
+      const text = await work()
+      if (text) setDone({ text })
+    } catch (e) {
+      setDone({ text: cleanError(e), tone: 'err' })
+    }
+    void reload()
+  }
+
+  const importOne = () =>
+    act(async () => {
+      const r = await window.lab.importWorkflow()
+      if (r.cancelled) return
+      if (r.error) throw new Error(r.error)
+      return `Imported “${r.definition!.name}”.`
+    })
+
+  const exportOne = (def: WorkflowDefinition) =>
+    act(async () => {
+      const r = await window.lab.exportWorkflow(def.id)
+      if (r.cancelled) return
+      if (r.error) throw new Error(r.error)
+      return `Exported “${def.name}” to ${r.path}.`
+    })
+
+  const duplicate = (def: WorkflowDefinition) =>
+    act(async () => {
+      const copy = await window.lab.duplicateWorkflow(def.id)
+      return copy ? `Saved a copy as “${copy.name}”.` : undefined
+    })
+
+  const shownRuns = only ? runs.filter((r) => r.workflowId === only) : runs
+  const entries = list?.entries ?? []
+
+  return (
+    <div className="page workflows">
+      <div className="page-head">
+        <h1 className="h1">Workflows</h1>
+        <Button icon={FileUp} onClick={() => void importOne()}>
+          Import
+        </Button>
+        <Button onClick={() => setShowExamples((v) => !v)} aria-expanded={showExamples}>
+          New from example
+        </Button>
+        <LinkButton variant="primary" icon={Plus} href={hrefFor({ name: 'workflow', id: 'new' })}>
+          New workflow
+        </LinkButton>
+      </div>
+      {done && (
+        <p className="notice-line" role="status">
+          <Ic as={done.tone === 'err' ? CircleX : CircleCheck} size={16} className={done.tone === 'err' ? 'status--err' : 'status--ok'} />
+          <span>{done.text}</span>
+          <Button variant="ghost" size="sm" iconOnly icon={X} aria-label="Close this message" title="Close" onClick={() => setDone(null)} />
+        </p>
+      )}
+      {list?.problems.map((p) => (
+        <Banner key={p} tone="warning" title="A saved workflow or run could not be read">
+          {p}
+        </Banner>
+      ))}
+      {showExamples && (
+        <div className="wf-examples" role="list" aria-label="Examples">
+          {examples.map((e) => (
+            <div key={e.key} className="wf-example" role="listitem">
+              <div>
+                <div className="wf-example__name">{e.name}</div>
+                <div className="meta">{e.description}</div>
+              </div>
+              <LinkButton size="sm" href={hrefFor({ name: 'workflow', id: `example-${e.key}` })}>
+                Use this example
+              </LinkButton>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <section className="wf-section" aria-labelledby="wf-saved">
+        <h2 className="h2" id="wf-saved">
+          Saved workflows
+        </h2>
+        {list && entries.length === 0 ? (
+          <EmptyState icon={Workflow} title="No workflows yet" actions={<LinkButton variant="primary" icon={Plus} href={hrefFor({ name: 'workflow', id: 'new' })}>New workflow</LinkButton>}>
+            A workflow repeats the same steps for many targets: find them, prepare each with your own commands, scan it with THOR and copy the reports. Start from an example to see how.
+          </EmptyState>
+        ) : (
+          <table className="table">
+            <caption className="sr-only">Saved workflows</caption>
+            <colgroup>
+              <col />
+              <col className="wf-col-steps" />
+              <col className="wf-col-last" />
+              <col className="wf-col-actions" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col">Workflow</th>
+                <th scope="col">Steps</th>
+                <th scope="col">Last run</th>
+                <th scope="col">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map(({ definition: d, lastRun }) => {
+                const loop = d.steps.find((n) => n.kind === 'for-each')
+                const count = d.steps.reduce((n, s) => n + (s.kind === 'for-each' ? s.steps.length + s.cleanup.length : 1), 0) + d.cleanup.length
+                return (
+                  <tr key={d.id}>
+                    <td>
+                      <a className="cell-name" href={hrefFor({ name: 'workflow', id: d.id })}>
+                        {d.name}
+                      </a>
+                      {d.description && <div className="meta wf-desc">{d.description}</div>}
+                    </td>
+                    <td className="muted">
+                      {plural(count, 'step')}
+                      {loop && <div className="meta">For each item</div>}
+                    </td>
+                    <td>
+                      {lastRun ? (
+                        <a href={hrefFor({ name: 'workflow-run', id: lastRun.id })} className="wf-lastrun">
+                          <RunStatusBadge status={lastRun.status} />
+                          <span className="meta">{formatShortDateTime(lastRun.createdAt)}</span>
+                        </a>
+                      ) : (
+                        <span className="faint">Never run</span>
+                      )}
+                    </td>
+                    <td>
+                      <div className="actions">
+                        <Button variant="ghost" size="sm" iconOnly icon={Trash2} aria-label={`Delete workflow ${d.name}`} title="Delete the workflow (its runs are kept)" onClick={() => setDeleting(d)} />
+                        <Button variant="ghost" size="sm" iconOnly icon={Download} aria-label={`Export workflow ${d.name}`} title="Export to a file" onClick={() => void exportOne(d)} />
+                        <Button variant="ghost" size="sm" iconOnly icon={Copy} aria-label={`Duplicate workflow ${d.name}`} title="Duplicate" onClick={() => void duplicate(d)} />
+                        <LinkButton variant="ghost" size="sm" iconOnly icon={Pencil} aria-label={`Edit workflow ${d.name}`} title="Edit" href={hrefFor({ name: 'workflow', id: d.id })} />
+                        <Button size="sm" icon={Play} aria-label={`Start workflow ${d.name}`} onClick={() => setStarting(d)}>
+                          Start
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      <section className="wf-section" aria-labelledby="wf-history">
+        <div className="wf-section__head">
+          <h2 className="h2" id="wf-history">
+            Run history
+          </h2>
+          {entries.length > 0 && runs.length > 0 && (
+            <label className="wf-only">
+              <span className="sr-only">Show the runs of</span>
+              <select className="select select--sm" value={only ?? ''} onChange={(e) => setOnly(e.target.value || undefined)}>
+                <option value="">All workflows</option>
+                {entries.map((e) => (
+                  <option key={e.definition.id} value={e.definition.id}>
+                    {e.definition.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+        </div>
+        {shownRuns.length === 0 ? (
+          <p className="muted">{runs.length ? 'This workflow has not been run yet.' : 'Runs appear here once a workflow has been started. They are kept with the scan results.'}</p>
+        ) : (
+          <table className="table">
+            <caption className="sr-only">Run history</caption>
+            <colgroup>
+              <col />
+              <col className="wf-col-status" />
+              <col />
+              <col className="wf-col-scans" />
+              <col className="wf-col-open" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th scope="col">Run</th>
+                <th scope="col">Status</th>
+                <th scope="col">Progress</th>
+                <th scope="col">Scans</th>
+                <th scope="col">
+                  <span className="sr-only">Actions</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {shownRuns.map((r) => (
+                <tr key={r.id}>
+                  <td>
+                    <a className="cell-name" href={hrefFor({ name: 'workflow-run', id: r.id })}>
+                      {r.name}
+                    </a>
+                    <div className="meta">
+                      {formatShortDateTime(r.createdAt)} · <span className="mono">{r.id}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <div className="wf-statuscell">
+                      <RunStatusBadge status={r.status} />
+                      {r.outstanding > 0 && <span className="meta status--warn">{plural(r.outstanding, 'open action')}</span>}
+                    </div>
+                  </td>
+                  <td className="muted">{progressText(r)}</td>
+                  <td>{r.scanIds.length ? <a href={hrefFor({ name: 'scans', workflowRun: r.id })}>{plural(r.scanIds.length, 'scan')}</a> : <span className="faint">–</span>}</td>
+                  <td>
+                    <LinkButton size="sm" href={hrefFor({ name: 'workflow-run', id: r.id })} aria-label={`Open run ${r.name} (${formatShortDateTime(r.createdAt)})`}>
+                      Open
+                      <Ic as={ChevronRight} />
+                    </LinkButton>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+
+      {starting && <StartDialog definition={starting} onClose={() => setStarting(null)} onStarted={(id) => navigate({ name: 'workflow-run', id })} />}
+      {deleting && (
+        <ConfirmDialog
+          title={`Delete the workflow “${deleting.name}”?`}
+          confirmLabel="Delete workflow"
+          cancelLabel="Keep it"
+          onClose={() => setDeleting(null)}
+          onConfirm={() => {
+            const d = deleting
+            setDeleting(null)
+            void act(async () => {
+              await window.lab.deleteWorkflow(d.id)
+              return `Deleted “${d.name}”. Its runs and their scans are kept.`
+            })
+          }}
+        >
+          The workflow is removed from this list. Its runs stay in the run history, each with the steps it was started with, and their scans stay in Scans.
+        </ConfirmDialog>
+      )}
+    </div>
+  )
+}

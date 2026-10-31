@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, Ban, ChevronRight, CircleAlert, CircleCheck, CircleX, Clock, Cpu, FileText, FolderOpen, HardDrive, LoaderCircle, MemoryStick, Radar, Trash2, Unplug, X, type LucideIcon } from 'lucide-react'
+import { Archive, ArchiveRestore, Ban, ChevronRight, CircleAlert, CircleCheck, CircleX, Clock, Cpu, FileText, FolderOpen, HardDrive, LoaderCircle, MemoryStick, Radar, Trash2, Unplug, Workflow, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { formatCount, formatDuration, formatMiB, formatThreads, plural } from '../../shared/format'
 import { paceOf } from '../../shared/workers'
@@ -100,6 +100,7 @@ export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: Run
           <StateBadge state={run.state} />
           {run.partial && !active && <PartialBadge />}
           {run.archivedAt && <ArchivedBadge />}
+          {c.origin && <span className="badge badge--outline">Workflow</span>}
           <div className="runhead__actions">
             <Button size="sm" icon={FolderOpen} onClick={() => window.lab.open(id, 'folder')}>
               Open results folder
@@ -153,6 +154,19 @@ export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: Run
           {run.startedAt && <span className="runmeta__item num">Elapsed {elapsedText(run, now)}</span>}
           <span className="runmeta__item">{run.startedAt ? 'Started' : 'Queued'} {formatShortDateTime(run.startedAt ?? c.createdAt)}</span>
           <span className="runmeta__item mono">{c.id}</span>
+          {c.origin && (
+            <a
+              className="runmeta__item runmeta__link"
+              href={hrefFor({ name: 'workflow-run', id: c.origin.workflowRunId, ...(c.origin.itemIndex !== undefined ? { item: c.origin.itemIndex } : {}) })}
+              title={`Started by the step “${c.origin.stepTitle}” of the workflow “${c.origin.workflowName}”. Open the workflow run.`}
+            >
+              <Ic as={Workflow} size={14} />
+              <span>
+                Workflow run {c.origin.workflowName}
+                {c.origin.itemLabel !== undefined && ` · item ${c.origin.itemLabel}`}
+              </span>
+            </a>
+          )}
           {active && (
             <a className="runmeta__item runmeta__link" href={href('activity')} title="What the threads are doing, and CPU and memory of this scan">
               <Ic as={Cpu} size={14} />
