@@ -25,6 +25,7 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
 - **Know where the scan stands.** Progress, elapsed time, findings counts and scan issues at a glance, for every scan.
 - **Control the CPU of running scans.** THOR fixes the number of threads at start. The app gives all scans one shared CPU budget that you can change while they run.
 - **Rescue a scan instead of restarting it.** When one thread is stuck on a huge or pathological file, skip just that element and let the rest of the scan carry on.
+- **Many targets, one workflow.** A workflow finds the targets (files, folders, a host list), prepares each one with your own commands, scans it with THOR, publishes the reports and cleans up, with retries, pause and stop, and a record of every step ([details](#workflows)).
 - **No command line to assemble.** A form builds the THOR call, including the path mapping of a mounted image back to `C:\` or `/`, checks it before the start, and shows the exact command it ran. Flags the form does not cover go under Settings → Advanced and are added to every scan ([details](#custom-flags-for-every-scan)).
 
 ## Features the command line does not have
@@ -40,6 +41,7 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
 | **Scan issues** | mixed into the log | errors and warnings about the scan itself, kept apart from findings |
 | **Progress** | text lines | a progress bar that counts files, never claims 100 % early, and keeps the reached coverage after a cancel; before the first file is done it says what THOR is doing: *Loading signatures*, *Counting files*, *Gathering file information* |
 | **Evidence paths** | write `--path-remap` by hand | pick the mounted folder and its original location; findings show the original paths |
+| **Many targets** | a shell loop around mount, scan, copy and unmount, restarted by hand when one fails | **workflows**: find files or folders or take a host list, run your commands to prepare each target, scan, publish the reports without overwriting anything, clean up; failed items are skipped or wait for you, failed steps are retried without repeating what is still good, and a restart shows what was in progress ([details](#workflows)) |
 | **Reproducibility** | your shell history | each scan keeps its configuration, the exact THOR command (copyable), THOR's console output and a manifest |
 | **Set-up** | find THOR, place the license | a first-start dialog checks the THOR folder, imports and verifies the license, and finds out what it covers (Forensic Lab or THOR Lite) |
 
@@ -258,6 +260,14 @@ A finding's **Analyst note** tab saves a plain-text note with the scan, separate
 
 Results identify the scan even when several scans have the same host name. Each link opens the original finding and checks its record identity. Returning to Search preserves the query and results during this app session. Results are a snapshot; search again for new findings or changed triage decisions. The first 5,000 matches are shown with pagination, newest scans first, and a truncation notice when more match. Searches use the existing in-memory finding index, not clean files in audit trails or a separate persistent database.
 
+## Workflows
+
+The **Workflows** area repeats the same steps for many targets. A workflow is a sequence of steps: **Input list**, **Find files**, **Find folders**, **Command** (your own script in Bash, sh, PowerShell, cmd or Python), **THOR scan** and **Publish reports**. A **For each** repeats steps for every item of a list, and **cleanup steps** undo what was prepared, after every item and at the end. Steps pass values on (`{{ steps.mount.dir }}`, `{{ item.path }}`), which reach commands as environment variables only, so spaces and special characters arrive as they are; a command reports its own values by appending `name=value` lines to the file named in `THOR_UI_OUTPUT`.
+
+Workflow scans are checked and queued like any other scan, so the limit on scans at a time, the CPU budget and the license apply. They appear on the Scans page with a **Workflow** label and a link to their run, and the Scans page can show the scans of one run. A failed step stops the run, skips the item (its cleanup still runs) or waits for you; a retry runs the failed step alone when what it needs is still good, so retrying a publication never scans again. Pause lets active items finish, Stop ends commands and cancels scans and then runs cleanup, and after a crash a command that was running is marked *outcome unknown* and never run again by itself. Secrets are asked for at every start, never saved and concealed in all output. New from example offers three starting points (scan every subdirectory, process disk images, scan remote file systems), and workflows can be exported and imported.
+
+Everything about values, commands, outputs, cleanup, retries and where runs are kept is in [docs/workflows.md](docs/workflows.md).
+
 ## Results of a scan
 Each scan has its own folder under the results folder, with explicit file names so the app never has to guess them from THOR's host-name-and-time-stamp defaults:
 
@@ -303,6 +313,8 @@ A scan that is queued or running has neither: cancel it first. The app deletes o
 | --- | --- | --- |
 | Settings, `settings.json` | `ThorLabData/` beside the application | the user-data folder Electron names after the package: `~/Library/Application Support/thor-lab-ui` (macOS), `~/.config/thor-lab-ui` (Linux), `%APPDATA%\thor-lab-ui` (Windows). Every checkout of the repository shares it |
 | Results of the scans | `ThorLabData/results/` | `~/Documents/THOR Lab Results` |
+| Saved workflows, `workflows/` | `ThorLabData/workflows/` | the user-data folder above |
+| Workflow runs, `workflow-runs/` | in the results folder, beside the scans | in the results folder, beside the scans |
 
 On every start the app lists the scans it finds in the results folder (each scan folder has a `run.json`), which is why earlier scans appear again. The results folder can be changed in Settings.
 
@@ -358,6 +370,8 @@ Custom flags: `scripts/capture-customflags.mjs` takes the two screenshots above 
 The Activity tab: `scripts/e2e-activity.mjs` (the list of threads is the last section, below the charts; THOR's own work such as reading the directory tree is called an internal task, has no Skip and is not counted as a scan thread; a thread opening an archive skips the archive; a stand-in scanner, no real THOR needed).
 
 What a scan does before the counter moves, archiving and deleting: `scripts/e2e-scan-steps.mjs` (a real THOR scan with a CPU budget of 4 threads, `THOR_DIR=<THOR folder with a usable license>`, `DATA=<folder to scan>`, default `/opt/homebrew/Cellar`: the step names on the scan page and in the Scans table in THOR's order, then archiving with Undo and the Archived filter, still archived after a restart, the order of the row's buttons, Delete turning red under the pointer, the Size column against the folder on disk, no horizontal scrolling at 1280 and 1440 pixels, the delete question and its Archive instead, Keep it, Delete permanently, and on macOS a folder that cannot be emptied, then deleted on the second try; `SHOTS=<folder>` saves screenshots).
+
+Workflows: `scripts/e2e-workflows.mjs` (a workflow built in the editor, Find folders, For each, THOR scan and Publish reports, started from the start dialog; one scan per folder, with the Workflow label and the filter on the Scans page and the links between scan and run; a publication that runs into an existing file fails while the scan stays Completed, and retrying it publishes without another scan; export and import; the application killed while a command sleeps, then Interrupted, *outcome unknown*, not run again, and the decision that follows; a stand-in scanner and bash, no real THOR needed; it runs on CI) and `scripts/e2e-workflows-real.mjs` (`THOR_DIR=<THOR folder with a usable license>`: the subdirectory example with real scans, and on macOS the image example with two disk images attached read-only with `hdiutil`, scanned, their reports published and detached again by the cleanup step). The engine itself is covered by `tests/workflow-*.test.ts`, with real shells and the simulated scanner.
 
 Leaving while scans run: `scripts/e2e-quit.mjs` (closing the window and Quit both ask first; Keep open keeps the window and the scan, Cancel scans and exit stops THOR and then leaves; a stand-in scanner, no real THOR needed).
 

@@ -1,0 +1,160 @@
+// Workflows in the real app, against a SIMULATED scanner (tests/helpers/fake-thor.cjs): a workflow is built in the editor (Find folders, For
+// each, THOR scan, Publish reports), started from the start dialog, and makes one scan per folder. Those scans carry the Workflow label on
+// the Scans page and link back to their run. A publication that runs into an existing file fails while its scan stays Completed; once the
+// file is gone, retrying it publishes without another scan. Then the application is killed while a command sleeps: after the restart the run
+// is Interrupted and the command's outcome is unknown, and it is not run again by itself. Export and import of a workflow go through the
+// native file dialogs, which are given their answers. Needs the built app (npm run build) and bash; no real THOR.
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { launch, makeSandbox, sleep, waitFor, go } from './e2e-lib.mjs'
+
+const check = (cond, what) => {
+  if (!cond) throw new Error(`FAILED: ${what}`)
+  console.log(`  ok  ${what}`)
+}
+
+const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tests', 'helpers', 'fake-thor.cjs')
+const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: '', threadBudget: 2, maxConcurrent: 1 } })
+const fakeDir = path.join(sb.base, 'simthor')
+fs.mkdirSync(fakeDir)
+const wrapper = `#!/bin/sh\ncase "$*" in\n  *thorlab-probe-*) FAKE_MS=50 exec node ${JSON.stringify(fake)} "$@" ;;\nesac\nexec node ${JSON.stringify(fake)} "$@"\n`
+for (const n of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(fakeDir, n), wrapper, { mode: 0o755 })
+fs.writeFileSync(path.join(fakeDir, 'thor-lab-example.lic'), 'stand-in license file')
+fs.writeFileSync(path.join(sb.user, 'settings.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(sb.user, 'settings.json'), 'utf8')), thorDir: fakeDir }))
+const ev = path.join(sb.base, 'evidence')
+for (const n of ['SRV01', 'WKS001', 'WKS002']) {
+  fs.mkdirSync(path.join(ev, n), { recursive: true })
+  fs.writeFileSync(path.join(ev, n, 'file.txt'), n)
+}
+const dest = path.join(sb.base, 'published')
+fs.mkdirSync(dest)
+// Somebody else's report has the name WKS001's would get.
+fs.writeFileSync(path.join(dest, 'WKS001.html'), 'not ours')
+
+const env = { FAKE_MS: '800', FAKE_HTML: '1' }
+let { app, page } = await launch(sb, { env })
+const runView = (id) => page.evaluate((id) => window.lab.workflowRun(id), id)
+const ended = (s) => ['completed', 'completed-with-failures', 'failed', 'stopped'].includes(s)
+let sleeper
+let ok = false
+try {
+  // ---- Build the workflow in the editor ----
+  await go(page, '#/workflows/new')
+  await page.getByLabel('Name', { exact: true }).fill('E2E folders')
+  const addStep = (section, kind) => page.getByRole('button', { name: section, exact: true }).first().click().then(() => page.getByRole('menuitem', { name: new RegExp(`^${kind}`) }).click())
+  await addStep('Add step', 'Find folders')
+  await page.getByLabel('Directory', { exact: true }).fill(ev)
+  await addStep('Add step', 'For each item')
+  check((await page.locator('.wf-loop__head').innerText()).includes('{{ steps.find-folders.folders }}'), 'a new For each goes through the folders the step before finds')
+  await addStep('Add step for each item', 'THOR scan')
+  await page.getByLabel('Source host name').fill('{{ item.name }}')
+  await page.getByLabel('Evidence directory', { exact: true }).fill('{{ item.path }}')
+  await addStep('Add step for each item', 'Publish reports')
+  await page.getByLabel('Destination folder').fill(dest)
+  await page.getByLabel('File name', { exact: true }).fill('{{ scan.hostname }}.html')
+  await page.getByLabel('Then').selectOption('skip-item')
+  const rows = await page.locator('.wf-loop .wf-step').allInnerTexts()
+  check(rows.length === 2 && rows[0].includes('THOR SCAN') && rows[1].includes('PUBLISH REPORTS') && rows.every((r) => r.includes('Each item')), 'the steps inside the For each are marked as running for each item, with their kind in words')
+  check(await page.getByText('Ready to start').isVisible(), 'the editor finds nothing missing')
+  await page.getByRole('button', { name: 'Save and start' }).click()
+  await page.locator('.dialog').getByRole('button', { name: 'Start' }).click()
+  await waitFor(() => page.url().includes('#/workflow-runs/'), { timeout: 15000, label: 'run page' })
+  const runId = decodeURIComponent(page.url().split('#/workflow-runs/')[1].split('?')[0])
+  await waitFor(async () => ended((await runView(runId))?.run.status), { timeout: 90000, label: 'run end' })
+  let view = await runView(runId)
+  check(view.run.status === 'completed-with-failures', `the run ends “completed with failures” (${view.run.status})`)
+  const items = view.run.nodes.find((n) => n.items).items
+  check(items.map((i) => `${i.label}:${i.status}`).join(',') === 'SRV01:completed,WKS001:skipped,WKS002:completed', 'the item whose report could not be published is skipped, the others completed')
+  let scans = await page.evaluate(() => window.lab.runs())
+  check(scans.length === 3 && scans.every((s) => s.state === 'Completed' && s.config.origin?.workflowRunId === runId), 'one Completed scan per folder, each knowing its run')
+  check(fs.readFileSync(path.join(dest, 'WKS001.html'), 'utf8') === 'not ours', 'the existing file was not overwritten')
+  await page.reload()
+  await page.waitForSelector('.wf-outstanding')
+  check((await page.locator('.wf-outstanding').innerText()).includes('exists already'), 'the run page lists the failed publication as an open action, with the reason')
+
+  // ---- Scans: label, filter, links ----
+  await go(page, '#/scans')
+  check((await page.locator('.scans__origin').count()) === 3, 'every workflow scan shows the Workflow label and its run on the Scans page')
+  await go(page, `#/scans?workflowRun=${runId}`)
+  check((await page.locator('tbody tr').count()) === 3 && (await page.getByText(/Showing the 3 scans of the workflow run/).isVisible()), 'the Scans page shows the scans of one workflow run')
+  const wks1 = scans.find((s) => s.config.sourceHostname === 'WKS001')
+  await go(page, `#/scans/${wks1.config.id}`)
+  const link = page.locator('.runmeta__link', { hasText: 'Workflow run' })
+  check((await link.innerText()).includes('item WKS001'), 'the scan page links to its workflow run and item')
+  await link.click()
+  await sleep(600)
+  check(page.url().includes(`#/workflow-runs/${encodeURIComponent(runId)}?item=1`), 'the link opens the run at the item')
+
+  // ---- Retry the publication: no new scan ----
+  fs.rmSync(path.join(dest, 'WKS001.html'))
+  await page.locator('.wf-outstanding').getByRole('button', { name: 'Retry' }).click()
+  check((await page.locator('.dialog').innerText()).includes('Only this step runs again'), 'the retry runs the publication alone: the scan it needs is still there')
+  await page.locator('.dialog').getByRole('button', { name: 'Retry' }).click()
+  await waitFor(async () => (await runView(runId))?.run.status === 'completed', { timeout: 30000, label: 'run completed after retry' })
+  scans = await page.evaluate(() => window.lab.runs())
+  check(scans.length === 3, 'retrying the publication started no other scan')
+  check(fs.readFileSync(path.join(dest, 'WKS001.html'), 'utf8').includes('SIMULATED THOR report'), 'the report is published now')
+
+  // ---- Export and import ----
+  const exportFile = path.join(sb.base, 'exported.thor-workflow.json')
+  await app.evaluate(({ dialog }, f) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: f })
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] })
+  }, exportFile)
+  const list = await page.evaluate(() => window.lab.workflows())
+  const def = list.entries[0].definition
+  await page.evaluate((id) => window.lab.exportWorkflow(id), def.id)
+  check(JSON.parse(fs.readFileSync(exportFile, 'utf8')).name === 'E2E folders', 'a workflow is exported to a file')
+  await go(page, '#/workflows')
+  await page.getByRole('button', { name: 'Import' }).click()
+  await page.getByText('Imported “E2E folders 2”.').waitFor({ timeout: 5000 })
+  check((await page.locator('.workflows tbody tr .cell-name').allInnerTexts()).includes('E2E folders 2'), 'an exported workflow is imported as a new one')
+
+  // ---- Restart while a command runs ----
+  const sleepy = { ...def, id: 'e2esleep', name: 'E2E sleeper', parameters: [], cleanup: [], steps: [{ id: 'c1', key: 'nap', kind: 'command', title: 'Copy the evidence', config: { shell: 'bash', script: 'sleep 60', inputs: [], outputs: [], timeoutMin: 5, checks: { exitCodes: [0] } }, retry: { count: 0, delaySec: 0 }, onFailure: 'stop' }] }
+  await page.evaluate((d) => window.lab.saveWorkflow(d), sleepy)
+  const started = await page.evaluate(() => window.lab.startWorkflow('e2esleep', {}, {}))
+  await waitFor(async () => (await runView(started.runId))?.run.nodes[0].attempts[0]?.phase === 'running', { timeout: 15000, label: 'command running' })
+  sleeper = (await runView(started.runId)).run.nodes[0].attempts[0].pid
+  // THOR UI ends without a chance to stop anything.
+  app.process().kill('SIGKILL')
+  await sleep(1000)
+  ;({ app, page } = await launch(sb, { env }))
+  view = await runView(started.runId)
+  check(view.run.status === 'interrupted', 'after the restart the run is Interrupted')
+  check(view.run.nodes[0].status === 'uncertain' && /may have finished, failed or still be running/.test(view.run.nodes[0].reason), 'the command that was running is marked: its outcome is unknown')
+  const first = await runView(runId)
+  check(first.run.status === 'completed' && first.run.nodes.length === 2, 'the history of the earlier run is still there')
+  await go(page, `#/workflow-runs/${started.runId}`)
+  check(await page.getByRole('button', { name: 'Continue' }).isVisible(), 'the run page offers to continue the interrupted run')
+  await page.getByRole('button', { name: 'Continue' }).click()
+  await sleep(800)
+  view = await runView(started.runId)
+  check(view.run.status === 'needs-attention' && view.run.nodes[0].attempts.length === 1, 'continuing does not run the uncertain command again by itself')
+  check((await page.locator('.wf-outstanding').innerText()).includes('Run it again'), 'the person decides: run it again, treat it as failed or as done')
+  await page.locator('.wf-outstanding').getByRole('button', { name: 'Treat as failed' }).click()
+  await waitFor(async () => (await runView(started.runId))?.run.status === 'failed', { timeout: 10000, label: 'run failed after the decision' })
+  check(true, 'treating it as failed applies the step’s failure policy (stop)')
+
+  check(page.errors.length === 0, 'no renderer errors')
+  ok = true
+} finally {
+  if (sleeper) {
+    try {
+      process.kill(-sleeper, 'SIGKILL')
+    } catch {
+      /* already gone */
+    }
+  }
+  const active = await page.evaluate(() => window.lab.runs()).catch(() => [])
+  for (const r of active) await page.evaluate((id) => window.lab.cancel(id), r.config.id).catch(() => {})
+  await app.close().catch(() => {})
+  try {
+    fs.rmSync(sb.base, { recursive: true, force: true })
+  } catch {
+    /* best effort */
+  }
+  console.log(ok ? 'PASSED' : 'FAILED')
+  process.exit(ok ? 0 : 1)
+}

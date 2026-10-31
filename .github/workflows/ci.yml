@@ -37,6 +37,7 @@ jobs:
           xvfb-run -a node scripts/e2e-source-health.mjs
           xvfb-run -a node scripts/e2e-handover.mjs
           xvfb-run -a node scripts/e2e-cross-scan-search.mjs
+          xvfb-run -a node scripts/e2e-workflows.mjs
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux' && always()
         with:
