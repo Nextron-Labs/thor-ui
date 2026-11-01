@@ -6,8 +6,6 @@ dist
 # Release builds
 build/THIRD-PARTY-NOTICES.txt
 
-# Demo recordings (frames, videos, sandbox) are large and local
+# Demo material is large and local: recordings (frames, videos, sandbox) and the disk images for workflows
+# (scripts/make-demo-images.mjs builds them in demo/disk-image-folders)
 /demo
-
-# Demo disk images for workflows (scripts/make-demo-images.mjs builds them)
-/demo-images

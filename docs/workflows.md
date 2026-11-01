@@ -14,7 +14,7 @@ The quickest way to see a workflow at work is a folder of small disk images made
 node scripts/make-demo-images.mjs
 ```
 
-It writes `demo-images/` (git ignores it) with:
+It writes `demo/disk-image-folders/` (git ignores it) with:
 
 | Image | What is in it | What THOR reports |
 | --- | --- | --- |
@@ -56,7 +56,7 @@ The images are raw copies (`dd`) of small FAT volumes with the folders of made-u
 
    ![An image with its mount command, its scan and its report](screenshots/47-workflow-run-item.png)
 
-6. The scans are on the Scans page with all their findings, each with a **Workflow** label that links to its run; **Workflow run** in the page head shows the scans of one run. The reports are in `demo-images/published-reports/`.
+6. The scans are on the Scans page with all their findings, each with a **Workflow** label that links to its run; **Workflow run** in the page head shows the scans of one run. The reports are in `demo/disk-image-folders/published-reports/`.
 
    ![The scans of the run on the Scans page](screenshots/48-workflow-scans.png)
 

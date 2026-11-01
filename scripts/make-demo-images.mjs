@@ -2,7 +2,7 @@
 // clean and two with files THOR reports, one damaged image that cannot be mounted, a file that is not an image, and a workflow to import
 // that mounts each image read-only, scans it, publishes the report and detaches it again.
 //
-//   node scripts/make-demo-images.mjs [folder]      (default: demo-images/ in the repository, which git ignores)
+//   node scripts/make-demo-images.mjs [folder]      (default: demo/disk-image-folders/ in the repository, which git ignores)
 //
 // Nothing here is malware: the "suspicious" files are a few lines of text (a two-line PHP webshell, an ASPX one-liner, a PowerShell download
 // cradle that points at a private address, and a text file named mimikatz.exe). THOR reports them by their names and patterns. They are
@@ -14,7 +14,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const out = path.resolve(process.argv[2] ?? path.join(root, 'demo-images'))
+const out = path.resolve(process.argv[2] ?? path.join(root, 'demo', 'disk-image-folders'))
 
 if (process.platform !== 'darwin') {
   console.error('This script builds the images with hdiutil, which exists only on macOS.')
