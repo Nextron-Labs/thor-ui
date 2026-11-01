@@ -15,13 +15,16 @@ const win = process.platform === 'win32'
 const shells = detectShells()
 const has = (k: ShellKind) => shells.find((s) => s.kind === k)?.available ?? false
 const interp = (k: ShellKind) => shells.find((s) => s.kind === k)!.path!
+// Starting Windows PowerShell on a CI runner alone can take more than vitest's 5 s (5.1 s on 2026-11-01).
+const SHELL_START_MS = 30000
 
 let dir: string
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-exec-'))
 })
 afterEach(() => {
-  fs.rmSync(dir, { recursive: true, force: true })
+  // On Windows a process that has just ended can hold its folder for a moment.
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
 })
 
 function request(shell: ShellKind, script: string, extra: Partial<ExecRequest> = {}): ExecRequest & { outputFile: string } {
@@ -51,14 +54,14 @@ describe('values reach scripts unchanged', () => {
       expect(r.error).toBeUndefined()
       expect(r.exitCode).toBe(0)
       expect(outputsOf(req)).toBe(HOSTILE)
-    })
+    }, SHELL_START_MS)
   }
 
   it.runIf(has('powershell'))('Windows PowerShell: >> writes UTF-16, which is read as well', async () => {
     const req = request('powershell', `"v=$($env:V)" >> $env:THOR_UI_OUTPUT`, { env: { V: 'C:\\Images\\disk 1.vhdx' } })
     await runScript(req)
     expect(outputsOf(req)).toBe('C:\\Images\\disk 1.vhdx')
-  })
+  }, SHELL_START_MS)
 })
 
 describe.skipIf(win)('running a command (POSIX)', () => {
@@ -130,7 +133,7 @@ describe.runIf(win)('running a command (Windows)', () => {
     expect(r.timedOut).toBe(true)
     expect(r.terminationUnconfirmed).toBe(false)
     expect(Date.now() - started).toBeLessThan(30000)
-  })
+  }, SHELL_START_MS)
 })
 
 describe('the environment of a command', () => {
