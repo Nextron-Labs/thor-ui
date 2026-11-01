@@ -419,7 +419,7 @@ export function NewScanPage() {
               }
               error={threadsOk ? undefined : 'Enter a whole number from 1 to 256, or leave it empty'}
             >
-              {(p) => <input {...p} className="input input--num" inputMode="numeric" value={threads} onChange={(e) => setThreads(e.target.value)} placeholder={`Automatic (${share})`} />}
+              {(p) => <input {...p} className="input input--num input--num-wide" inputMode="numeric" value={threads} onChange={(e) => setThreads(e.target.value)} placeholder={`Automatic (${share})`} />}
             </Field>
             <Field label="File size limit" optional help={SIZE_LIMIT_HELP}>
               {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder={`${DEEP_FILE_SIZE_LIMIT} (default)`} />}

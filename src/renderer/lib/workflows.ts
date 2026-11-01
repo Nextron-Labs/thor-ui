@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, CircleDashed, CircleOff, CirclePause, CircleX, Clock, Hand, LoaderCircle, CircleMinus, Unplug, type LucideIcon } from 'lucide-react'
+import { CircleAlert, CircleCheck, CircleDashed, CircleOff, CirclePause, CircleX, Clock, Hand, ListChecks, LoaderCircle, CircleMinus, Unplug, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RunView } from '../../shared/workflow/status'
 import type { ExecStatus, ItemStatus, RunListEntry, RunStatus, ShellInfo } from '../../shared/workflow/types'
@@ -74,6 +74,9 @@ export const RUN_STATUS: Record<RunStatus, { label: string; tone: string; icon: 
   interrupted: { label: 'Interrupted', tone: 'warning', icon: Unplug }
 }
 
+/** Shown instead of "Needs attention" while a run waits for its items to be chosen. */
+export const CHOOSING: { label: string; tone: string; icon: LucideIcon; spin?: boolean } = { label: 'Choose the items', tone: 'accent', icon: ListChecks }
+
 export const ITEM_STATUS: Record<ItemStatus, { label: string; tone: string; icon: LucideIcon; spin?: boolean }> = {
   pending: { label: 'Pending', tone: '', icon: Clock },
   active: { label: 'Active', tone: 'accent', icon: LoaderCircle, spin: true },
@@ -82,7 +85,7 @@ export const ITEM_STATUS: Record<ItemStatus, { label: string; tone: string; icon
   completed: { label: 'Completed', tone: 'success', icon: CircleCheck },
   failed: { label: 'Failed', tone: 'alert', icon: CircleX },
   skipped: { label: 'Skipped', tone: 'warning', icon: CircleMinus },
-  cancelled: { label: 'Cancelled', tone: '', icon: CircleOff },
+  cancelled: { label: 'Stopped', tone: '', icon: CircleOff },
   'not-run': { label: 'Not run', tone: '', icon: CircleDashed }
 }
 
@@ -93,11 +96,25 @@ export const EXEC_STATUS: Record<ExecStatus, { label: string; tone: string; icon
   'retry-wait': { label: 'Retrying soon', tone: 'warning', icon: Clock },
   succeeded: { label: 'Succeeded', tone: 'success', icon: CircleCheck },
   failed: { label: 'Failed', tone: 'alert', icon: CircleX },
-  blocked: { label: 'Not started', tone: 'alert', icon: CircleOff },
+  blocked: { label: 'Could not start', tone: 'alert', icon: CircleOff },
   skipped: { label: 'Skipped', tone: '', icon: CircleMinus },
   cancelled: { label: 'Cancelled', tone: '', icon: CircleOff },
   uncertain: { label: 'Outcome unknown', tone: 'warning', icon: CircleAlert },
   'not-needed': { label: 'Not needed', tone: '', icon: CircleDashed }
+}
+
+/** A cleanup step that waits for a value or for a command to be confirmed as ended: held back, not failed. */
+export const ON_HOLD = { label: 'On hold', tone: 'warning', icon: Clock }
+
+/** What an attempt's outcome means, in words. */
+export const ATTEMPT_OUTCOME: Record<string, string> = {
+  succeeded: 'succeeded',
+  failed: 'failed',
+  cancelled: 'stopped',
+  uncertain: 'outcome unknown',
+  'not-launched': 'did not start',
+  interrupted: 'THOR UI closed during it',
+  'timed-out': 'ended at its time limit'
 }
 
 export const isRunActive = (s: RunStatus) => s === 'running' || s === 'pausing' || s === 'stopping'

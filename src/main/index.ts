@@ -534,6 +534,7 @@ app.whenReady().then(async () => {
     decision === 'run-again' || decision === 'treated-as-failed' || decision === 'treated-as-done' ? engine.resolve(text(id), target(t), decision) : { ok: false, error: 'Unknown decision.' }
   )
   ipcMain.handle('wfrun:runAnyway', (_e, id: unknown, t: unknown) => engine.runCleanupAnyway(text(id), target(t)))
+  ipcMain.handle('wfrun:markHandled', (_e, id: unknown, t: unknown) => engine.markHandled(text(id), target(t)))
   // Only what the run recorded can be opened: an attempt's output file, the run folder, a work folder left in place.
   ipcMain.handle('wfrun:openLog', (_e, id: unknown, rel: unknown) => {
     const file = engine.runLog(text(id), text(rel, 1000))

@@ -1,5 +1,5 @@
 import { parseTemplate, refName, soleRef } from './refs'
-import { collectionsFor, scopeAtNode, scopeFor, type ScopeValue } from './scope'
+import { collectionsFor, itemShape, scopeAtNode, scopeFor, type ScopeValue } from './scope'
 import { isCleanup, PLACEHOLDER, placedSteps, SHELLS, STEP_TYPES, stepOutputs, templateFields, type Placed } from './steps'
 import type { CleanupStep, ForEachNode, ShellInfo, Step, WorkflowDefinition, WorkflowIssue } from './types'
 
@@ -10,6 +10,8 @@ import type { CleanupStep, ForEachNode, ShellInfo, Step, WorkflowDefinition, Wor
 
 export const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/
 export const KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/
+/** Each item keeps its work folder at items/<n>/work, beside the folders of its steps: a step may not take that name. */
+export const RESERVED_KEYS = ['work']
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
 /** Names the application sets itself, or that the shells need to work. */
 const RESERVED_ENV = /^(PATH|PATHEXT|COMSPEC|SYSTEMROOT|WINDIR|HOME|USERPROFILE|TEMP|TMP|THOR_UI_.*)$/i
@@ -56,6 +58,7 @@ export function validateDefinition(def: WorkflowDefinition, opts: ValidateOption
     const s = p.step
     if (!s.title.trim()) err('Give the step a title.', s.id, 'title')
     if (!KEY.test(s.key)) err('The key must start with a letter and use letters, digits, - and _.', s.id, 'key')
+    else if (RESERVED_KEYS.includes(s.key.toLowerCase())) err(`The key “${s.key}” is the name of each item's work folder. Choose another.`, s.id, 'key')
     else if ((keys.get(s.key) ?? 0) > 1) err(`The key “${s.key}” is used more than once. Keys have to be unique.`, s.id, 'key')
     if ((p.section === 'cleanup' || p.section === 'loop-cleanup') && !STEP_TYPES[s.kind].cleanup) err(`A ${STEP_TYPES[s.kind].label} step cannot be a cleanup step.`, s.id)
     if (!isCleanup(s)) {
@@ -64,7 +67,7 @@ export function validateDefinition(def: WorkflowDefinition, opts: ValidateOption
     if (!(Number.isInteger(s.retry.count) && s.retry.count >= 0 && s.retry.count <= 10)) err('Retries: use a whole number from 0 to 10.', s.id, 'retry')
     if (!(Number.isFinite(s.retry.delaySec) && s.retry.delaySec >= 0 && s.retry.delaySec <= 3600)) err('Delay between attempts: use 0 to 3600 seconds.', s.id, 'retry')
     validateConfig(def, p, err, warn, opts)
-    validateRefs(def, p, err)
+    validateRefs(def, p, err, warn)
     if (isCleanup(s)) validateCleanup(def, p, s, err)
   }
   return issues
@@ -176,7 +179,7 @@ function validateConfig(def: WorkflowDefinition, p: Placed, err: Report, warn: R
   }
 }
 
-function validateRefs(def: WorkflowDefinition, p: Placed, err: Report) {
+function validateRefs(def: WorkflowDefinition, p: Placed, err: Report, warn: Report) {
   const s = p.step as Step
   const visible = scopeFor(def, s.id)
   const byPath = new Map<string, ScopeValue>(visible.map((v) => [v.path, v]))
@@ -190,32 +193,49 @@ function validateRefs(def: WorkflowDefinition, p: Placed, err: Report) {
       if (f.locals?.includes(name)) continue
       const v = byPath.get(name)
       if (!v) {
-        err(`${f.label}: ${r.raw} ${unknownReason(def, r.path)}`, s.id, f.field)
+        err(`${f.label}: ${r.raw} ${unknownReason(def, r.path, p)}`, s.id, f.field)
         continue
       }
       if (v.sensitive && !f.secretAllowed) err(`${f.label}: ${r.raw} is a secret. Secrets can only be given to a command as an input.`, s.id, f.field)
-      if (v.kind !== 'text' && !(f.context === 'list' && sole)) err(`${f.label}: ${r.raw} is a list, so it cannot be part of a text.`, s.id, f.field)
+      if (v.kind !== 'text' && !(f.context === 'list' && sole)) err(`${f.label}: ${r.raw} is a list, so it cannot be part of a text. Give it alone to a command input (the command gets a file with one entry per line), or go through it with the For each and use {{ item }}.`, s.id, f.field)
+      // A cleanup runs also after the step it needs failed; without a default its value is missing then, and the cleanup does not run at all.
+      const from = r.path[0] === 'steps' ? placedSteps(def).find((x) => x.step.key === r.path[1]) : undefined
+      if (isCleanup(s) && from && !isCleanup(from.step) && r.fallback === undefined) {
+        warn(`${f.label}: if “${from.step.title}” fails or does not report it, ${r.raw} has no value and this cleanup step does not run. Write {{ ${name} ?? "" }} if the command copes with an empty value.`, s.id, f.field)
+      }
     }
   }
 }
 
-function unknownReason(def: WorkflowDefinition, path: string[]): string {
+/** Why a reference is not available where it is used, with what to do about it. */
+function unknownReason(def: WorkflowDefinition, path: string[], here: Placed): string {
   const [root, key, output] = path
-  if (root === 'params') return def.parameters.some((p) => p.name === key) ? 'cannot be used like this.' : `refers to a parameter “${key}” that does not exist.`
-  if (root === 'item') return path.length > 1 ? 'is not available here: only inside the For each, for items that have that field.' : 'is only available inside the For each.'
+  const inLoop = here.section === 'loop' || here.section === 'loop-cleanup'
+  if (root === 'params') {
+    const p = def.parameters.find((x) => x.name === key)
+    if (!p) return `refers to a parameter “${key}” that does not exist.`
+    return p.type === 'table' ? `cannot be used like this: “${key}” is a table. Go through it with the For each and use {{ item.<column> }}.` : `cannot be used like this: a parameter has no fields. Use {{ params.${key} }}.`
+  }
+  if (root === 'item') {
+    if (!inLoop) return 'is a value of the items: it exists only in the steps of the For each and its cleanup.'
+    const fields = here.loop && itemShape(def, here.loop)?.fields
+    return path.length > 1 ? `cannot be used: the items have no field “${key}”${fields?.length ? `. Their fields are ${fields.join(', ')}` : ''}.` : 'is only available inside the For each.'
+  }
   if (root === 'steps') {
     const step = placedSteps(def).find((p) => p.step.key === key)
     const loop = def.steps.find((n) => n.kind === 'for-each' && n.key === key)
     if (!step && !loop) return `refers to a step “${key}” that does not exist.`
     if (step && output && !stepOutputs(step.step, def.parameters).some((o) => o.name === output)) return `refers to an output “${output}” that the step “${step.step.title}” does not have.`
-    return 'is not available here: that step runs later, or once for every item.'
+    if (step?.section === 'loop' && !inLoop) return `cannot be used here: “${step.step.title}” runs once for every item, inside the For each. Use the totals of the For each from Insert value, or move this step into the For each.`
+    if (step && !isCleanup(step.step)) return `cannot be used here: “${step.step.title}” runs after this step. Move this step below it, or choose a value from Insert value.`
+    return 'is not available here. Choose a value from Insert value.'
   }
   if (root === 'run') return 'is not a value of the run (use run.id or run.started).'
   return 'is unknown: references start with params, item, steps or run.'
 }
 
 function validateCleanup(def: WorkflowDefinition, p: Placed, s: CleanupStep, err: Report) {
-  if (!s.when.length) err('Choose when the cleanup step runs: after success, failure or cancellation.', s.id, 'when')
+  if (!s.when.length) err('Choose when the cleanup step runs: tick at least one of After success, After a failure and After Stop.', s.id, 'when')
   const own = p.section === 'loop-cleanup' ? p.loop!.steps.map((x) => x.key) : def.steps.filter((n) => n.kind !== 'for-each').map((n) => n.key)
   for (const k of s.undoes) if (!own.includes(k)) err(`“Undoes” names a step “${k}” that is not ${p.section === 'loop-cleanup' ? 'in the For each' : 'a step that runs once'}.`, s.id, 'undoes')
 }

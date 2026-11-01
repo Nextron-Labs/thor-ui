@@ -153,12 +153,12 @@ describe.skipIf(process.platform === 'win32')('workflow runs', () => {
     expect(statusOf(id)).toBe('completed-with-failures')
     const [bad, good] = itemsOf(id)
     expect(bad.status).toBe('skipped')
-    expect(stepExec(bad, def, 'prepare')).toMatchObject({ status: 'failed', reason: expect.stringMatching(/Exit code: Exit code 2/) })
+    expect(stepExec(bad, def, 'prepare')).toMatchObject({ status: 'failed', reason: 'Exit code 2; success is 0. Last output: cannot read image' })
     expect(stepExec(bad, def, 'scan')).toMatchObject({ status: 'skipped', reason: 'Not run: “prepare” failed.' })
     expect(stepExec(bad, def, 'scan').attempts).toHaveLength(0)
     expect(stepExec(bad, def, 'prepare').attempts[0].outputTail).toContain('cannot read image')
     // The cleanup needs the prepared folder, which the failed step never reported: it waits, and says why.
-    expect(stepExec(bad, def, 'release')).toMatchObject({ status: 'blocked', reason: expect.stringMatching(/Needs \{\{ steps\.prepare\.dir \}\}, but “prepare” ended failed/) })
+    expect(stepExec(bad, def, 'release')).toMatchObject({ status: 'blocked', reason: expect.stringMatching(/^Needs the value “dir” of “prepare”, but that step failed\. \(\{\{ steps\.prepare\.dir \}\}\)$/) })
     expect(outstanding(runOf(id)).map((o) => o.kind)).toEqual(expect.arrayContaining(['cleanup', 'failed-step']))
     expect(good.status).toBe('completed')
     expect(scans.enqueued.map((c) => c.sourceHostname)).toEqual(['good'])
@@ -208,10 +208,25 @@ describe.skipIf(process.platform === 'win32')('workflow runs', () => {
     expect(stepExec(itemsOf(id)[0], def, 'check').attempts).toHaveLength(2)
   })
 
+  it('offers no retry for the steps of a run the person stopped while it waited: that run is started again instead', async () => {
+    const def = definition([
+      step('input-list', 'list', { columns: ['value'], rows: [['a'], ['b']] }),
+      loop('each', '{{ steps.list.items }}', [command('check', 'echo "access denied" >&2; exit 5', {}, { onFailure: 'pause' })])
+    ])
+    const id = start(def)
+    await waitFor(id, 'needs-attention')
+    expect(outstanding(runOf(id)).find((x) => x.kind === 'attention')?.message).toBe('Exit code 5; success is 0. Last output: access denied')
+    engine.stop(id)
+    await settle(id)
+    expect(statusOf(id)).toBe('stopped')
+    expect(outstanding(runOf(id))).toEqual([])
+    expect(engine.retryPlan(id, { item: 0, stepId: stepExec(itemsOf(id)[0], def, 'check').stepId })).toMatchObject({ ok: false, reason: expect.stringMatching(/Start the workflow again/) })
+  })
+
   it('pauses at the next boundary: the active item finishes, no new one starts until resumed', async () => {
     const def = definition([
       step('input-list', 'list', { columns: ['value'], rows: [['a'], ['b'], ['c']] }),
-      loop('each', '{{ steps.list.items }}', [command('work', 'sleep 0.4')])
+      loop('each', '{{ steps.list.items }}', [command('job', 'sleep 0.4')])
     ])
     const id = start(def)
     await until(() => itemsOf(id)[0]?.status === 'active')
@@ -268,14 +283,30 @@ describe.skipIf(process.platform === 'win32')('workflow runs', () => {
     await settle(id)
     expect(statusOf(id)).toBe('completed')
     const o = outstanding(runOf(id))
-    expect(o).toEqual([expect.objectContaining({ kind: 'cleanup', title: 'release (' + path.join(base, 'ev', 'X') + ')', actions: ['retry'], message: expect.stringMatching(/Exit code 1/) })])
-    expect(engine.retryPlan(id, { item: 0, stepId: o[0].stepId! })).toMatchObject({ ok: true, mode: 'direct' })
+    expect(o).toEqual([expect.objectContaining({ kind: 'cleanup', title: 'release (' + path.join(base, 'ev', 'X') + ')', actions: ['retry', 'mark-handled'], message: 'Exit code 1; success is 0. Last output: device busy' })])
+    expect(engine.retryPlan(id, { item: 0, stepId: o[0].stepId! })).toMatchObject({ ok: true, mode: 'direct', notes: ['Nothing else runs.'] })
     fs.writeFileSync(marker, '')
     expect(engine.retry(id, { item: 0, stepId: o[0].stepId! })).toEqual({ ok: true })
     await until(() => stepExec(itemsOf(id)[0], def, 'release').status === 'succeeded')
     expect(outstanding(runOf(id))).toEqual([])
     expect(scans.enqueued).toHaveLength(1)
     expect(statusOf(id)).toBe('completed')
+  })
+
+  it('lets the person mark a failed cleanup as handled: it leaves the open actions without running, and the decision is recorded', async () => {
+    const def = definition([
+      step('input-list', 'list', { columns: ['value'], rows: [['a']] }),
+      loop('each', '{{ steps.list.items }}', [command('job', 'true')], [cleanup(command('release', 'echo "device busy" >&2; exit 1'))])
+    ])
+    const id = start(def)
+    await settle(id)
+    const [o] = outstanding(runOf(id))
+    expect(o.kind).toBe('cleanup')
+    expect(engine.markHandled(id, { item: 0, stepId: o.stepId! })).toEqual({ ok: true })
+    await until(() => outstanding(runOf(id)).length === 0)
+    expect(stepExec(itemsOf(id)[0], def, 'release')).toMatchObject({ status: 'skipped', reason: expect.stringMatching(/^Marked as handled by you/) })
+    expect(stepExec(itemsOf(id)[0], def, 'release').attempts).toHaveLength(1)
+    expect(runOf(id).actions.at(-1)).toMatchObject({ action: 'marked a cleanup step as handled', target: 'release (a)' })
   })
 
   it('retries a failed publication without another scan', async () => {
@@ -323,7 +354,7 @@ describe.skipIf(process.platform === 'win32')('workflow runs', () => {
     const plan = engine.retryPlan(id, { item: 0, stepId: stepExec(item, def, 'scan').stepId })
     expect(plan).toMatchObject({ ok: true, mode: 'from' })
     expect(plan.steps.map((s) => s.title)).toEqual(['prepare', 'scan'])
-    expect(plan.steps[0].reason).toMatch(/Undone by “release”/)
+    expect(plan.steps[0].reason).toMatch(/^Reversed by the cleanup step “release” at .*, so it has to run again\.$/)
     engine.retry(id, { item: 0, stepId: stepExec(item, def, 'scan').stepId })
     await settle(id)
     expect(statusOf(id)).toBe('completed')
@@ -349,6 +380,11 @@ describe.skipIf(process.platform === 'win32')('workflow runs', () => {
     expect(exec).toMatchObject({ status: 'uncertain', reason: expect.stringMatching(/may have finished, failed or still be running/) })
     expect(itemsOf(id, next)[0].status).toBe('attention')
     expect(outstanding(runOf(id, next)).map((o) => o.kind)).toEqual(['interrupted', 'uncertain'])
+    // Nothing is decided before Continue, which asks for the secrets again: a decision would otherwise start the item at once.
+    const copy = { item: 0, stepId: exec.stepId }
+    expect(next.resolve(id, copy, 'run-again')).toMatchObject({ ok: false, error: expect.stringMatching(/^Choose Continue first/) })
+    expect(next.retryPlan(id, copy)).toMatchObject({ ok: false, reason: expect.stringMatching(/^Choose Continue first/) })
+    expect(statusOf(id, next)).toBe('interrupted')
     expect(next.resume(id)).toEqual({ ok: true })
     await new Promise((r) => setTimeout(r, 200))
     expect(statusOf(id, next)).toBe('needs-attention')
@@ -516,7 +552,7 @@ describe.skipIf(process.platform === 'win32')('workflow runs', () => {
     const flag = path.join(base, 'ok')
     const def = definition([
       step('input-list', 'list', { columns: ['value'], rows: [['a'], ['b'], ['c']] }),
-      loop('each', '{{ steps.list.items }}', [command('work', `[ "$V" != a ] || [ -e "${flag}" ]`, { inputs: [{ name: 'V', value: '{{ item }}' }] }, { onFailure: 'stop' })]),
+      loop('each', '{{ steps.list.items }}', [command('job', `[ "$V" != a ] || [ -e "${flag}" ]`, { inputs: [{ name: 'V', value: '{{ item }}' }] }, { onFailure: 'stop' })]),
       command('after', 'true')
     ])
     const id = start(def)
@@ -570,7 +606,7 @@ describe.skipIf(process.platform === 'win32')('workflow runs', () => {
 
   it('wakes the run after a cleanup retry: the next cleanup step and the end follow', async () => {
     const marker = path.join(base, 'second-ran')
-    const def = definition([command('work', 'true')], { cleanup: [cleanup(command('slow', 'sleep 0.6')), cleanup(command('second', `touch "${marker}"`))] })
+    const def = definition([command('job', 'true')], { cleanup: [cleanup(command('slow', 'sleep 0.6')), cleanup(command('second', `touch "${marker}"`))] })
     const id = start(def)
     await until(() => runOf(id).cleanup[0]?.attempts[0]?.phase === 'running')
     engine.flush()

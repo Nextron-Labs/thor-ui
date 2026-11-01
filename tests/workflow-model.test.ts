@@ -103,8 +103,8 @@ describe('workflow validation', () => {
     def.steps.push(command('after', 'true', { inputs: [{ name: 'X', value: '{{ item.path }}' }] }))
     const msgs = errorsOf(validateDefinition(def)).map((i) => i.message)
     expect(msgs.some((m) => /steps\.prepare\.directory.*output “directory”/.test(m))).toBe(true)
-    expect(msgs.some((m) => /steps\.scan\.scanId.*runs later/.test(m))).toBe(true)
-    expect(msgs.some((m) => /item\.path.*only/.test(m))).toBe(true)
+    expect(msgs.some((m) => /steps\.scan\.scanId.*“scan” runs after this step\. Move this step below it/.test(m))).toBe(true)
+    expect(msgs.some((m) => /item\.path \}\} is a value of the items: it exists only in the steps of the For each/.test(m))).toBe(true)
   })
 
   it('refuses references in the script text: values reach commands as inputs only', () => {
@@ -199,11 +199,26 @@ describe('editing a workflow', () => {
     const dup = duplicateStep(def, each.steps[0].id, 'newid', 'prepare-2')
     expect((dup.steps[1] as ForEachNode).steps.map((s) => s.key)).toEqual(['prepare', 'prepare-2', 'scan', 'publish'])
     expect(placedSteps(removeNode(def, each.cleanup[0].id)).some((p) => p.section === 'loop-cleanup')).toBe(false)
+    // A cleanup step that undid a removed step no longer names it: the editor could not show it to untick.
+    expect((removeNode(def, each.steps[0].id).steps[1] as ForEachNode).cleanup[0].undoes).toEqual([])
+  })
+
+  it('warns when a cleanup step needs a value that a failed step leaves missing, and refuses the key of the work folder', () => {
+    const def = images('/ev', '/out')
+    const issues = validateDefinition(def)
+    expect(issues.find((i) => i.severity === 'warning' && i.field === 'inputs.0')?.message).toMatch(/if “prepare” fails or does not report it, \{\{ steps\.prepare\.dir \}\} has no value and this cleanup step does not run\. Write \{\{ steps\.prepare\.dir \?\? "" \}\}/)
+    const each = def.steps[1] as ForEachNode
+    ;(each.cleanup[0].config as any).inputs[0].value = '{{ steps.prepare.dir ?? "" }}'
+    expect(validateDefinition(def).some((i) => i.severity === 'warning' && /does not run/.test(i.message))).toBe(false)
+    each.steps[2].key = 'work'
+    expect(errorsOf(validateDefinition(def)).map((i) => i.message)).toContain('The key “work” is the name of each item\'s work folder. Choose another.')
   })
 
   it('derives keys from titles', () => {
     expect(keyFor('Mount image read-only', [])).toBe('mount-image-read-only')
     expect(keyFor('Mount image read-only', ['mount-image-read-only'])).toBe('mount-image-read-only-2')
+    // “work” is the work folder of each item.
+    expect(keyFor('Work', [])).toBe('work-2')
     expect(keyFor('1. Copy', [])).toBe('step-1-copy')
     expect(keyFor('—', [])).toBe('step')
   })

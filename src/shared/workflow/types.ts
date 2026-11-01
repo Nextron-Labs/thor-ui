@@ -414,7 +414,7 @@ export interface WorkflowIssue {
 /** A saved definition with what the list shows about it. */
 export interface WorkflowListEntry {
   definition: WorkflowDefinition
-  lastRun?: { id: string; status: RunStatus; createdAt: string }
+  lastRun?: { id: string; status: RunStatus; createdAt: string; choosing?: boolean }
   /** The file could not be read: it was set aside with this name. */
   problem?: string
 }
@@ -429,6 +429,8 @@ export interface RunListEntry {
   items?: { total: number; completed: number; failed: number; skipped: number; active: number; pending: number }
   scanIds: string[]
   outstanding: number
+  /** It waits for the person to choose the items of its loop: a planned stop, not a failure. */
+  choosing?: boolean
 }
 
 /** What a retry of a failed step would run. */
@@ -439,6 +441,8 @@ export interface RetryPlan {
   steps: { stepId: string; title: string; reason: string }[]
   /** Why it cannot be retried. */
   reason?: string
+  /** What else the retry sets going, in words (the rest of the item, items a stop left out, the workflow cleanup of a reopened run). */
+  notes?: string[]
 }
 
 export type WorkflowActionResult = { ok: true } | { ok: false; error?: string; needSecrets?: string[] }

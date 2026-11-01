@@ -1986,6 +1986,10 @@
 .wf-outstanding > .h2 {
   margin-bottom: var(--s-3);
 }
+.wf-outstanding__lead {
+  margin: calc(-1 * var(--s-2)) 0 var(--s-3);
+  max-width: 90ch;
+}
 .wf-outstanding ul {
   display: flex;
   flex-direction: column;
@@ -2010,6 +2014,10 @@
 }
 .wf-out__title {
   font-weight: 500;
+}
+.wf-out__waits {
+  margin-left: var(--s-2);
+  vertical-align: 1px;
 }
 .wf-out__actions {
   flex: none;
@@ -2051,15 +2059,18 @@
 /* Scans overview: where a scan came from */
 .scans__origin {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--s-2);
   margin-top: 2px;
   min-width: 0;
 }
+/* The column is narrow: the workflow name wraps to a second line instead of being cut after a few letters. */
 .scans__origin a {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .scans__wfrun {
   display: inline-flex;

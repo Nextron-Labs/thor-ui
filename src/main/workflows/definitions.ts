@@ -39,7 +39,7 @@ export class DefinitionService {
         continue
       }
       const last = runs.filter((r) => r.workflowId === f.definition!.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
-      entries.push({ definition: f.definition, ...(last ? { lastRun: { id: last.id, status: last.status, createdAt: last.createdAt } } : {}) })
+      entries.push({ definition: f.definition, ...(last ? { lastRun: { id: last.id, status: last.status, createdAt: last.createdAt, ...(last.choosing ? { choosing: true } : {}) } } : {}) })
     }
     entries.sort((a, b) => a.definition.name.localeCompare(b.definition.name))
     return { entries, problems: this.problems }

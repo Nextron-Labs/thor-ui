@@ -93,7 +93,7 @@ export function itemCounts(run: WorkflowRun): ItemCounts | undefined {
 }
 
 export type OutstandingKind = 'cleanup' | 'attention' | 'uncertain' | 'choose-items' | 'failed-step' | 'work-dir' | 'interrupted'
-export type OutstandingAction = 'retry' | 'skip-item' | 'stop' | 'run-anyway' | 'run-again' | 'treat-failed' | 'treat-done' | 'choose-items' | 'continue' | 'open-folder'
+export type OutstandingAction = 'retry' | 'skip-item' | 'stop' | 'run-anyway' | 'mark-handled' | 'run-again' | 'treat-failed' | 'treat-done' | 'choose-items' | 'continue' | 'open-folder'
 
 export interface Outstanding {
   key: string
@@ -115,21 +115,24 @@ export function outstanding(run: WorkflowRun): Outstanding[] {
   const out: Outstanding[] = []
   const status = deriveStatus(run)
   const active = hasActiveWork(run)
-  if (run.interruptedAt) out.push({ key: 'interrupted', kind: 'interrupted', title: 'THOR UI ended during this run', message: 'Work that was in progress is marked below. Nothing is run again by itself: continue the run when you have checked it.', actions: ['continue', 'stop'] })
+  if (run.interruptedAt) out.push({ key: 'interrupted', kind: 'interrupted', title: 'THOR UI ended during this run', message: `THOR UI was closed while this run was working. Nothing runs until you choose Continue. Commands that were running are marked “Outcome unknown” below: they may have finished or may still be running outside THOR UI. Steps that had not really started (a scan still in the queue, a file search, a publication) run again when you continue.${run.control.pause?.reason === 'user' ? ' You had paused the run: it stays paused after Continue.' : ''}`, actions: ['continue', 'stop'] })
   const loop = loopOf(run)
+  // A run the person stopped (or closed THOR UI on with Stop and exit) is not continued by retrying its steps: only its cleanup is open.
+  const stoppedByPerson = !!run.control.stop && run.control.stop.reason !== 'policy'
   if (loop?.status === 'choosing') out.push({ key: 'choose', kind: 'choose-items', title: 'Choose the items to process', message: `${loop.items.length} items were found. The run continues with the ones you choose.`, actions: ['choose-items', 'stop'] })
   for (const { exec, item, cleanup } of allExecs(run)) {
     const where = item ? ` (${item.label})` : ''
     const key = `${item?.index ?? 'run'}:${exec.stepId}`
     const title = titleOf(run, exec.stepId) + where
-    if (exec.status === 'uncertain' && !active) {
+    // An item's step can be decided while other items go on; a step that runs once waits until nothing else is active.
+    if (exec.status === 'uncertain' && (item ? status !== 'stopping' : !active)) {
       out.push({ key, kind: 'uncertain', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'It is not known what this step did.', actions: cleanup ? ['retry', 'treat-done'] : ['run-again', 'treat-failed', 'treat-done'] })
     } else if (cleanup && (exec.status === 'failed' || exec.status === 'blocked')) {
       const termination = exec.status === 'blocked' && exec.reason?.includes('could not be confirmed')
-      out.push({ key, kind: 'cleanup', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The cleanup step failed.', actions: termination ? ['run-anyway'] : ['retry'] })
+      out.push({ key, kind: 'cleanup', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The cleanup step failed.', actions: termination ? ['run-anyway', 'mark-handled'] : ['retry', 'mark-handled'] })
     } else if (exec.attention) {
       out.push({ key, kind: 'attention', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The step failed.', actions: item ? ['retry', 'skip-item', 'stop'] : ['retry', 'stop'] })
-    } else if (!cleanup && !active && isTerminal(status) && (exec.status === 'failed' || exec.status === 'blocked')) {
+    } else if (!cleanup && !active && !stoppedByPerson && isTerminal(status) && (exec.status === 'failed' || exec.status === 'blocked')) {
       out.push({ key, kind: 'failed-step', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The step failed.', actions: ['retry'] })
     }
   }
@@ -162,7 +165,8 @@ export function listEntry(run: WorkflowRun): RunListEntry {
     endedAt: run.endedAt,
     items: c && { total: c.total, completed: c.completed, failed: c.failed, skipped: c.skipped, active: c.active, pending: c.pending },
     scanIds: scanIdsOf(run),
-    outstanding: outstanding(run).filter((o) => o.kind !== 'interrupted').length
+    outstanding: outstanding(run).filter((o) => o.kind !== 'interrupted' && o.kind !== 'choose-items').length,
+    ...(loopOf(run)?.status === 'choosing' ? { choosing: true } : {})
   }
 }
 

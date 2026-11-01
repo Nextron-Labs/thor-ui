@@ -87,7 +87,8 @@ export const newId = () => (globalThis.crypto?.randomUUID?.() ?? `${Date.now().t
 
 /** A key from a title: "Mount image read-only" → "mount-image-read-only", unique among `taken`. */
 export function keyFor(title: string, taken: Iterable<string>): string {
-  const used = new Set(taken)
+  // “work” is the work folder of each item (validate.ts RESERVED_KEYS).
+  const used = new Set([...taken, 'work'])
   const base = title.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32).replace(/-+$/, '') || 'step'
   const start = /^[a-z_]/.test(base) ? base : `step-${base}`
   let key = start

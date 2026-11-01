@@ -163,6 +163,10 @@
   width: 96px;
   font-variant-numeric: tabular-nums;
 }
+/* Room for a placeholder such as "Automatic (12)". */
+.input--num-wide {
+  width: 168px;
+}
 .textarea {
   height: auto;
   padding: var(--s-2) var(--s-3);

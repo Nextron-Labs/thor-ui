@@ -14,7 +14,9 @@ export function InsertValueMenu({ values, onPick, label = 'Insert value', disabl
   const listId = useId()
   useEffect(() => {
     if (!open) return
-    box.current?.querySelector<HTMLButtonElement>('.wf-menu button')?.focus()
+    // Near the bottom of the panel the menu would run out of sight: scroll it into view as a whole.
+    box.current?.querySelector('.wf-menu')?.scrollIntoView({ block: 'nearest' })
+    box.current?.querySelector<HTMLButtonElement>('.wf-menu button')?.focus({ preventScroll: true })
     const close = (e: MouseEvent) => {
       if (!box.current?.contains(e.target as Node)) setOpen(false)
     }

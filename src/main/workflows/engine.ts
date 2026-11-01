@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
+import { plural } from '../../shared/format'
 import { scanFormToDraft, type ScanForm } from '../../shared/scanForm'
 import type { IssueRow, RunConfig, RunState, RunSummary, ScanDraft, ScanOrigin } from '../../shared/types'
 import { parseTemplate, refName, resolveText, resolveValue, type Lookup, type Ref } from '../../shared/workflow/refs'
@@ -102,6 +103,31 @@ const now = () => new Date().toISOString()
 const stampOf = (iso: string) => iso.replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
 const isRecord = (v: WfValue | undefined): v is WfRecord => !!v && typeof v === 'object' && !Array.isArray(v)
 const newExec = (stepId: string): StepExec => ({ stepId, status: 'pending', attempts: [] })
+/** How a step ended, after "that step …". */
+const ENDED_AS: Partial<Record<StepExec['status'], string>> = {
+  pending: 'has not run',
+  waiting: 'has not started yet',
+  running: 'is still running',
+  'retry-wait': 'waits to try again',
+  failed: 'failed',
+  blocked: 'could not start',
+  skipped: 'was skipped',
+  cancelled: 'was cancelled',
+  uncertain: 'has an unknown outcome',
+  'not-needed': 'did not run (not needed)'
+}
+/** The person's decisions about a step whose outcome was unknown, as the record of the run says them. */
+const DECIDED: Record<'run-again' | 'treated-as-failed' | 'treated-as-done', string> = {
+  'run-again': 'ran it again (its outcome was unknown)',
+  'treated-as-failed': 'marked it as failed (its outcome was unknown)',
+  'treated-as-done': 'marked it as done (its outcome was unknown)'
+}
+const CONTINUE_FIRST = 'Choose Continue first: THOR UI then asks for the secrets again, and you can decide about each step here.'
+/** The last non-empty line of a command's (already concealed) output, shortened for a one-line reason. */
+const lastLine = (tail: string) => {
+  const line = tail.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() ?? ''
+  return line.length > 200 ? `${line.slice(0, 199)}…` : line
+}
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -289,22 +315,22 @@ export class WorkflowEngine extends EventEmitter {
     }
   }
 
-  /** Why a reference has no value, in words. */
+  /** Why a reference has no value, in words: the value and the step by name, the reference itself only as a hint. */
   private missingReason(live: Live, ref: Ref, item?: ItemRun): string {
-    const [root, a] = ref.path
+    const [root, a, b] = ref.path
     if (root === 'steps') {
       const found = this.execByKey(live, a, item)
       if (found.exec && found.step) {
-        const state = found.exec.status === 'succeeded' ? 'did not produce it' : found.exec.status === 'pending' ? 'has not run' : `ended ${found.exec.status === 'blocked' ? 'without starting' : found.exec.status}`
-        return `Needs ${ref.raw}, but “${found.step.title}” ${state}.`
+        const state = found.exec.status === 'succeeded' ? 'did not report it' : (ENDED_AS[found.exec.status] ?? found.exec.status)
+        return `Needs the value “${b ?? a}” of “${found.step.title}”, but that step ${state}. (${ref.raw})`
       }
     }
     if (root === 'params') {
       const p = live.run.definition.parameters.find((x) => x.name === a)
-      if (p?.type === 'secret') return `Needs the secret “${p.label || p.name}”, which is not known: secrets are not kept when THOR UI ends. Continue the run to enter it.`
-      return `Needs ${ref.raw}, which has no value.`
+      if (p?.type === 'secret') return `Needs the secret “${p.label || p.name}”, which is not known: secrets are not kept when THOR UI ends. ${live.run.interruptedAt ? 'Choose Continue' : 'Choose Retry'} to enter it again.`
+      return `Needs the parameter “${p?.label || a}”, which was left empty when the run started.`
     }
-    if (root === 'item') return `Needs ${ref.raw}, which this item does not have.`
+    if (root === 'item') return a ? `Needs the field “${a}” of this item, which it does not have.` : 'Needs the item, which has no value.'
     return `Needs ${ref.raw}, which has no value.`
   }
 
@@ -333,7 +359,8 @@ export class WorkflowEngine extends EventEmitter {
     const names = this.secretNames(live)
     for (const [k, v] of Object.entries(secrets)) {
       if (!names.includes(k) || !v) continue
-      if (v.length < MIN_SECRET_LENGTH) return `The secret “${k}” is too short to be concealed in output reliably. Use at least ${MIN_SECRET_LENGTH} characters.`
+      const label = live.run.definition.parameters.find((p) => p.name === k)?.label || k
+      if (v.length < MIN_SECRET_LENGTH) return `The secret “${label}” is too short to be concealed in output reliably. Use at least ${MIN_SECRET_LENGTH} characters, as at the start.`
     }
     for (const [k, v] of Object.entries(secrets)) if (names.includes(k) && v) live.secrets.set(k, v)
   }
@@ -488,7 +515,7 @@ export class WorkflowEngine extends EventEmitter {
       }
       if (r.missing.length) return fail(this.missingReason(live, r.missing[0]))
       if (!Array.isArray(r.value)) return fail(`${node.collection} is not a list.`)
-      if (r.value.length > node.maxItems) return fail(`The collection has ${r.value.length.toLocaleString('en')} items, more than the most of ${node.maxItems.toLocaleString('en')} this For each takes. Narrow the selection, or raise the limit.`)
+      if (r.value.length > node.maxItems) return fail(`The list has ${r.value.length.toLocaleString('en')} items; this For each takes at most ${node.maxItems.toLocaleString('en')} (Most items). Narrow the selection or raise Most items in the workflow, then start it again.`)
       loop.items = r.value.map((value, index) => ({
         index,
         label: labelOf(value, node.labelField),
@@ -908,7 +935,12 @@ export class WorkflowEngine extends EventEmitter {
       checks.push({ label: 'Verification command', ok: v.exitCode === 0, detail: v.error ?? (v.exitCode === 0 ? 'Exit code 0.' : `Exit code ${v.exitCode ?? v.signal}. ${v.outputTail.trim().split('\n').slice(-3).join(' ')}`.trim()) })
     }
     const failed = checks.find((x) => !x.ok)
-    if (failed) return { kind: 'failed', timedOut: res.timedOut, error: `${failed.label}: ${failed.detail}` }
+    if (failed) {
+      // The last line a command wrote usually says why it failed; it goes with the reason so the open actions show it.
+      const what = failed.detail?.startsWith(failed.label) ? failed.detail : `${failed.label}: ${failed.detail}`
+      const last = failed.label === 'Verification command' ? '' : lastLine(res.outputTail)
+      return { kind: 'failed', timedOut: res.timedOut, error: last ? `${what} Last output: ${last}` : what }
+    }
     return { kind: 'succeeded', outputs }
   }
 
@@ -1315,6 +1347,8 @@ export class WorkflowEngine extends EventEmitter {
     const found = this.locate(live, t)
     if (!found) return { ok: false, steps: [], reason: 'This step is not part of the run.' }
     const { exec, step, item, cleanup } = found
+    // Nothing of an interrupted run moves before Continue, which also asks for the secrets again.
+    if (live.run.interruptedAt) return { ok: false, steps: [], reason: CONTINUE_FIRST }
     const stop = live.run.control.stop
     if (stop && (hasActiveWork(live.run) || live.cleaningUp)) return { ok: false, steps: [], reason: 'The run is stopping. Wait until it has stopped.' }
     // While other work goes on, a cleanup step, a step that waits for the person and a step of an item that has ended can be retried.
@@ -1324,7 +1358,15 @@ export class WorkflowEngine extends EventEmitter {
     if (cleanup) {
       if (!['failed', 'blocked', 'uncertain'].includes(exec.status)) return { ok: false, steps: [], reason: 'Only a cleanup step that failed or could not run can be retried.' }
       if (item && (item.status === 'cleaning-up' || live.itemsInFlight.has(item.index))) return { ok: false, steps: [], reason: 'Wait until the cleanup of this item has finished.' }
-      return { ok: true, mode: 'direct', steps: [{ stepId: step.id, title: step.title, reason: 'The cleanup step runs again with the values of its item.' }] }
+      return {
+        ok: true,
+        mode: 'direct',
+        steps: [{ stepId: step.id, title: step.title, reason: `It runs again with the values of ${item ? item.label : 'the run'}.` }],
+        notes: [
+          'Nothing else runs.',
+          ...(exec.status === 'uncertain' ? ['Its earlier attempt may still be running or may have done part of its work: running it again can do that twice. Check first.'] : [])
+        ]
+      }
     }
     if (!['failed', 'blocked', 'cancelled'].includes(exec.status)) return { ok: false, steps: [], reason: 'Only a step that failed, could not start or was cancelled can be retried.' }
     if (stop && stop.reason !== 'policy') return { ok: false, steps: [], reason: 'This run was stopped. Start the workflow again to process its items; its cleanup steps can still be retried.' }
@@ -1345,7 +1387,7 @@ export class WorkflowEngine extends EventEmitter {
         let why: string | undefined
         if (d.exec.status === 'uncertain') return `It is not known what “${d.step.title}” did. Decide that first.`
         if (d.exec.status !== 'succeeded') why = `It did not complete.`
-        else if (d.exec.effect?.state === 'undone') why = `Undone by “${this.stepById(live.run, d.exec.effect.by)?.title}” at ${new Date(d.exec.effect.at).toLocaleTimeString()}.`
+        else if (d.exec.effect?.state === 'undone') why = `Reversed by the cleanup step “${this.stepById(live.run, d.exec.effect.by)?.title}” at ${new Date(d.exec.effect.at).toLocaleTimeString()}, so it has to run again.`
         else if (d.exec.effect?.state === 'unknown') why = `Its cleanup “${this.stepById(live.run, d.exec.effect.by)?.title}” failed, so its state is not known.`
         else if (d.step.kind === 'thor-scan' && !this.deps.scans.get(String(d.exec.outputs?.scanId ?? ''))) why = 'Its scan was deleted.'
         // A step that is still good stands on its own (a finished scan does not need its mount any more). One that runs again needs
@@ -1374,7 +1416,31 @@ export class WorkflowEngine extends EventEmitter {
     }
     reasons.set(step.id, exec.status === 'blocked' ? 'It could not start.' : exec.status === 'cancelled' ? 'It was cancelled.' : 'It failed.')
     const ordered = scopeSteps.filter((s) => rerun.has(s.id)).map((s) => ({ stepId: s.id, title: s.title, reason: reasons.get(s.id) ?? '' }))
-    return { ok: true, mode: rerun.size === 1 ? 'direct' : 'from', steps: ordered }
+    return { ok: true, mode: rerun.size === 1 ? 'direct' : 'from', steps: ordered, notes: this.retryNotes(live, step as Step, item) }
+  }
+
+  /** What else a retry sets going, so that retrying one step never starts hours of other work by surprise. */
+  private retryNotes(live: Live, step: Step, item?: ItemRun): string[] {
+    const run = live.run
+    const notes: string[] = []
+    const loopNode = this.loopNode(run)
+    const titles = (list: { title: string }[]) => list.map((x) => `“${x.title}”`).join(', ')
+    if (item && loopNode) {
+      const rest = loopNode.steps.slice(loopNode.steps.findIndex((s) => s.id === step.id) + 1)
+      const cleanup = loopNode.cleanup.length ? `its cleanup (${titles(loopNode.cleanup)})` : ''
+      if (rest.length) notes.push(`After it, ${item.label} goes on with ${titles(rest)}${cleanup ? `, then ${cleanup}` : ''}.`)
+      else if (cleanup) notes.push(`After it, the cleanup of ${item.label} runs (${titles(loopNode.cleanup)}).`)
+    }
+    const loop = loopOf(run)
+    const at = run.definition.steps.findIndex((n) => n.id === step.id || (n.kind === 'for-each' && n.steps.some((s) => s.id === step.id)))
+    const later = run.definition.steps.filter((n, i) => i > at && run.nodes[i]?.status === 'skipped').map((n) => (n.kind === 'for-each' ? { title: `${n.title} (all its items)` } : n))
+    if (run.control.stop?.reason === 'policy') {
+      const waiting = (loop?.items ?? []).filter((i) => i.status === 'not-run' && i.steps.every((e) => e.status === 'pending')).length
+      const parts = [waiting ? `${plural(waiting, 'item')} that had not started ${waiting === 1 ? 'is' : 'are'} processed` : '', later.length ? `${titles(later)} ${later.length === 1 ? 'runs' : 'run'}` : ''].filter(Boolean)
+      if (parts.length) notes.push(`The run then goes on where the stop left it: ${parts.join(', then ')}.`)
+    } else if (!item && later.length) notes.push(`Then the steps it held up run: ${titles(later)}.`)
+    if (run.endedAt && run.definition.cleanup.length) notes.push(`The run reopens. When it ends, its workflow cleanup is looked at again (${titles(run.definition.cleanup)}).`)
+    return notes
   }
 
   /** `s` is one of the steps `target` uses values of, directly or through others. */
@@ -1394,6 +1460,7 @@ export class WorkflowEngine extends EventEmitter {
   retry(id: string, t: ExecTarget, secrets: Record<string, string> = {}): WorkflowActionResult {
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
+    if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
     const refused = this.takeSecrets(live, secrets)
     if (refused) return { ok: false, error: refused }
     const plan = this.retryPlan(id, t)
@@ -1494,6 +1561,7 @@ export class WorkflowEngine extends EventEmitter {
     const node = live && this.loopNode(live.run)
     const item = live && loopOf(live.run)?.items[index]
     if (!live || !node || !item) return { ok: false, error: 'This item is not available.' }
+    if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
     if (item.status !== 'attention') return { ok: false, error: 'Only an item that waits for you can be skipped.' }
     for (const e of item.steps) e.attention = false
     this.closeItem(item, 'skipped', `Not run: the item was skipped.`)
@@ -1509,15 +1577,17 @@ export class WorkflowEngine extends EventEmitter {
   resolve(id: string, t: ExecTarget, decision: 'run-again' | 'treated-as-failed' | 'treated-as-done'): WorkflowActionResult {
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
+    if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
     const found = this.locate(live, t)
     if (!found || found.exec.status !== 'uncertain') return { ok: false, error: 'This step does not wait for a decision.' }
     const { exec, step, item, cleanup, index } = found
     const closed = !!item && !cleanup && (!!item.closing || FINAL_ITEM.includes(item.status))
-    if (closed && decision === 'run-again') return { ok: false, error: 'This item has ended. Treat the step as failed or as done; a failed step can then be retried.' }
+    const stoppedByPerson = !!live.run.control.stop && live.run.control.stop.reason !== 'policy'
+    if (closed && decision === 'run-again') return { ok: false, error: `This item has ended. Treat the step as failed or as done${stoppedByPerson ? '' : '; a failed step can then be retried'}.` }
     if (decision === 'treated-as-done' && step.kind !== 'command') return { ok: false, error: 'Only a command can be treated as done: other steps produce values that cannot be made up.' }
     if (decision === 'treated-as-done' && step.kind === 'command' && step.config.outputs.some((o) => o.required)) return { ok: false, error: 'This command has required outputs, so it cannot be treated as done. Run it again or treat it as failed.' }
     exec.resolution = decision
-    this.act(live, decision, step.title + (item ? ` (${item.label})` : ''))
+    this.act(live, DECIDED[decision], step.title + (item ? ` (${item.label})` : ''))
     const run = live.run
     if (decision === 'run-again') {
       exec.status = 'pending'
@@ -1558,12 +1628,31 @@ export class WorkflowEngine extends EventEmitter {
   runCleanupAnyway(id: string, t: ExecTarget): WorkflowActionResult {
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
+    if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
     const found = this.locate(live, t)
     if (!found?.cleanup || found.exec.status !== 'blocked') return { ok: false, error: 'This cleanup step is not waiting.' }
     found.exec.force = true
     found.exec.status = 'pending'
-    this.act(live, 'run cleanup anyway', found.step.title)
+    this.act(live, 'ran a cleanup step anyway', found.step.title + (found.item ? ` (${found.item.label})` : ''))
     void this.cleanupAction(live, found.step as CleanupStep, found.exec, found.item)
+    return { ok: true }
+  }
+
+  /**
+   * The person has dealt with a cleanup step that failed or could not run (by hand, or it was not needed after all): it leaves the open
+   * actions without running, the decision is recorded, and cleanup steps of the same scope that waited are looked at again.
+   */
+  markHandled(id: string, t: ExecTarget): WorkflowActionResult {
+    const live = this.liveOf(id)
+    if (!live) return { ok: false, error: 'This run is not available.' }
+    if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
+    const found = this.locate(live, t)
+    if (!found?.cleanup || !['failed', 'blocked'].includes(found.exec.status) || live.running.has(found.exec)) return { ok: false, error: 'Only a cleanup step that failed or could not run can be marked as handled.' }
+    found.exec.status = 'skipped'
+    found.exec.reason = `Marked as handled by you at ${new Date().toLocaleTimeString()}; THOR UI did not run it again.`
+    this.act(live, 'marked a cleanup step as handled', found.step.title + (found.item ? ` (${found.item.label})` : ''))
+    this.save(live, true)
+    void this.cleanupAction(live, undefined, undefined, found.item)
     return { ok: true }
   }
 

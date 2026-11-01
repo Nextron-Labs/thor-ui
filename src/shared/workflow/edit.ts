@@ -75,7 +75,11 @@ export function moveNode(def: WorkflowDefinition, id: string, by: -1 | 1): Workf
 export function removeNode(def: WorkflowDefinition, id: string): WorkflowDefinition {
   const next = clone(def)
   const list = holder(next, id)
-  if (list) list.splice(list.findIndex((x) => x.id === id), 1)
+  if (!list) return next
+  const [gone] = list.splice(list.findIndex((x) => x.id === id), 1)
+  // A cleanup step that undid the removed step would name a step that is no longer there, which the editor cannot show to untick.
+  const keys = new Set([gone.key, ...(gone.kind === 'for-each' ? [...gone.steps, ...gone.cleanup].map((s) => s.key) : [])])
+  for (const c of [...next.cleanup, ...next.steps.flatMap((n) => (n.kind === 'for-each' ? n.cleanup : []))]) c.undoes = c.undoes.filter((k) => !keys.has(k))
   return next
 }
 

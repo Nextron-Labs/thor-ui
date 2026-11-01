@@ -6,7 +6,7 @@ import type { RunListEntry, WorkflowDefinition, WorkflowListEntry } from '../../
 import { errorsOf, validateDefinition } from '../../shared/workflow/validate'
 import { cleanError } from '../lib/hooks'
 import { hrefFor, navigate } from '../lib/router'
-import { RUN_STATUS, useWorkflowRuns } from '../lib/workflows'
+import { CHOOSING, RUN_STATUS, useWorkflowRuns } from '../lib/workflows'
 import { Banner } from '../ui/Banner'
 import { Button, LinkButton } from '../ui/Button'
 import { ConfirmDialog } from '../ui/Dialog'
@@ -14,8 +14,9 @@ import { EmptyState } from '../ui/EmptyState'
 import { Ic } from '../ui/Ic'
 import { StartDialog } from './workflow/StartDialog'
 
-export function RunStatusBadge({ status }: { status: RunListEntry['status'] }) {
-  const s = RUN_STATUS[status]
+/** A run that waits for its items to be chosen says so: it is a planned stop, not something that went wrong. */
+export function RunStatusBadge({ status, choosing }: { status: RunListEntry['status']; choosing?: boolean }) {
+  const s = choosing && status === 'needs-attention' ? CHOOSING : RUN_STATUS[status]
   return (
     <span className={`badge ${s.tone ? `badge--${s.tone}` : ''}`}>
       <Ic as={s.icon} size={14} className={s.spin ? 'spinner' : ''} />
@@ -27,6 +28,8 @@ export function RunStatusBadge({ status }: { status: RunListEntry['status'] }) {
 /** "12 of 40 items completed" when the run goes through items; what can be said without one otherwise. */
 export function progressText(r: RunListEntry): string {
   if (!r.items) return r.scanIds.length ? plural(r.scanIds.length, 'scan') : 'No items'
+  // A run whose list was empty ends "Completed": say that it processed nothing, so it is not read as a clean result.
+  if (r.endedAt && r.items.total === 0) return 'No items found, nothing scanned'
   const parts = [`${r.items.completed} of ${plural(r.items.total, 'item')} completed`]
   if (r.items.failed) parts.push(`${r.items.failed} failed`)
   if (r.items.skipped) parts.push(`${r.items.skipped} skipped`)
@@ -194,7 +197,7 @@ export function WorkflowsPage() {
                     <td>
                       {lastRun ? (
                         <a href={hrefFor({ name: 'workflow-run', id: lastRun.id })} className="wf-lastrun">
-                          <RunStatusBadge status={lastRun.status} />
+                          <RunStatusBadge status={lastRun.status} choosing={lastRun.choosing} />
                           <span className="meta">{formatShortDateTime(lastRun.createdAt)}</span>
                         </a>
                       ) : (
@@ -275,7 +278,7 @@ export function WorkflowsPage() {
                   </td>
                   <td>
                     <div className="wf-statuscell">
-                      <RunStatusBadge status={r.status} />
+                      <RunStatusBadge status={r.status} choosing={r.choosing} />
                       {r.outstanding > 0 && <span className="meta status--warn">{plural(r.outstanding, 'open action')}</span>}
                     </div>
                   </td>

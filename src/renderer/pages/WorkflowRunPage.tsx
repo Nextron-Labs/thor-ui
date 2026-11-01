@@ -1,13 +1,14 @@
 import { ChevronDown, ChevronRight, CircleAlert, CirclePause, CirclePlay, ExternalLink, FileText, FolderOpen, OctagonX, Radar, RotateCcw } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { formatDuration, formatShortDateTime, plural } from '../../shared/format'
+import { collectionsFor } from '../../shared/workflow/scope'
 import { itemCounts, loopOf, scanIdsOf, type Outstanding } from '../../shared/workflow/status'
 import { placedSteps, STEP_TYPES } from '../../shared/workflow/steps'
-import { isLoopExec, type Attempt, type CleanupStep, type ExecTarget, type ItemRun, type RetryPlan, type Step, type StepExec, type WorkflowRun } from '../../shared/workflow/types'
+import { isLoopExec, type Attempt, type CleanupStep, type ExecTarget, type ForEachNode, type ItemRun, type RetryPlan, type Step, type StepExec, type WorkflowDefinition, type WorkflowRun } from '../../shared/workflow/types'
 import { useNow } from '../lib/hooks'
 import { hrefFor } from '../lib/router'
 import { useLab } from '../lib/store'
-import { EXEC_STATUS, isRunActive, ITEM_STATUS, useWorkflowRun } from '../lib/workflows'
+import { ATTEMPT_OUTCOME, EXEC_STATUS, isRunActive, ITEM_STATUS, ON_HOLD, useWorkflowRun } from '../lib/workflows'
 import { StateBadge } from '../ui/Badges'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
@@ -44,7 +45,7 @@ function AttemptView({ runId, attempt, step }: { runId: string; attempt: Attempt
           {attempt.durationMs !== undefined && ` · ${formatDuration(attempt.durationMs)}`}
           {attempt.exitCode !== undefined && attempt.exitCode !== null && ` · exit code ${attempt.exitCode}`}
           {attempt.signal && ` · ended by ${attempt.signal}`}
-          {attempt.outcome && ` · ${attempt.outcome.replace('-', ' ')}`}
+          {attempt.outcome && ` · ${ATTEMPT_OUTCOME[attempt.outcome] ?? attempt.outcome.replace('-', ' ')}`}
         </span>
       </div>
       {attempt.waiting && <p className="meta">{attempt.waiting}</p>}
@@ -112,6 +113,12 @@ function AttemptView({ runId, attempt, step }: { runId: string; attempt: Attempt
           <span className="meta">
             {plural((scan ?? attempt.scan).counts.Alert, 'alert')} · {plural((scan ?? attempt.scan).counts.Warning, 'warning')} · {plural((scan ?? attempt.scan).counts.Notice, 'notice')}
           </span>
+          {scan?.config.threads !== undefined && scan.state !== 'Queued' && (
+            <span className="meta">
+              {plural(scan.config.threads, 'thread')}
+              {scan.config.threadsShared ? `, its share of the CPU budget with ${plural(scan.config.threadsShared - 1, 'other scan')}` : ''}
+            </span>
+          )}
           {scan && (
             <Button variant="ghost" size="sm" icon={FolderOpen} onClick={() => window.lab.open(scan.config.id, 'folder')}>
               Results folder
@@ -161,12 +168,18 @@ function StepBlock({ run, exec, step, item, marker }: { run: WorkflowRun; exec: 
           <span className="wf-step__title">{step.title}</span>
         </span>
         <span className="wf-step__marker">{marker}</span>
-        <Badge map={EXEC_STATUS} value={exec.status} />
+        {exec.status === 'blocked' && 'when' in step ? <Badge map={{ blocked: ON_HOLD }} value="blocked" /> : <Badge map={EXEC_STATUS} value={exec.status} />}
         {exec.attempts.length > 1 && <span className="meta">{exec.attempts.length} attempts</span>}
         {last?.durationMs !== undefined && <span className="meta num">{formatDuration(last.durationMs)}</span>}
       </button>
       {exec.reason && <p className={`wf-exec__reason ${exec.status === 'failed' || exec.status === 'blocked' ? 'status--err' : exec.status === 'uncertain' ? 'status--warn' : 'meta'}`}>{exec.reason}</p>}
-      {exec.effect && <p className="meta wf-exec__reason">{exec.effect.state === 'undone' ? 'Its effect was undone by a cleanup step.' : 'Its cleanup failed, so its state is not known.'}</p>}
+      {exec.effect && (
+        <p className="meta wf-exec__reason">
+          {exec.effect.state === 'undone'
+            ? `Reversed afterwards by the cleanup step “${titleIn(run, exec.effect.by)}” (${formatShortDateTime(exec.effect.at)}).`
+            : `The cleanup step “${titleIn(run, exec.effect.by)}” failed, so what this step prepared may still be in place. See Open actions.`}
+        </p>
+      )}
       {open && exec.attempts.length > 0 && (
         <div className="wf-exec__attempts">
           {[...exec.attempts].reverse().map((a) => (
@@ -174,59 +187,104 @@ function StepBlock({ run, exec, step, item, marker }: { run: WorkflowRun; exec: 
           ))}
         </div>
       )}
-      {open && exec.attempts.length === 0 && item && <p className="meta wf-exec__reason">Not started.</p>}
+      {open && exec.attempts.length === 0 && item && <p className="meta wf-exec__reason">Has not run yet.</p>}
     </li>
   )
 }
 
+/** The list a For each goes through, by the step that makes it: “Find the images” (files found). */
+function collectionName(def: WorkflowDefinition, collection: string): string {
+  const loop = def.steps.find((n): n is ForEachNode => n.kind === 'for-each')
+  const c = loop && collectionsFor(def, loop).find((x) => `{{ ${x.path} }}` === collection.trim())
+  return c ? `“${c.from}” (${c.label.toLowerCase()})` : collection
+}
+
+const titleIn = (run: WorkflowRun, stepId: string) => placedSteps(run.definition).find((p) => p.step.id === stepId)?.step.title ?? 'a cleanup step'
+
+/** What "Treat as failed" will do, from the failure setting of the step. */
+function failedMeans(step: Step | CleanupStep | undefined, label?: string): string {
+  if (!step || 'when' in step) return 'The cleanup steps after it can then run.'
+  if (step.onFailure === 'skip-item') return `“${step.title}” is set to skip the item: ${label ?? 'the item'} is skipped, its cleanup runs and the next item starts.`
+  if (step.onFailure === 'pause') return `“${step.title}” is set to wait for you: ${label ?? 'the item'} keeps waiting, with Retry and Skip the item.`
+  return `“${step.title}” is set to stop the workflow: no new item starts, running scans are cancelled and the cleanup steps run.`
+}
+
 type Decision = { title: string; body: string; confirm: string; run: () => Promise<{ ok: boolean; error?: string; needSecrets?: string[] } | void> }
 
-function OutstandingPanel({ run, items, act, onRetry }: { run: WorkflowRun; items: Outstanding[]; act: Act; onRetry: (t: ExecTarget, title: string) => void }) {
+function OutstandingPanel({ run, items, act, onRetry }: { run: WorkflowRun; items: Outstanding[]; act: Act; onRetry: (t: ExecTarget, title: string, cleanup: boolean) => void }) {
   const [decision, setDecision] = useState<Decision | null>(null)
   if (!items.length) return null
   const target = (o: Outstanding): ExecTarget => ({ stepId: o.stepId!, ...(o.item !== undefined ? { item: o.item } : {}) })
   const ask = (d: Decision) => setDecision(d)
+  const stepOf = (o: Outstanding) => placedSteps(run.definition).find((p) => p.step.id === o.stepId)?.step
+  const labelOf = (o: Outstanding) => (o.item !== undefined ? loopOf(run)?.items[o.item]?.label : undefined)
+  // Nothing of an interrupted run is decided before Continue, which also asks for the secrets again.
+  const held = run.status === 'interrupted' ? 'Choose Continue first: THOR UI then asks for the secrets again, and you can decide here.' : undefined
+  const doneOff = (o: Outstanding) => {
+    const s = stepOf(o)
+    const required = s?.kind === 'command' ? s.config.outputs.filter((x) => x.required).map((x) => x.name) : []
+    return held ?? (s && s.kind !== 'command' ? 'Not possible: only a command can be treated as done; this step produces values that cannot be made up.' : required.length ? `Not possible: this command must report ${required.map((n) => `“${n}”`).join(', ')}, which only a real run gives.` : undefined)
+  }
+  // Say whether the run is held up by these entries or whether they can wait, and what a failed cleanup can mean.
+  const waits = run.status === 'needs-attention'
+  const lead = waits
+    ? 'The run waits for your decision: no new item starts until you have dealt with the entries marked as waiting. Items that are already active finish.'
+    : run.status === 'interrupted'
+      ? undefined
+      : [
+          items.some((o) => o.kind === 'cleanup' || o.kind === 'work-dir') && 'A cleanup that failed or could not run may have left something behind, such as an attached image or an open connection: check it, then retry the cleanup.',
+          items.some((o) => o.kind === 'failed-step') && 'A failed step can be retried once its cause is fixed. Nothing happens by itself, and you can also leave it as it is.'
+        ].filter(Boolean).join(' ')
   return (
     <section className="wf-outstanding" aria-labelledby="wf-out">
       <h2 className="h2" id="wf-out">
-        Open actions
+        {waits ? 'Waiting for you' : 'Open actions'}
       </h2>
+      {lead && <p className="meta wf-outstanding__lead">{lead}</p>}
       <ul>
         {items.map((o) => (
           <li key={o.key} className={`wf-out wf-out--${o.kind}`}>
             <Ic as={CircleAlert} size={16} className={o.kind === 'failed-step' || o.kind === 'cleanup' ? 'status--err' : 'status--warn'} />
             <div className="wf-out__body">
-              <div className="wf-out__title">{o.title}</div>
+              <div className="wf-out__title">
+                {o.title}
+                {(o.kind === 'attention' || (o.kind === 'uncertain' && waits)) && <span className="badge badge--warning wf-out__waits">Needs you</span>}
+              </div>
               <div className="meta">{o.message}</div>
             </div>
             <div className="wf-out__actions">
               {o.actions.includes('retry') && (
-                <Button size="sm" icon={RotateCcw} onClick={() => onRetry(target(o), o.title)}>
-                  {o.kind === 'cleanup' ? 'Retry cleanup' : 'Retry'}
+                <Button size="sm" icon={RotateCcw} disabled={!!held} title={held} onClick={() => onRetry(target(o), o.title, o.kind === 'cleanup' || !!(stepOf(o) && 'when' in stepOf(o)!))}>
+                  {o.kind === 'cleanup' || (o.kind === 'uncertain' && stepOf(o) && 'when' in stepOf(o)!) ? 'Retry cleanup' : 'Retry'}
                 </Button>
               )}
               {o.actions.includes('run-again') && (
-                <Button size="sm" onClick={() => ask({ title: `Run “${o.title}” again?`, body: 'If the earlier attempt is still running or did part of its work, running it again can do that work twice (mount an image a second time, copy files again). Check first.', confirm: 'Run it again', run: () => window.lab.resolveStep(run.id, target(o), 'run-again') })}>
+                <Button size="sm" disabled={!!held} title={held} onClick={() => ask({ title: `Run “${o.title}” again?`, body: 'If the earlier attempt is still running or did part of its work, running it again can do that work twice (mount an image a second time, copy files again). Check first.', confirm: 'Run it again', run: () => window.lab.resolveStep(run.id, target(o), 'run-again') })}>
                   Run it again
                 </Button>
               )}
               {o.actions.includes('treat-failed') && (
-                <Button size="sm" onClick={() => ask({ title: `Treat “${o.title}” as failed?`, body: 'Its failure setting then applies: the workflow stops, the item is skipped (its cleanup runs), or it waits for you.', confirm: 'Treat as failed', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-failed') })}>
+                <Button size="sm" disabled={!!held} title={held} onClick={() => ask({ title: `Treat “${o.title}” as failed?`, body: failedMeans(stepOf(o), labelOf(o)), confirm: 'Treat as failed', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-failed') })}>
                   Treat as failed
                 </Button>
               )}
               {o.actions.includes('treat-done') && (
-                <Button size="sm" onClick={() => ask({ title: `Treat “${o.title}” as done?`, body: 'Do this only when you have checked that it did its work. The steps after it then go on as if it had succeeded.', confirm: 'Treat as done', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-done') })}>
+                <Button size="sm" disabled={!!doneOff(o)} title={doneOff(o)} onClick={() => ask({ title: `Treat “${o.title}” as done?`, body: 'Do this only when you have checked that it did its work. The steps after it then go on as if it had succeeded.', confirm: 'Treat as done', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-done') })}>
                   Treat as done
                 </Button>
               )}
               {o.actions.includes('run-anyway') && (
-                <Button size="sm" onClick={() => ask({ title: `Run “${o.title}” now?`, body: `${o.message} If that command is still running, the cleanup may release what it is still using.`, confirm: 'Run cleanup now', run: () => window.lab.runCleanupAnyway(run.id, target(o)) })}>
+                <Button size="sm" disabled={!!held} title={held} onClick={() => ask({ title: `Run “${o.title}” anyway?`, body: `${o.message} If that command is still running, the cleanup may release what it is still using.`, confirm: 'Run cleanup anyway', run: () => window.lab.runCleanupAnyway(run.id, target(o)) })}>
                   Run cleanup anyway
                 </Button>
               )}
+              {o.actions.includes('mark-handled') && (
+                <Button size="sm" disabled={!!held} title={held} onClick={() => ask({ title: `Mark “${o.title}” as handled?`, body: 'Do this when you have checked what it should have done, or done it by hand. THOR UI does not run it again; your decision is recorded with the run, and the entry leaves the open actions.', confirm: 'Mark as handled', run: () => window.lab.markCleanupHandled(run.id, target(o)) })}>
+                  Mark as handled
+                </Button>
+              )}
               {o.actions.includes('skip-item') && o.item !== undefined && (
-                <Button size="sm" onClick={() => ask({ title: `Skip the item ${o.title.replace(/^.*\(|\)$/g, '')}?`, body: 'Its remaining steps do not run, its cleanup runs, and the failure stays recorded with the item. The next item starts.', confirm: 'Skip the item', run: () => window.lab.skipItem(run.id, o.item!) })}>
+                <Button size="sm" disabled={!!held} title={held} onClick={() => ask({ title: `Skip the item ${labelOf(o) ?? ''}?`, body: 'Its remaining steps do not run, its cleanup runs, and the failure stays recorded with the item. The next item starts.', confirm: 'Skip the item', run: () => window.lab.skipItem(run.id, o.item!) })}>
                   Skip the item
                 </Button>
               )}
@@ -303,10 +361,11 @@ type ItemFilter = 'all' | 'active' | 'attention' | 'completed' | 'failed' | 'ski
 
 export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
   const { view, error, loaded, reload } = useWorkflowRun(id)
+  const { runs, settings } = useLab()
   const [message, setMessage] = useState<string>()
   const [confirmStop, setConfirmStop] = useState(false)
-  const [retry, setRetry] = useState<{ target: ExecTarget; title: string; plan?: RetryPlan } | null>(null)
-  const [secretsNeeded, setSecretsNeeded] = useState<{ names: string[]; then: (s: Record<string, string>) => Promise<unknown> } | null>(null)
+  const [retry, setRetry] = useState<{ target: ExecTarget; title: string; cleanup: boolean; plan?: RetryPlan } | null>(null)
+  const [secretsNeeded, setSecretsNeeded] = useState<{ names: string[]; confirm: string; then: (s: Record<string, string>) => Promise<unknown> } | null>(null)
   const [secretValues, setSecretValues] = useState<Record<string, string>>({})
   const [filter, setFilter] = useState<ItemFilter>('all')
   const [openItem, setOpenItem] = useState<number | undefined>(item)
@@ -316,8 +375,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
     setMessage(undefined)
     const r = await work()
     if (r && !r.ok) {
-      if (r.needSecrets?.length) setSecretsNeeded({ names: r.needSecrets, then: async () => undefined })
-      else setMessage(r.error ?? 'That did not work.')
+      setMessage(r.error ?? (r.needSecrets?.length ? 'This needs the secrets of the run: choose Continue or Retry, which ask for them.' : 'That did not work.'))
     }
     void reload()
   }
@@ -340,7 +398,9 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
       ? `Pausing: ${counts?.active ? `waiting for ${plural(counts.active, 'active item')} to finish, including cleanup` : 'after the current step'}. No new item starts.`
       : run.status === 'stopping'
         ? 'Stopping: commands are being ended and scans cancelled; cleanup runs once they have.'
-        : undefined
+        : run.status === 'stopped' && run.control.stop?.reason !== 'policy'
+          ? `${run.control.stop?.reason === 'app-quit' ? 'Stopped when THOR UI was closed.' : 'You stopped this run.'} Its steps are not run again: start the workflow again to process the items.`
+          : undefined
   const loopIdx = def.steps.findIndex((n) => n.kind === 'for-each')
   const topBefore = def.steps.map((n, i) => ({ n, e: run.nodes[i], i })).filter(({ n, i }) => n.kind !== 'for-each' && (loopIdx < 0 || i < loopIdx))
   const topAfter = def.steps.map((n, i) => ({ n, e: run.nodes[i], i })).filter(({ n, i }) => n.kind !== 'for-each' && loopIdx >= 0 && i > loopIdx)
@@ -350,17 +410,28 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
   /** What to say beside an item: the step it is on, or where it stopped. */
   const currentStep = (i: ItemRun) => {
     const e = [...i.steps, ...i.cleanup].find((x) => ['running', 'waiting', 'retry-wait'].includes(x.status))
-    if (e) return steps.get(e.stepId)?.title
+    if (e) {
+      const title = steps.get(e.stepId)?.title ?? 'A step'
+      if (e.status === 'retry-wait') return `${title} · waits to try again`
+      if (e.status === 'waiting') return `${title} · waits to start`
+      // A scan of an active item may still be queued behind the limit of scans at a time.
+      const scanId = e.attempts[e.attempts.length - 1]?.scan?.id
+      const scan = scanId ? runs.find((r) => r.config.id === scanId) : undefined
+      if (scan?.state === 'Queued') return `${title} · queued until a scan slot is free (${plural(settings.maxConcurrent, 'scan')} at a time in Settings)`
+      if (scan?.config.threads !== undefined) return `${title} · ${plural(scan.config.threads, 'thread')}`
+      return title
+    }
     if (['failed', 'skipped', 'attention', 'cancelled'].includes(i.status)) {
       const at = i.steps.find((x) => ['failed', 'blocked', 'uncertain', 'cancelled'].includes(x.status))
-      if (at) return `${i.status === 'cancelled' ? 'Stopped at' : 'Failed at'}: ${steps.get(at.stepId)?.title ?? 'a step'}`
+      if (at) return `${at.status === 'uncertain' ? 'Outcome unknown' : i.status === 'cancelled' ? 'Stopped at' : 'Failed at'}: ${steps.get(at.stepId)?.title ?? 'a step'}`
     }
     if (i.cleanup.some((x) => x.status === 'failed' || x.status === 'blocked')) return 'Cleanup is outstanding'
+    if (i.steps.some((x) => x.status === 'uncertain')) return `Outcome unknown: ${steps.get(i.steps.find((x) => x.status === 'uncertain')!.stepId)?.title ?? 'a step'}`
   }
 
-  const openRetry = async (target: ExecTarget, title: string) => {
+  const openRetry = async (target: ExecTarget, title: string, cleanup: boolean) => {
     const plan = await window.lab.retryPlan(run.id, target)
-    setRetry({ target, title, plan })
+    setRetry({ target, title, cleanup, plan })
   }
 
   return (
@@ -374,7 +445,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
       </nav>
       <div className="runhead__title">
         <h1 className="h1">{def.name}</h1>
-        <RunStatusBadge status={run.status} />
+        <RunStatusBadge status={run.status} choosing={loop?.status === 'choosing'} />
         <div className="runhead__actions">
           {(run.status === 'running' || run.status === 'needs-attention') && !run.control.pause && (
             <Button icon={CirclePause} onClick={() => void act(() => window.lab.pauseWorkflowRun(run.id))}>
@@ -387,7 +458,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
               icon={CirclePlay}
               onClick={async () => {
                 const r = await window.lab.resumeWorkflowRun(run.id)
-                if (!r.ok && r.needSecrets?.length) setSecretsNeeded({ names: r.needSecrets, then: (s) => window.lab.resumeWorkflowRun(run.id, s) })
+                if (!r.ok && r.needSecrets?.length) setSecretsNeeded({ names: r.needSecrets, confirm: 'Continue the run', then: (s) => window.lab.resumeWorkflowRun(run.id, s) })
                 else if (!r.ok) setMessage(r.error)
                 void reload()
               }}
@@ -430,7 +501,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
       {view.saveError && <Banner tone="error" title="The run could not be saved">{view.saveError}</Banner>}
 
       {loop?.status === 'choosing' && <ChooseItems run={run} act={act} />}
-      <OutstandingPanel run={run} items={view.outstanding.filter((o) => o.kind !== 'choose-items')} act={act} onRetry={(t, title) => void openRetry(t, title)} />
+      <OutstandingPanel run={run} items={view.outstanding.filter((o) => o.kind !== 'choose-items')} act={act} onRetry={(t, title, cleanup) => void openRetry(t, title, cleanup)} />
 
       {topBefore.length > 0 && (
         <section className="wf-run-section" aria-labelledby="run-before">
@@ -461,13 +532,14 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
                   { value: 'completed' as const, label: 'Completed', count: counts?.completed ?? 0 },
                   { value: 'failed' as const, label: 'Failed', count: counts?.failed ?? 0 },
                   { value: 'skipped' as const, label: 'Skipped', count: counts?.skipped ?? 0 },
-                  { value: 'cancelled' as const, label: 'Cancelled', count: counts?.cancelled ?? 0 },
+                  { value: 'cancelled' as const, label: 'Stopped', count: counts?.cancelled ?? 0 },
                   { value: 'pending' as const, label: 'Pending or not run', count: (counts?.pending ?? 0) + (counts?.notRun ?? 0) }
                 ].filter((o) => o.count > 0 || o.value === 'all' || o.value === filter)}
               />
             )}
           </div>
-          {loop.status === 'pending' && <p className="meta">The items are taken from {loopNode.collection} when the steps before have run.</p>}
+          {loop.status === 'pending' && <p className="meta">The items come from {collectionName(def, loopNode.collection)} once the steps before have run.</p>}
+          {loop.status === 'done' && loop.items.length === 0 && !loop.reason && <p className="status--warn">No items: {collectionName(def, loopNode.collection)} gave an empty list. Nothing was processed or scanned.</p>}
           {loop.reason && <p className={loop.status === 'failed' ? 'status--err' : 'meta'}>{loop.reason}</p>}
           <ul className="wf-items">
             {shown.map((i) => {
@@ -481,7 +553,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
                     <span className="wf-item__label mono">{i.label}</span>
                     <Badge map={ITEM_STATUS} value={i.status} />
                     {cur && <span className="meta">{cur}</span>}
-                    {i.round > 1 && <span className="meta">Round {i.round}</span>}
+                    {i.round > 1 && <span className="meta">{i.round === 2 ? 'Retried once' : `Retried ${i.round - 1} times`}</span>}
                   </button>
                   {isOpen && (
                     <div className="wf-item__body">
@@ -495,10 +567,10 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
                       </ol>
                       {i.history.length > 0 && (
                         <details className="wf-details">
-                          <summary>Earlier rounds ({i.history.length})</summary>
+                          <summary>Steps before the retry ({i.history.length})</summary>
                           {i.history.map((h) => (
                             <div key={h.round}>
-                              <h3 className="h3">Round {h.round}</h3>
+                              <h3 className="h3">{h.round === 1 ? 'First run' : `Retry ${h.round - 1}`}</h3>
                               <ol className="wf-execs">
                                 {h.steps.map((e, n) => (
                                   <StepBlock key={e.stepId} run={run} exec={e} step={loopNode.steps[n]} item={i} marker="Each item" />
@@ -587,13 +659,15 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
             void act(() => window.lab.stopWorkflowRun(run.id))
           }}
         >
-          No new item starts. Running commands are ended and running scans are cancelled (what they found so far is kept). Then the cleanup steps that apply run. Nothing is undone beyond what those steps do.
+          {run.status === 'interrupted'
+            ? 'No new item starts and queued work is dropped. Commands that were running before THOR UI closed cannot be ended from here: the cleanup steps that depend on them wait until you have checked them. The other cleanup steps that apply run. Nothing is undone beyond what those steps do.'
+            : 'No new item starts. Running commands are ended and running scans are cancelled (what they found so far is kept). Then the cleanup steps that apply run. Nothing is undone beyond what those steps do.'}
         </ConfirmDialog>
       )}
       {retry && (
         <ConfirmDialog
-          title={retry.plan?.ok ? (retry.plan.mode === 'from' ? `Retry from “${retry.plan.steps[0].title}”?` : `Retry “${retry.title}”?`) : `“${retry.title}” cannot be retried`}
-          confirmLabel={retry.plan?.ok ? 'Retry' : undefined}
+          title={retry.plan?.ok ? `Retry “${retry.title}”?` : `“${retry.title}” cannot be retried`}
+          confirmLabel={retry.plan?.ok ? (retry.cleanup ? 'Retry cleanup' : 'Retry') : undefined}
           cancelLabel={retry.plan?.ok ? 'Cancel' : 'Close'}
           tone="primary"
           onClose={() => setRetry(null)}
@@ -603,7 +677,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
             if (!r.plan?.ok) return
             void (async () => {
               const res = await window.lab.retryStep(run.id, r.target)
-              if (!res.ok && res.needSecrets?.length) setSecretsNeeded({ names: res.needSecrets, then: (s) => window.lab.retryStep(run.id, r.target, s) })
+              if (!res.ok && res.needSecrets?.length) setSecretsNeeded({ names: res.needSecrets, confirm: 'Retry', then: (s) => window.lab.retryStep(run.id, r.target, s) })
               else if (!res.ok) setMessage(res.error)
               void reload()
             })()
@@ -611,7 +685,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
         >
           {retry.plan?.ok ? (
             <>
-              {retry.plan.mode === 'from' ? <p>Steps it needs have to run again first:</p> : <p>Only this step runs again{retry.target.item !== undefined ? ', then the rest of the item and its cleanup' : ''}.</p>}
+              <p>{retry.plan.mode === 'from' ? 'Steps it uses values of have to run again too. These steps run, in this order:' : 'Only this step runs again:'}</p>
               <ol className="wf-plan">
                 {retry.plan.steps.map((s) => (
                   <li key={s.stepId}>
@@ -619,7 +693,10 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
                   </li>
                 ))}
               </ol>
-              <p className="meta">A THOR scan step that runs again starts a new scan; earlier scans keep their state.</p>
+              {retry.plan.notes?.map((n) => (
+                <p key={n}>{n}</p>
+              ))}
+              {retry.plan.steps.some((s) => steps.get(s.stepId)?.kind === 'thor-scan') && <p className="meta">A THOR scan step that runs again starts a new scan; earlier scans keep their state.</p>}
             </>
           ) : (
             retry.plan?.reason
@@ -629,7 +706,8 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
       {secretsNeeded && (
         <ConfirmDialog
           title="Enter the secrets again"
-          confirmLabel="Continue"
+          confirmLabel={secretsNeeded.confirm}
+          confirmDisabled={secretsNeeded.names.some((n) => (secretValues[n] ?? '').length < 4)}
           cancelLabel="Cancel"
           tone="primary"
           onClose={() => setSecretsNeeded(null)}
@@ -644,7 +722,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
             })
           }}
         >
-          <p>Secrets are not kept when THOR UI ends, and this run needs them to go on.</p>
+          <p>THOR UI does not keep secrets after it closes. Enter the same values as at the start; they are used for this run only and never saved. Each has at least 4 characters.</p>
           {secretsNeeded.names.map((n) => {
             const p = def.parameters.find((x) => x.name === n)
             return (

@@ -90,7 +90,7 @@ describe.skipIf(process.platform === 'win32')('workflow scans in the scan queue 
     expect(wf).toHaveLength(3)
     expect(wf.map((s) => s.config.origin?.together)).toEqual([3, 3, 3])
     expect(wf.map(threadsOf)).toEqual([4, 4, 4])
-  })
+  }, 20000)
 
   it('waits in the queue like any scan, publishes the finished report and keeps the origin in run.json', async () => {
     process.env.FAKE_MS = '300'

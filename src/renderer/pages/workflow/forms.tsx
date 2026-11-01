@@ -1,6 +1,8 @@
 import { FolderOpen, Plus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { plural } from '../../../shared/format'
 import { unavailableReason } from '../../../shared/mode'
+import { autoThreads, clampThreads } from '../../../shared/resources'
 import type { ScopeValue } from '../../../shared/workflow/scope'
 import { PUBLISH_LOCALS, SHELL_KINDS, SHELLS } from '../../../shared/workflow/steps'
 import type { ReportKind, ShellInfo, ShellKind, Step, WorkflowDefinition, WorkflowIssue } from '../../../shared/workflow/types'
@@ -12,6 +14,18 @@ import { Unavailable } from '../../ui/Unavailable'
 import { InsertValueMenu, ValueField } from './ValueField'
 
 type Of<K extends Step['kind']> = Extract<Step, { kind: K }>
+
+/**
+ * The threads an automatic scan of this workflow gets now: the CPU budget divided by the items whose scans run together, at most the scans
+ * allowed at a time. Other scans running then lower it further when the scan starts.
+ */
+export function useThreadShare(itemsAtOnce: number) {
+  const { settings, capabilities } = useLab()
+  const cores = capabilities.cpuCores
+  const budget = clampThreads(settings.threadBudget, cores)
+  const together = Math.max(1, Math.min(itemsAtOnce, settings.maxConcurrent))
+  return { budget, together, perScan: autoThreads(budget, cores, together), maxConcurrent: settings.maxConcurrent }
+}
 
 export interface FormProps<K extends Step['kind']> {
   step: Of<K>
@@ -225,9 +239,15 @@ export function CommandForm({ step, scope, issues, change, shells }: FormProps<'
   )
 }
 
-export function ScanForm({ step, scope, issues, change }: FormProps<'thor-scan'>) {
+export function ScanForm({ step, def, scope, issues, change }: FormProps<'thor-scan'>) {
   const { scanner, settings } = useLab()
   const f = step.config.scan
+  const loop = def.steps.find((n) => n.kind === 'for-each')
+  const share = useThreadShare(loop?.kind === 'for-each' && loop.steps.some((s) => s.id === step.id) ? loop.maxActive : 1)
+  const threadsHelp =
+    share.together > 1
+      ? `Empty: each scan gets its share of the CPU budget. With ${share.together} items scanned at the same time, that is ${share.perScan} of the ${plural(share.budget, 'thread')}, fewer when other scans run then. THOR cannot change it once a scan has started.`
+      : `Empty: its share of the CPU budget (${plural(share.budget, 'thread')}): all of it when it runs alone, less when other scans run at the same time.`
   const text = textValues(scope)
   const mappingOff = unavailableReason('pathRemap', scanner)
   const auditOff = unavailableReason('auditTrail', scanner)
@@ -293,8 +313,8 @@ export function ScanForm({ step, scope, issues, change }: FormProps<'thor-scan'>
             </select>
           )}
         </Field>
-        <Field label="Threads" optional help="Empty: the CPU budget of Settings." error={errFor(issues, 'scan.threads')}>
-          {(a) => <input {...a} className="input input--num" inputMode="numeric" value={f.threads} onChange={(e) => set((x) => void (x.threads = e.target.value))} />}
+        <Field label="Threads" optional help={threadsHelp} error={errFor(issues, 'scan.threads')}>
+          {(a) => <input {...a} className="input input--num input--num-wide" inputMode="numeric" value={f.threads} placeholder={`Automatic (${share.perScan})`} onChange={(e) => set((x) => void (x.threads = e.target.value))} />}
         </Field>
         <Field label="File size limit" optional help="For example 200MB. Empty keeps THOR's default.">
           {(a) => <input {...a} className="input input--mono" value={f.sizeLimit} onChange={(e) => set((x) => void (x.sizeLimit = e.target.value))} />}
@@ -302,7 +322,7 @@ export function ScanForm({ step, scope, issues, change }: FormProps<'thor-scan'>
         <Field label="Exclusions" optional help="One pattern per line, as on the New scan page." error={errFor(issues, 'scan.excludes')}>
           {(a) => <ValueField id={a.id} multiline value={f.excludes} onChange={(v) => set((x) => void (x.excludes = v))} values={text} />}
         </Field>
-        <Field label="Audit trail" help={auditOff ? <Unavailable>{auditOff}</Unavailable> : `Empty follows Settings (now ${settings.auditTrail ? 'on' : 'off'}).`}>
+        <Field label="Audit trail" help={auditOff ? <Unavailable>{auditOff}</Unavailable> : `“As in Settings” is ${settings.auditTrail ? 'on' : 'off'} now.`}>
           {(a) => (
             <select {...a} className="select" disabled={!!auditOff} value={f.audit === null ? '' : f.audit ? 'on' : 'off'} onChange={(e) => set((x) => void (x.audit = e.target.value === '' ? null : e.target.value === 'on'))}>
               <option value="">As in Settings</option>

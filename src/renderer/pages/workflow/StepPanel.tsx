@@ -1,14 +1,15 @@
 import { CircleAlert, Plus, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { plural } from '../../../shared/format'
 import { parseTemplate, refName } from '../../../shared/workflow/refs'
 import { collectionsFor, itemShape, scopeFor } from '../../../shared/workflow/scope'
 import { isCleanup, placedSteps, STEP_TYPES, stepOutputs, templateFields } from '../../../shared/workflow/steps'
 import type { CleanupStep, ForEachNode, Outcome, ParamType, ShellInfo, Step, WorkflowDefinition, WorkflowIssue, WorkflowParameter } from '../../../shared/workflow/types'
-import { IDENT, KEY } from '../../../shared/workflow/validate'
+import { IDENT, KEY, RESERVED_KEYS } from '../../../shared/workflow/validate'
 import { Button } from '../../ui/Button'
 import { Checkbox, Field } from '../../ui/Field'
 import { Ic } from '../../ui/Ic'
-import { CommandForm, errFor, FindForm, InputListForm, NumberField, PublishForm, ScanForm } from './forms'
+import { CommandForm, errFor, FindForm, InputListForm, NumberField, PublishForm, ScanForm, useThreadShare } from './forms'
 import { STEP_ICONS } from './icons'
 
 function IssueList({ issues }: { issues: WorkflowIssue[] }) {
@@ -29,7 +30,7 @@ function IssueList({ issues }: { issues: WorkflowIssue[] }) {
 function KeyField({ value, taken, onRename, error }: { value: string; taken: string[]; onRename: (k: string) => void; error?: string }) {
   const [text, setText] = useState(value)
   useEffect(() => setText(value), [value])
-  const problem = !KEY.test(text) ? 'Start with a letter; use letters, digits, - and _.' : text !== value && taken.includes(text) ? 'Another step has this key.' : undefined
+  const problem = !KEY.test(text) ? 'Start with a letter; use letters, digits, - and _.' : RESERVED_KEYS.includes(text.toLowerCase()) ? `“${text}” is the name of each item's work folder. Choose another.` : text !== value && taken.includes(text) ? 'Another step has this key.' : undefined
   return (
     <Field label="Key" help="Later steps refer to this step's values as steps.<key>.<output>. Changing it updates those references." error={problem ?? error}>
       {(a) => <input {...a} className="input input--mono" value={text} spellCheck={false} onChange={(e) => setText(e.target.value)} onBlur={() => (!problem && text !== value ? onRename(text) : setText(value))} />}
@@ -131,7 +132,7 @@ export function StepPanel({
         {cleanup ? (
           <p className="field__help">When its retries are used up, a cleanup step is listed as outstanding with its error, and can be retried on its own. The other cleanup steps still run.</p>
         ) : (
-          <Field label="Then" error={errFor(issues, 'onFailure')}>
+          <Field label="If it fails" help={step.retry.count > 0 ? `After ${plural(step.retry.count, 'retry', 'retries')} that failed as well.` : undefined} error={errFor(issues, 'onFailure')}>
             {(a) => (
               <select {...a} className="select" value={step.onFailure} onChange={(e) => onChange((s) => void (s.onFailure = e.target.value as Step['onFailure']))}>
                 <option value="stop">Stop the workflow</option>
@@ -150,6 +151,16 @@ export function LoopPanel({ def, loop, issues, onChange, onRename }: { def: Work
   const collections = collectionsFor(def, loop)
   const shape = itemShape(def, loop)
   const taken = [...placedSteps(def).map((p) => p.step.key)]
+  // How many items at once meets the limit of scans at a time and the CPU budget, in numbers for this computer.
+  const share = useThreadShare(loop.maxActive)
+  const hasScan = loop.steps.some((s) => s.kind === 'thor-scan')
+  const atOnceHelp = !hasScan
+    ? 'Steps of different items run side by side; work folders and commands count too.'
+    : loop.maxActive <= 1
+      ? `One item after the other: its scan gets the whole CPU budget (${share.budget} threads).`
+      : loop.maxActive > share.maxConcurrent
+        ? `Settings allows ${plural(share.maxConcurrent, 'scan')} at a time, so ${share.maxConcurrent === 1 ? 'only one item is scanned' : `only ${share.maxConcurrent} items are scanned`} at once; the others are prepared and wait for a slot. Each scan gets ${share.perScan} of the ${share.budget} threads.`
+        : `Up to ${loop.maxActive} items are prepared and scanned at once, and each scan gets ${share.perScan} of the ${share.budget} threads of the CPU budget.`
   return (
     <div className="wf-panel">
       <div className="wf-panel__type">
@@ -189,7 +200,7 @@ export function LoopPanel({ def, loop, issues, onChange, onRename }: { def: Work
         </Field>
       )}
       <div className="wf-row">
-        <NumberField label="Items at the same time" min={1} max={16} value={loop.maxActive} help="Also limits preparation and work folders; scans still wait for a free slot." error={errFor(issues, 'maxActive')} onChange={(v) => onChange((n) => void (n.maxActive = v))} />
+        <NumberField label="Items at the same time" min={1} max={16} value={loop.maxActive} help={atOnceHelp} error={errFor(issues, 'maxActive')} onChange={(v) => onChange((n) => void (n.maxActive = v))} />
         <NumberField label="Most items" min={1} max={100000} value={loop.maxItems} help="A longer list fails the step." error={errFor(issues, 'maxItems')} onChange={(v) => onChange((n) => void (n.maxItems = v))} />
       </div>
       <Checkbox checked={loop.confirmItems} onChange={(v) => onChange((n) => void (n.confirmItems = v))} label="Let me choose the items before they are processed" help="The run stops once the items are known and shows them as a list to tick." />
