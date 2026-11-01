@@ -6,7 +6,7 @@ import { showFlags, thorSaid } from '../shared/customFlags'
 import { foldText } from '../shared/triage'
 import { formatDuration } from '../shared/format'
 import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
-import { clampThreads, cpuCeiling } from '../shared/resources'
+import { autoThreads, clampThreads, cpuCeiling, scansTogether } from '../shared/resources'
 import { toLevels } from '../shared/workers'
 import type {
   AddFilterResult,
@@ -445,6 +445,25 @@ export class RunManager extends EventEmitter {
     return h.sourceCheck
   }
 
+  /**
+   * A scan with automatic threads gets its share of the CPU budget, decided just before THOR starts (it cannot change later): the
+   * budget divided by the scans that will run with it. It counts itself, the scans running, those waiting to start, and the items its
+   * workflow runs at once, up to the limit of scans at a time.
+   */
+  private shareThreads(h: Handle) {
+    const cfg = h.summary.config
+    if (!cfg.threadsAuto) return
+    const waitingScans = this.queue.map((id) => this.runs.get(id)).filter((q): q is Handle => !!q && q !== h && q.summary.state === 'Queued' && !runsAlone(q.summary.config))
+    const runningScans = [...this.runs.values()].filter((x) => ACTIVE.includes(x.summary.state))
+    const run = cfg.origin?.workflowRunId
+    const batch = run ? [...runningScans, ...waitingScans].filter((x) => x.summary.config.origin?.workflowRunId === run).length : 1
+    const together = scansTogether({ running: runningScans.length, waiting: waitingScans.length, maxConcurrent: this.getSettings().maxConcurrent, hint: cfg.origin?.together, batch, alone: runsAlone(cfg) })
+    cfg.threads = autoThreads(this.budget(), this.cores, together)
+    cfg.threadsShared = together > 1 ? together : undefined
+    this.persist(h)
+    this.markDirty(h)
+  }
+
   private async start(h: Handle) {
     const cfg = h.summary.config
     const thorDir = this.getSettings().thorDir
@@ -477,6 +496,8 @@ export class RunManager extends EventEmitter {
       }
     }
     h.summary.progressFile = useProgress ? runPaths(cfg).progress : undefined
+    // The thread count is decided as late as possible: scans started together have all reached this point or are waiting for it.
+    this.shareThreads(h)
     // THOR starts with the CPU limit the budget stands for, so it is right from the first second; the channel changes it later.
     const launch = { commandPipe: channel?.path, cpuLimit: this.ceiling() }
     const args = buildArgs(cfg, { progressOutput: h.summary.progressFile, ...launch })

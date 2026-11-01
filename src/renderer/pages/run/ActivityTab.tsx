@@ -82,7 +82,7 @@ export function ActivityTab({ run }: { run: RunSummary }) {
             <dd>
               <span className="num">{c.threads}</span>
               <div className="meta">
-                {c.threadsAuto === true ? 'From the CPU budget when the scan was created. ' : c.threadsAuto === false ? 'Chosen for this scan. ' : ''}THOR cannot change its thread count while a scan runs.
+                {c.threadsAuto === true ? (c.threadsShared ? `Its share of the CPU budget: ${c.threadsShared} scans ran together when it started. ` : 'The CPU budget when it started. ') : c.threadsAuto === false ? 'Chosen for this scan. ' : ''}THOR cannot change its thread count while a scan runs.
               </div>
             </dd>
             {live && (

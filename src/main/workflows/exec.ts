@@ -1,0 +1,382 @@
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
+import { SHELLS } from '../../shared/workflow/steps'
+import type { ShellInfo, ShellKind } from '../../shared/workflow/types'
+import { StreamRedactor } from './redact'
+
+/**
+ * Runs the scripts of Command steps. The script is written to a file and the chosen interpreter runs that file, so a one-line command and a
+ * long script take the same way and nothing has to be quoted for a command line. Workflow values arrive as environment variables only.
+ * Nothing is translated between platforms: a PowerShell script needs PowerShell.
+ */
+
+/** An executable on PATH (with PATHEXT on Windows), or undefined. */
+export function findExecutable(name: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | undefined {
+  const sep = platform === 'win32' ? ';' : ':'
+  const exts = platform === 'win32' ? ['', ...(env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : ['']
+  const pathVar = env.PATH ?? env.Path ?? ''
+  for (const dir of pathVar.split(sep).filter(Boolean)) {
+    for (const ext of exts) {
+      const candidate = path.join(dir.replace(/^"|"$/g, ''), name + ext)
+      try {
+        const st = fs.statSync(candidate)
+        if (st.isFile() && (platform === 'win32' || (st.mode & 0o111) !== 0)) return candidate
+      } catch {
+        /* not here */
+      }
+    }
+  }
+}
+
+/** The shells of this computer and where they are. */
+export function detectShells(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): ShellInfo[] {
+  const win = platform === 'win32'
+  const found = (kind: ShellKind, file: string | undefined, missing: string, note?: string): ShellInfo =>
+    file ? { kind, available: true, path: file, ...(note ? { note } : {}) } : { kind, available: false, note: missing }
+  const onlyWindows = (kind: ShellKind): ShellInfo => ({ kind, available: false, note: `${SHELLS[kind].label} exists only on Windows` })
+
+  let bash = findExecutable('bash', env, platform)
+  let bashNote: string | undefined
+  if (win) {
+    // System32\bash.exe starts WSL, where C:\ is /mnt/c. Git for Windows' bash sees Windows paths as they are, so it is preferred.
+    const git = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs')]
+      .filter((d): d is string => !!d)
+      .map((d) => path.join(d, 'Git', 'bin', 'bash.exe'))
+      .find((p) => fs.existsSync(p))
+    if (git) bash = git
+    else if (bash && /\\system32\\bash\.exe$/i.test(bash)) bashNote = 'this is the bash of WSL: it runs in Linux, where C:\\ is /mnt/c'
+  }
+  const python = findExecutable('python3', env, platform) ?? findExecutable('python', env, platform)
+  return [
+    found('bash', bash, 'bash was not found on PATH', bashNote),
+    found('sh', findExecutable('sh', env, platform), 'sh was not found on PATH'),
+    found('pwsh', findExecutable('pwsh', env, platform), 'pwsh (PowerShell 7) was not found on PATH'),
+    win ? found('powershell', findExecutable('powershell', env, platform), 'powershell.exe was not found on PATH') : onlyWindows('powershell'),
+    win ? found('cmd', env.ComSpec ?? env.COMSPEC ?? findExecutable('cmd', env, platform), 'cmd.exe was not found') : onlyWindows('cmd'),
+    found('python', python, 'python3 was not found on PATH')
+  ]
+}
+
+/** The file a script is saved as, in the form its interpreter reads best. */
+export function scriptContent(shell: ShellKind, script: string): string | Buffer {
+  const lf = script.replace(/\r\n?/g, '\n')
+  switch (shell) {
+    case 'pwsh':
+    case 'powershell':
+      // Windows PowerShell reads a file without a byte order mark in the ANSI code page.
+      return Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(lf, 'utf8')])
+    case 'cmd':
+      // UTF-8 from the second line on, and the commands themselves are not echoed, as in any batch file that starts with @echo off.
+      return `@echo off\r\nchcp 65001 >nul\r\n${lf.replace(/\n/g, '\r\n')}\r\n`
+    default:
+      return lf.endsWith('\n') ? lf : lf + '\n'
+  }
+}
+
+/** How the interpreter is started for a script file. */
+export function invocation(shell: ShellKind, file: string): { args: string[]; verbatim?: boolean } {
+  switch (shell) {
+    case 'bash':
+      return { args: ['--noprofile', '--norc', file] }
+    case 'sh':
+      return { args: [file] }
+    case 'pwsh':
+    case 'powershell':
+      // The execution policy applies to this one process only; without it Windows refuses to run a script file it did not sign.
+      return { args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file] }
+    case 'cmd':
+      // /v:on: !NAME! expands after the line is read, so characters like & and | in a value stay text. cmd reads its own command line, so
+      // it is passed as written (/s drops the outer quotes).
+      return { args: ['/d', '/v:on', '/s', '/c', `""${file}""`], verbatim: true }
+    case 'python':
+      return { args: ['-X', 'utf8', file] }
+  }
+}
+
+export type KillOutcome = 'exited' | 'forced' | 'unconfirmed'
+
+const isAlive = (pid: number, group: boolean) => {
+  try {
+    process.kill(group ? -pid : pid, 0)
+    return true
+  } catch (e: any) {
+    return e?.code === 'EPERM'
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+/** A process and everything below it on Windows, from Win32_Process (best effort: empty when it cannot be read within a few seconds). */
+function windowsTree(root: number): Promise<number[]> {
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'],
+      { windowsHide: true, timeout: 5000, maxBuffer: 4 * 1024 * 1024 },
+      (err, out) => {
+        if (err) return resolve([])
+        const children = new Map<number, number[]>()
+        for (const line of String(out).split(/\r?\n/)) {
+          const [p, parent] = line.trim().split(/\s+/).map(Number)
+          if (!p || Number.isNaN(parent)) continue
+          children.set(parent, [...(children.get(parent) ?? []), p])
+        }
+        const all: number[] = []
+        const walk = (p: number) => {
+          for (const c of children.get(p) ?? []) {
+            if (all.includes(c) || c === root) continue
+            all.push(c)
+            walk(c)
+          }
+        }
+        walk(root)
+        resolve(all)
+      }
+    )
+  })
+}
+
+/**
+ * Ends a command with everything it started. POSIX: the command runs in a process group of its own, which is asked to end (SIGTERM) and
+ * killed after the grace time. Windows: taskkill ends the process tree, forced after the grace time. 'unconfirmed' when processes of it
+ * are still there afterwards: whatever they hold (a mount, a connection) may still be in use.
+ */
+export async function killTree(child: ChildProcess, graceMs = 10_000, platform: string = process.platform): Promise<KillOutcome> {
+  const pid = child.pid
+  if (!pid) return 'exited'
+  const exited = () => child.exitCode !== null || child.signalCode !== null
+  if (platform === 'win32') {
+    const taskkill = (force: boolean) =>
+      new Promise<void>((resolve) => execFile('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], { windowsHide: true }, () => resolve()))
+    // The processes it started, listed before anything ends: afterwards the parent links are gone.
+    const tree = await windowsTree(pid)
+    const survivors = () => tree.filter((p) => isAlive(p, false))
+    await taskkill(false)
+    for (let t = 0; t < graceMs && (!exited() || survivors().length); t += 200) await sleep(200)
+    if (exited() && !survivors().length) return 'exited'
+    await taskkill(true)
+    for (const p of survivors()) {
+      try {
+        process.kill(p)
+      } catch {
+        /* gone, or not ours to end */
+      }
+    }
+    for (let t = 0; t < 5000 && (!exited() || survivors().length); t += 200) await sleep(200)
+    return exited() && !survivors().length ? 'forced' : 'unconfirmed'
+  }
+  const signal = (s: NodeJS.Signals) => {
+    try {
+      process.kill(-pid, s)
+    } catch {
+      /* the group is gone */
+    }
+  }
+  signal('SIGTERM')
+  for (let t = 0; t < graceMs && isAlive(pid, true); t += 100) await sleep(100)
+  if (!isAlive(pid, true)) return 'exited'
+  signal('SIGKILL')
+  for (let t = 0; t < 3000 && isAlive(pid, true); t += 100) await sleep(100)
+  return isAlive(pid, true) ? 'unconfirmed' : 'forced'
+}
+
+export interface ExecRequest {
+  shell: ShellKind
+  interpreter: string
+  script: string
+  /** Path of the script file without its extension (it is added for the shell). */
+  scriptBase: string
+  cwd?: string
+  /** Added to this application's environment: the inputs and the THOR_UI_* values. */
+  env: Record<string, string>
+  timeoutMs?: number
+  logFile: string
+  /** Concealed in the log and the tail. */
+  secrets: string[]
+  /** Also looked for in the output (a success check), before anything is concealed. */
+  expectText?: string
+  /** Ends the command (Stop). */
+  signal?: AbortSignal
+  onSpawn?: (pid: number) => void
+  graceMs?: number
+}
+
+export interface ExecResult {
+  exitCode: number | null
+  signal: string | null
+  timedOut: boolean
+  cancelled: boolean
+  /** It was asked to end and processes of it are still there. */
+  terminationUnconfirmed: boolean
+  startedAt: string
+  endedAt: string
+  durationMs: number
+  outputTail: string
+  outputBytes: number
+  /** The text of `expectText` appeared in the output. */
+  sawText: boolean
+  /** It could not be started at all. */
+  error?: string
+  scriptFile: string
+}
+
+const LOG_LIMIT = 50 * 1024 * 1024
+const TAIL = 16 * 1024
+
+/** Merges the inputs into the environment. Windows does not tell names apart by letter case, so an input replaces a variable of any case. */
+export function mergedEnv(base: NodeJS.ProcessEnv, add: Record<string, string>, platform: string = process.platform): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base }
+  if (platform === 'win32') {
+    const names = new Set(Object.keys(add).map((k) => k.toUpperCase()))
+    for (const k of Object.keys(env)) if (names.has(k.toUpperCase())) delete env[k]
+  }
+  return { ...env, ...add }
+}
+
+export async function runScript(req: ExecRequest): Promise<ExecResult> {
+  const scriptFile = `${req.scriptBase}.${SHELLS[req.shell].ext}`
+  const startedAt = new Date()
+  const result = (extra: Partial<ExecResult>): ExecResult => {
+    const endedAt = new Date()
+    return {
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      cancelled: false,
+      terminationUnconfirmed: false,
+      startedAt: startedAt.toISOString(),
+      endedAt: endedAt.toISOString(),
+      durationMs: endedAt.getTime() - startedAt.getTime(),
+      outputTail: '',
+      outputBytes: 0,
+      sawText: false,
+      scriptFile,
+      ...extra
+    }
+  }
+  try {
+    fs.mkdirSync(path.dirname(scriptFile), { recursive: true })
+    fs.writeFileSync(scriptFile, scriptContent(req.shell, req.script), { mode: 0o600 })
+  } catch (e: any) {
+    return result({ error: `The script could not be saved (${e?.code ?? e?.message}): ${scriptFile}` })
+  }
+  if (req.cwd) {
+    try {
+      if (!fs.statSync(req.cwd).isDirectory()) return result({ error: `The working directory is not a directory: ${req.cwd}` })
+    } catch (e: any) {
+      return result({ error: `The working directory is not available (${e?.code ?? e?.message}): ${req.cwd}` })
+    }
+  }
+  if (req.signal?.aborted) return result({ cancelled: true, error: 'Stopped before it started.' })
+
+  const out = fs.createWriteStream(req.logFile, { flags: 'a', mode: 0o600 })
+  out.on('error', () => undefined)
+  let written = 0
+  let tail = ''
+  let truncated = false
+  let sawText = false
+  const expect = req.expectText ?? ''
+  const write = (text: string) => {
+    if (!text) return
+    tail = (tail + text).slice(-TAIL)
+    const bytes = Buffer.byteLength(text)
+    if (written + bytes > LOG_LIMIT) {
+      if (!truncated) out.write('\n[THOR UI: the output is longer than 50 MB; the rest is not kept in this file. The end is shown in the run view.]\n')
+      truncated = true
+    } else out.write(text)
+    written += bytes
+  }
+  /** stdout and stderr each have their own decoder, redactor and search window: a secret split on one is not mixed with the other. */
+  const stream = () => {
+    const decoder = new StringDecoder('utf8')
+    const redactor = new StreamRedactor(req.secrets)
+    let seen = ''
+    const look = (text: string) => {
+      if (!expect || sawText) return
+      // The text can be split between two pieces of output: the end of each piece is kept for the next.
+      const hay = seen + text
+      if (hay.includes(expect)) sawText = true
+      seen = hay.slice(Math.max(0, hay.length - (expect.length - 1)))
+    }
+    return {
+      data: (d: Buffer) => {
+        const text = decoder.write(d)
+        look(text)
+        write(redactor.push(text))
+      },
+      end: () => {
+        const text = decoder.end()
+        look(text)
+        write(redactor.push(text) + redactor.end())
+      }
+    }
+  }
+
+  const { args, verbatim } = invocation(req.shell, scriptFile)
+  let child: ChildProcess
+  try {
+    child = spawn(req.interpreter, args, {
+      cwd: req.cwd || path.dirname(scriptFile),
+      env: mergedEnv(process.env, req.env),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
+      windowsHide: true,
+      windowsVerbatimArguments: !!verbatim
+    })
+  } catch (e: any) {
+    out.end()
+    return result({ error: `${SHELLS[req.shell].label} could not be started: ${e?.message ?? e}` })
+  }
+  const stdout = stream()
+  const stderr = stream()
+  child.stdout?.on('data', stdout.data)
+  child.stderr?.on('data', stderr.data)
+
+  let timedOut = false
+  let cancelled = false
+  let killing: Promise<KillOutcome> | undefined
+  const end = (why: 'timeout' | 'stop') => {
+    if (killing) return
+    if (why === 'timeout') timedOut = true
+    else cancelled = true
+    killing = killTree(child, req.graceMs ?? 10_000)
+  }
+  const timer = req.timeoutMs ? setTimeout(() => end('timeout'), req.timeoutMs) : undefined
+  const onAbort = () => end('stop')
+  req.signal?.addEventListener('abort', onAbort)
+
+  const finished = await new Promise<{ code: number | null; signal: string | null; error?: string }>((resolve) => {
+    let done = false
+    const finish = (r: { code: number | null; signal: string | null; error?: string }) => {
+      if (done) return
+      done = true
+      resolve(r)
+    }
+    child.once('spawn', () => child.pid && req.onSpawn?.(child.pid))
+    child.once('error', (e) => finish({ code: null, signal: null, error: `${SHELLS[req.shell].label} could not be started: ${e.message}` }))
+    // A process it left behind can hold the pipes open; the command itself has ended, so its result does not wait for that.
+    child.once('exit', (code, signal) => setTimeout(() => finish({ code, signal }), 3000).unref?.())
+    child.once('close', (code, signal) => finish({ code, signal }))
+  })
+  if (timer) clearTimeout(timer)
+  req.signal?.removeEventListener('abort', onAbort)
+  const killed = killing ? await killing : undefined
+  child.stdout?.destroy()
+  child.stderr?.destroy()
+  stdout.end()
+  stderr.end()
+  await new Promise<void>((r) => out.end(r))
+  return result({
+    exitCode: finished.code,
+    signal: finished.signal,
+    timedOut,
+    cancelled,
+    terminationUnconfirmed: killed === 'unconfirmed',
+    outputTail: tail,
+    outputBytes: written,
+    sawText,
+    ...(finished.error ? { error: finished.error } : {})
+  })
+}

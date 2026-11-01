@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 
-/** Modal confirmation. Focus starts on the safe action; Escape closes; focus returns to the opener. */
-export function ConfirmDialog({ title, children, confirmLabel, cancelLabel, onConfirm, onClose, tone = 'danger', confirmDisabled }: { title: string; children: ReactNode; confirmLabel: string; cancelLabel: string; onConfirm: () => void; onClose: () => void; tone?: 'danger' | 'primary'; confirmDisabled?: boolean }) {
+/** Modal confirmation. Focus starts on the safe action; Escape closes; focus returns to the opener. Without a confirm label it only informs. */
+export function ConfirmDialog({ title, children, confirmLabel, cancelLabel, onConfirm, onClose, tone = 'danger', confirmDisabled }: { title: string; children: ReactNode; confirmLabel?: string; cancelLabel: string; onConfirm: () => void; onClose: () => void; tone?: 'danger' | 'primary'; confirmDisabled?: boolean }) {
   const safe = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null
@@ -41,9 +41,11 @@ export function ConfirmDialog({ title, children, confirmLabel, cancelLabel, onCo
           <button ref={safe} type="button" className="btn" onClick={onClose}>
             {cancelLabel}
           </button>
-          <button type="button" className={`btn ${tone === 'danger' ? 'btn--danger-outline' : 'btn--primary'}`} disabled={confirmDisabled} onClick={onConfirm}>
-            {confirmLabel}
-          </button>
+          {confirmLabel && (
+            <button type="button" className={`btn ${tone === 'danger' ? 'btn--danger-outline' : 'btn--primary'}`} disabled={confirmDisabled} onClick={onConfirm}>
+              {confirmLabel}
+            </button>
+          )}
         </div>
       </div>
     </>

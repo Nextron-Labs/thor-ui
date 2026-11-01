@@ -402,7 +402,7 @@ export function SettingsPage() {
         <div className="row2">
           <Field
             label="CPU budget (threads)"
-            help={`Threads all scans may use together. A new scan starts with this many threads, and running scans share the budget: while scans run, THOR is held to ${isPositiveInt(threadBudget) && Number(threadBudget) <= cores ? cpuCeiling(Number(threadBudget), cores) : 100}% of this computer's CPU. This computer has ${cores} ${cores === 1 ? 'core' : 'cores'}.`}
+            help={`Threads all scans may use together. A new scan starts with its share of them (all of them when it runs alone), and running scans share the budget: while scans run, THOR is held to ${isPositiveInt(threadBudget) && Number(threadBudget) <= cores ? cpuCeiling(Number(threadBudget), cores) : 100}% of this computer's CPU. This computer has ${cores} ${cores === 1 ? 'core' : 'cores'}.`}
             error={draftErrors.threadBudget}
           >
             {(p) => <input {...p} className="input input--num" inputMode="numeric" value={threadBudget} onChange={(e) => setThreadBudget(e.target.value)} />}

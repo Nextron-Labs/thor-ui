@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ceilingCores, clampThreads, cpuCeiling, fairShare, oversubscribed } from '../src/shared/resources'
+import { autoThreads, ceilingCores, clampThreads, cpuCeiling, fairShare, oversubscribed, scansTogether } from '../src/shared/resources'
 
 describe('thread budget', () => {
   it('keeps a thread count between one and the number of cores, and falls back to all cores for nonsense', () => {
@@ -46,5 +46,27 @@ describe('thread budget', () => {
     expect(oversubscribed([6, 6], 12)).toBeUndefined() // exactly all cores is full, not over
     expect(oversubscribed([12], 12)).toBeUndefined()
     expect(oversubscribed([], 12)).toBeUndefined()
+  })
+})
+
+describe('the share of the budget a scan starts with', () => {
+  it('counts the scans that will run with it, up to the limit of scans at a time', () => {
+    expect(scansTogether({ running: 1, waiting: 0, maxConcurrent: 3 })).toBe(1)
+    expect(scansTogether({ running: 2, waiting: 3, maxConcurrent: 3 })).toBe(3)
+    // A workflow that runs three items at once: its first scan counts the two still preparing.
+    expect(scansTogether({ running: 1, waiting: 0, maxConcurrent: 4, hint: 3, batch: 1 })).toBe(3)
+    // Its items come on top of other scans, not instead of them.
+    expect(scansTogether({ running: 2, waiting: 0, maxConcurrent: 4, hint: 3, batch: 1 })).toBe(4)
+    expect(scansTogether({ running: 3, waiting: 0, maxConcurrent: 4, hint: 3, batch: 3 })).toBe(3)
+    // File scan mode runs one scan at a time.
+    expect(scansTogether({ running: 1, waiting: 4, maxConcurrent: 4, hint: 3, alone: true })).toBe(1)
+  })
+
+  it('divides the budget, at least one thread each, never more than the cores', () => {
+    expect(autoThreads(15, 15, 1)).toBe(15)
+    expect(autoThreads(15, 15, 3)).toBe(5)
+    expect(autoThreads(15, 15, 2)).toBe(7)
+    expect(autoThreads(4, 15, 6)).toBe(1)
+    expect(autoThreads(99, 8, 2)).toBe(4)
   })
 })

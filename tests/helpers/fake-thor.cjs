@@ -122,6 +122,8 @@ process.on('SIGINT', () => {
 setTimeout(() => {
   // What THOR logs when the file scan is over: how many elements it looked at (FAKE_SCANNED).
   if (process.env.FAKE_SCANNED !== undefined) log('Info', 'Filescan', 'Finished module', { scanned_elements: Number(process.env.FAKE_SCANNED) })
+  // FAKE_HTML=1: the HTML report THOR writes at the end (--html), so that report steps have something to publish.
+  if (process.env.FAKE_HTML === '1' && val('--html')) fs.writeFileSync(val('--html'), '<html><body>SIMULATED THOR report</body></html>\n')
   log('Info', 'Report', 'Thor Scan finished')
   process.exit(Number(process.env.FAKE_EXIT ?? 0))
 }, Number(process.env.FAKE_MS ?? 1500))

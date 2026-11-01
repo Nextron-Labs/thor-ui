@@ -10,9 +10,9 @@ import { Ic } from './Ic'
 
 /**
  * The CPU budget: how many threads' worth of the computer all scans may use together. Changing it takes effect at once, also for
- * scans that are already running (THOR's CPU limit is set over the command channel), and becomes the thread count of the next scan.
- * THOR cannot change the thread count of a running scan, so running scans share this budget instead: the more scans, the less each
- * one gets, without any scan having to be touched.
+ * scans that are already running (THOR's CPU limit is set over the command channel). A scan with automatic threads starts with its share
+ * of it. THOR cannot change the thread count of a running scan, so running scans share the CPU limit instead: the more scans, the less
+ * each one gets, without any scan having to be touched.
  */
 export function CpuBudget() {
   const { settings, capabilities, runs, saveSettings } = useLab()

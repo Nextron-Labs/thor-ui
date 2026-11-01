@@ -92,7 +92,7 @@ export function ConfigTab({ run }: { run: RunSummary }) {
             <dt>Threads</dt>
             <dd>
               <span className="num">{c.threads}</span>{' '}
-              <span className="muted">{c.threadsAuto === true ? '(from the CPU budget when the scan was created)' : c.threadsAuto === false ? '(chosen for this scan)' : ''}</span>
+              <span className="muted">{c.threadsAuto === true ? (c.threadsShared ? `(its share of the CPU budget: ${c.threadsShared} scans ran together when it started)` : '(the CPU budget when it started)') : c.threadsAuto === false ? '(chosen for this scan)' : ''}</span>
             </dd>
             <dt>CPU limit at start</dt>
             <dd className="num">{run.launch?.cpuLimit !== undefined ? `${run.launch.cpuLimit}% of this computer` : '–'}</dd>

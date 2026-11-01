@@ -1,4 +1,4 @@
-import type { PathMapping, TargetOs } from './types'
+import type { PathMapping, ScanDraft, TargetOs } from './types'
 
 /**
  * What the New scan page keeps for the next visit. The fields stay as they are typed (text, not numbers), so a half-typed value comes
@@ -87,5 +87,26 @@ export function saveScanForm(store: KeyValueStore, form: ScanForm): void {
     else store.setItem(SCAN_FORM_KEY, serializeScanForm(form))
   } catch {
     /* optional */
+  }
+}
+
+/**
+ * The scan a form stands for, as the main process takes it. `pathRemap`: the license covers original locations (without it they are not on
+ * the form, so kept ones are not sent, where they would be refused without anyone seeing them). `auditDefault`: what an audit setting of
+ * null means; undefined leaves it to the main process, which follows Settings. A thread count that is not a whole number from 1 to 256 is
+ * left out; the page says what is wrong with it.
+ */
+export function scanFormToDraft(f: ScanForm, opts: { pathRemap: boolean; auditDefault?: boolean }): ScanDraft {
+  const threads = f.threads
+  const threadsOk = /^\d+$/.test(threads) && Number(threads) >= 1 && Number(threads) <= 256
+  return {
+    sourceHostname: f.host,
+    roots: f.roots.map((r) => r.trim()).filter(Boolean),
+    mappings: opts.pathRemap ? f.mappings.filter((m) => m.current.trim() || m.original.trim()) : [],
+    targetOs: f.targetOs,
+    threads: threads !== '' && threadsOk ? Number(threads) : undefined,
+    fileSizeLimit: f.sizeLimit.trim() || undefined,
+    excludePaths: f.excludes.split('\n').map((s) => s.trim()).filter(Boolean),
+    auditTrail: f.audit ?? opts.auditDefault
   }
 }
