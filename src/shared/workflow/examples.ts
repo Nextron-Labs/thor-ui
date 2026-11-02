@@ -4,8 +4,9 @@ import type { CleanupStep, CommandConfig, ForEachNode, ShellKind, Step, Workflow
 
 /**
  * Starting points for New from example: the three scenarios the feature was made for. Scanning subdirectories works as it is. Making an image
- * readable and connecting to a remote system depend on the tools of each lab, so those commands are placeholders: they say what to replace,
- * fail when run, and validation keeps the workflow from starting until they have been replaced.
+ * readable and connecting to a remote system depend on the system and the tools of each lab, so those commands are placeholders: they say
+ * what to replace and show ways to do it on Linux, Windows and macOS, fail when run, and validation keeps the workflow from starting until
+ * they have been replaced.
  */
 
 export interface ExampleInfo {
@@ -25,12 +26,162 @@ const command = (key: string, title: string, config: Partial<CommandConfig> & { 
 
 const asCleanup = (s: Step, undoes: string[]): CleanupStep => ({ ...s, when: ['success', 'failure', 'cancelled'], undoes }) as CleanupStep
 
-function placeholder(shell: ShellKind, what: string, examples: string[], report?: string): string {
+/**
+ * One way to do the system-specific part of an example on one system: making an image readable and letting it go again, or connecting to a
+ * share and disconnecting. The examples show all of them as comments, the one for this computer first; tests/workflow-example-commands.test.ts
+ * runs them for real where the system of the test allows it.
+ */
+export interface SystemCommands {
+  id: string
+  system: 'linux' | 'win32' | 'darwin'
+  shell: ShellKind
+  /** The way in a few words, for the step that undoes it. */
+  name: string
+  /** What it handles and what it needs. */
+  about: string
+  setUp: string
+  tearDown: string
+}
+
+const SYSTEM_NAME: Record<SystemCommands['system'], string> = { linux: 'Linux', win32: 'Windows', darwin: 'macOS' }
+
+export const IMAGE_COMMANDS: SystemCommands[] = [
+  {
+    id: 'linux-loop',
+    name: 'losetup and mount',
+    system: 'linux',
+    shell: 'bash',
+    about:
+      'raw images (.dd, .raw, .img) through a read-only loop device, each file system of the image in a folder of its own. losetup and mount need root, and a command here cannot type a password: run THOR UI as root, or allow losetup, mount and umount without a password in sudoers. E01: ewfmount (libewf) first; VMDK and VHDX: qemu-nbd --read-only.',
+    setUp: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+DEV=$(sudo losetup --find --show --read-only --partscan "$IMAGE") || exit 1
+echo "device=$DEV" >> "$THOR_UI_OUTPUT"
+for P in "$DEV" "$DEV"p*; do
+  [ -b "$P" ] || continue
+  T="$M/$(basename "$P")"; mkdir -p "$T"
+  sudo mount -o ro,noexec,nodev,nosuid "$P" "$T" 2>/dev/null || sudo mount -o ro,noload,noexec,nodev,nosuid "$P" "$T" 2>/dev/null || rmdir "$T"
+done
+[ -n "$(ls -A "$M" 2>/dev/null)" ] || { echo "No file system in the image could be mounted." >&2; rmdir "$M" 2>/dev/null; exit 1; }
+echo "dir=$M" >> "$THOR_UI_OUTPUT"`,
+    tearDown: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+if [ -d "$M" ]; then
+  for T in "$M"/*/; do [ -d "$T" ] && sudo umount "$T" && rmdir "$T"; done
+  rmdir "$M" || exit 1
+fi
+[ -z "$DEVICE" ] || sudo losetup -d "$DEVICE"`
+  },
+  {
+    id: 'windows-builtin',
+    name: 'Mount-DiskImage',
+    system: 'win32',
+    shell: 'powershell',
+    about:
+      'VHD and VHDX, which Windows mounts itself; run THOR UI as administrator. The largest partition is scanned (on the disk of a Windows system, the Windows volume); Windows does not always give a read-only disk a drive letter, so it gets one here.',
+    setUp: String.raw`$disk = Mount-DiskImage -ImagePath $env:IMAGE -Access ReadOnly -PassThru | Get-Disk
+if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
+$part = Get-Partition -DiskNumber $disk.Number | Where-Object Type -ne 'Reserved' | Sort-Object Size -Descending | Select-Object -First 1
+for ($i = 0; $part -and -not $part.DriveLetter -and $i -lt 10; $i++) { Start-Sleep -Milliseconds 500; $part = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber }
+if ($part -and -not $part.DriveLetter) { Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber -AssignDriveLetter; $part = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber }
+if (-not $part.DriveLetter) { Dismount-DiskImage -ImagePath $env:IMAGE | Out-Null; Write-Error 'No partition of the image could be given a drive letter.'; exit 1 }
+"dir=$($part.DriveLetter):\" | Out-File -Append -Encoding utf8 $env:THOR_UI_OUTPUT`,
+    tearDown: String.raw`if ((Get-DiskImage -ImagePath $env:IMAGE).Attached) { Dismount-DiskImage -ImagePath $env:IMAGE | Out-Null }`
+  },
+  {
+    id: 'windows-aim',
+    name: 'Arsenal Image Mounter',
+    system: 'win32',
+    shell: 'powershell',
+    about:
+      'raw images (.dd), E01 and VMDK (aim_cli.exe on the PATH; E01 needs libewf.dll next to it); run THOR UI as administrator. The first volume with a drive letter is scanned.',
+    setUp: String.raw`$out = aim_cli --mount --readonly --online --filename="$env:IMAGE" --background
+$device = ($out | Select-String 'Device number (\w+)').Matches | Select-Object -First 1
+if (-not $device) { Write-Error ($out -join [Environment]::NewLine); exit 1 }
+"device=$($device.Groups[1].Value)" | Out-File -Append -Encoding utf8 $env:THOR_UI_OUTPUT
+$at = ($out | Select-String 'Mounted at (\S.*)').Matches | Select-Object -First 1
+if (-not $at) { Write-Error 'No volume of the image has a drive letter.'; exit 1 }
+"dir=$($at.Groups[1].Value.Trim())" | Out-File -Append -Encoding utf8 $env:THOR_UI_OUTPUT`,
+    tearDown: String.raw`if ($env:DEVICE) { aim_cli --dismount=$env:DEVICE }`
+  },
+  {
+    id: 'macos-hdiutil',
+    name: 'hdiutil',
+    system: 'darwin',
+    shell: 'bash',
+    about:
+      'raw images (.dd, .raw, .img), each volume of the image in a folder of its own. For a .dmg leave out -imagekey diskimage-class=CRawDiskImage. hdiutil cannot read E01 or VMDK: convert them to raw images first (ewfexport of libewf, qemu-img convert).',
+    setUp: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+mkdir -p "$M"
+OUT=$(hdiutil attach -readonly -nobrowse -noautoopen -imagekey diskimage-class=CRawDiskImage -mountroot "$M" "$IMAGE") || { rmdir "$M"; exit 1; }
+echo "device=$(echo "$OUT" | awk 'NR==1 {print $1}')" >> "$THOR_UI_OUTPUT"
+echo "dir=$M" >> "$THOR_UI_OUTPUT"`,
+    tearDown: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+[ -z "$DEVICE" ] || hdiutil detach "$DEVICE" || exit 1
+[ ! -d "$M" ] || rmdir "$M"`
+  }
+]
+
+export const SHARE_COMMANDS: SystemCommands[] = [
+  {
+    id: 'linux-cifs',
+    name: 'cifs-utils',
+    system: 'linux',
+    shell: 'bash',
+    about:
+      'a Windows share (cifs-utils). mount needs root, and sudo would drop the password variable: run THOR UI as root. A Linux host over SSH with a key instead: sshfs -o ro "$USER_NAME@$HOST:/" "$M", released with fusermount -u "$M".',
+    setUp: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+mkdir -p "$M"
+PASSWD="$PASSWORD" mount -t cifs "//$HOST/$SHARE" "$M" -o ro,username="$USER_NAME" || { rmdir "$M"; exit 1; }
+echo "dir=$M" >> "$THOR_UI_OUTPUT"`,
+    tearDown: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+[ -d "$M" ] || exit 0
+if mountpoint -q "$M"; then umount "$M" || exit 1; fi
+rmdir "$M"`
+  },
+  {
+    id: 'windows-smb',
+    name: 'New-SmbMapping',
+    system: 'win32',
+    shell: 'powershell',
+    about: 'a share without a drive letter; THOR scans the UNC path.',
+    setUp: String.raw`New-SmbMapping -RemotePath "\\$env:HOST\$env:SHARE" -UserName $env:USER_NAME -Password $env:PASSWORD -ErrorAction Stop | Out-Null
+"dir=\\$env:HOST\$env:SHARE" | Out-File -Append -Encoding utf8 $env:THOR_UI_OUTPUT`,
+    tearDown: String.raw`if (Get-SmbMapping -RemotePath "\\$env:HOST\$env:SHARE" -ErrorAction SilentlyContinue) { Remove-SmbMapping -RemotePath "\\$env:HOST\$env:SHARE" -Force }`
+  },
+  {
+    id: 'macos-smbfs',
+    name: 'mount_smbfs',
+    system: 'darwin',
+    shell: 'bash',
+    about:
+      'a Windows share. The password is part of the address: other processes of this Mac can see it while the share connects, and characters such as @ : / % must be written URL-encoded (%40).',
+    setUp: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+mkdir -p "$M"
+mount_smbfs -o rdonly "//$USER_NAME:$PASSWORD@$HOST/$SHARE" "$M" || { rmdir "$M"; exit 1; }
+echo "dir=$M" >> "$THOR_UI_OUTPUT"`,
+    tearDown: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+[ -d "$M" ] || exit 0
+if [ "$(stat -f %d "$M")" != "$(stat -f %d "$M/..")" ]; then umount "$M" || exit 1; fi
+rmdir "$M"`
+  }
+]
+
+const SHELL_NAME: Partial<Record<ShellKind, string>> = { bash: 'Bash', powershell: 'PowerShell', pwsh: 'PowerShell' }
+
+/**
+ * A command that has to be replaced: what it should do, the ways to do it on each system as comments (this computer's first), then a line
+ * that fails, so that the step cannot pass unchanged. Each paragraph is one line, which the script field wraps to its width.
+ */
+function placeholder(shell: ShellKind, platform: string, what: string, intro: string, ways: { system: SystemCommands['system']; shell: ShellKind; heading: string; script: string }[]): string {
   const c = shell === 'cmd' ? 'REM' : '#'
+  const ordered = [...ways.filter((w) => w.system === platform), ...ways.filter((w) => w.system !== platform)]
   const lines = [
     `${c} ${PLACEHOLDER}: replace this example with the command that ${what}.`,
-    ...(examples.length ? [`${c} For example:`, ...examples.map((e) => `${c}   ${e}`)] : []),
-    ...(report ? [`${c} Then report the folder THOR should scan:`, `${c}   ${report}`] : [])
+    `${c} ${intro}`,
+    ...ordered.flatMap((w) => [
+      c,
+      `${c} ${SYSTEM_NAME[w.system]}, ${SHELL_NAME[w.shell] ?? w.shell}, ${w.heading}`,
+      ...w.script.split('\n').map((l) => `${c}   ${l}`)
+    ])
   ]
   const fail =
     shell === 'cmd'
@@ -43,14 +194,14 @@ function placeholder(shell: ShellKind, what: string, examples: string[], report?
   return [...lines, ...fail].join('\n')
 }
 
-const ps = (shell: ShellKind) => shell === 'pwsh' || shell === 'powershell'
+const setUps = (list: SystemCommands[]) => list.map((w) => ({ ...w, heading: `${w.name}: ${w.about}`, script: w.setUp }))
+const tearDowns = (list: SystemCommands[]) => list.map((w) => ({ ...w, heading: `${w.name}:`, script: w.tearDown }))
 
 export function exampleDefinition(key: ExampleInfo['key'], platform: string): WorkflowDefinition {
   const info = EXAMPLES.find((e) => e.key === key)!
   const def = newDefinition(info.name)
   def.description = info.description
   const shell = defaultShell(platform)
-  const outLine = ps(shell) ? '"dir=$folder" | Out-File -Append -Encoding utf8 $env:THOR_UI_OUTPUT' : shell === 'cmd' ? 'echo dir=!FOLDER!>> "!THOR_UI_OUTPUT!"' : 'echo "dir=$THOR_UI_WORK_DIR/mnt" >> "$THOR_UI_OUTPUT"'
 
   if (key === 'subdirectories') {
     def.parameters = [{ name: 'folder', label: 'Directory with one folder per system', type: 'path', required: true }]
@@ -71,21 +222,29 @@ export function exampleDefinition(key: ExampleInfo['key'], platform: string): Wo
       { name: 'imageFolder', label: 'Folder with the images', type: 'path', required: true },
       { name: 'reportFolder', label: 'Folder for the reports', type: 'path', required: true }
     ]
-    const mountExamples = ps(shell)
-      ? ['$disk = Mount-DiskImage -ImagePath $env:IMAGE -Access ReadOnly -PassThru', '$folder = ((Get-Partition -DiskNumber ($disk | Get-Disk).Number | Get-Volume).DriveLetter | Select-Object -First 1) + ":\\"']
-      : platform === 'darwin'
-        ? ['hdiutil attach -readonly -nobrowse -mountpoint "$THOR_UI_WORK_DIR/mnt" "$IMAGE"']
-        : ['mkdir -p "$THOR_UI_WORK_DIR/mnt" && sudo mount -o ro,loop,noexec "$IMAGE" "$THOR_UI_WORK_DIR/mnt"']
-    const unmountExamples = ps(shell) ? ['Dismount-DiskImage -ImagePath $env:IMAGE'] : platform === 'darwin' ? ['hdiutil detach "$DIR"'] : ['sudo umount "$DIR"']
+    const mountScript = placeholder(
+      shell,
+      platform,
+      'makes the image readable (read-only)',
+      'The image is in the input IMAGE ($IMAGE in Bash, $env:IMAGE in PowerShell). Report the folder THOR should scan as dir, and what "Release the image" needs to let the image go as device. Ways to do it on each system, in the shell named with it:',
+      setUps(IMAGE_COMMANDS)
+    )
+    const releaseScript = placeholder(
+      shell,
+      platform,
+      'releases the image again',
+      'It gets the image as IMAGE and the device that "Make the image readable" reported as DEVICE. The ways that go with those of "Make the image readable":',
+      tearDowns(IMAGE_COMMANDS)
+    )
     const loop: ForEachNode = {
       kind: 'for-each', id: newId(), key: 'image', title: 'For each image', collection: '{{ steps.images.files }}', labelField: 'name', maxActive: 1, maxItems: 1000, confirmItems: true,
       steps: [
-        command('mount', 'Make the image readable', { shell, script: placeholder(shell, 'makes the image readable (read-only)', mountExamples, outLine), inputs: [{ name: 'IMAGE', value: '{{ item.path }}' }], outputs: [{ name: 'dir', kind: 'path', required: true }] }, { onFailure: 'skip-item', retry: { count: 1, delaySec: 10 } }),
+        command('mount', 'Make the image readable', { shell, script: mountScript, inputs: [{ name: 'IMAGE', value: '{{ item.path }}' }], outputs: [{ name: 'dir', kind: 'path', required: true }, { name: 'device', kind: 'text', required: false }] }, { onFailure: 'skip-item', retry: { count: 1, delaySec: 10 } }),
         { id: newId(), key: 'scan', kind: 'thor-scan', title: 'Scan the image', config: { scan: { ...emptyScanForm(), host: '{{ item.stem }}', roots: ['{{ steps.mount.dir }}'] }, incompleteCoverage: 'warn' }, retry: { count: 0, delaySec: 10 }, onFailure: 'skip-item' } as Step,
         { id: newId(), key: 'publish', kind: 'publish-reports', title: 'Publish the report', config: { scanStep: 'scan', reports: ['html'], destination: '{{ params.reportFolder }}', fileName: '{{ scan.hostname }}_{{ scan.date }}_{{ scan.id }}_{{ file.name }}', onCollision: 'fail' }, retry: { count: 2, delaySec: 30 }, onFailure: 'skip-item' } as Step
       ],
       cleanup: [
-        asCleanup(command('unmount', 'Release the image', { shell, script: placeholder(shell, 'releases the image again', unmountExamples), inputs: [{ name: 'IMAGE', value: '{{ item.path }}' }, { name: 'DIR', value: '{{ steps.mount.dir ?? "" }}' }] }, { retry: { count: 2, delaySec: 10 } }), ['mount'])
+        asCleanup(command('unmount', 'Release the image', { shell, script: releaseScript, inputs: [{ name: 'IMAGE', value: '{{ item.path }}' }, { name: 'DEVICE', value: '{{ steps.mount.device ?? "" }}' }] }, { retry: { count: 2, delaySec: 10 } }), ['mount'])
       ]
     }
     def.steps = [
@@ -100,24 +259,26 @@ export function exampleDefinition(key: ExampleInfo['key'], platform: string): Wo
     { name: 'user', label: 'User name', type: 'text', required: true },
     { name: 'password', label: 'Password', type: 'secret', required: true }
   ]
-  const connectExamples = ps(shell)
-    ? ['$cred = New-Object PSCredential($env:USER_NAME, (ConvertTo-SecureString $env:PASSWORD -AsPlainText -Force))', 'New-PSDrive -Name ("T" + $env:THOR_UI_ITEM_INDEX) -PSProvider FileSystem -Root "\\\\$env:HOST\\$env:SHARE" -Credential $cred -Persist', '$folder = "\\\\$env:HOST\\$env:SHARE"']
-    : platform === 'darwin'
-      ? ['mkdir -p "$THOR_UI_WORK_DIR/mnt" && mount_smbfs "//$USER_NAME@$HOST/$SHARE" "$THOR_UI_WORK_DIR/mnt"']
-      : ['mkdir -p "$THOR_UI_WORK_DIR/mnt" && sshfs -o ro "$USER_NAME@$HOST:/" "$THOR_UI_WORK_DIR/mnt"']
-  const disconnectExamples = ps(shell) ? ['Remove-PSDrive -Name ("T" + $env:THOR_UI_ITEM_INDEX)'] : platform === 'darwin' ? ['umount "$DIR"'] : ['fusermount -u "$DIR"']
+  const connectScript = placeholder(
+    shell,
+    platform,
+    'connects to the host and makes its file system readable',
+    'The host, the share and the account are in the inputs HOST, SHARE, USER_NAME and PASSWORD ($HOST in Bash, $env:HOST in PowerShell). Report the folder or path THOR should scan as dir. Ways to do it on each system, in the shell named with it:',
+    setUps(SHARE_COMMANDS)
+  )
+  const disconnectScript = placeholder(shell, platform, 'disconnects from the host', 'It gets HOST and SHARE. The ways that go with those of "Connect to the host":', tearDowns(SHARE_COMMANDS))
   const loop: ForEachNode = {
     kind: 'for-each', id: newId(), key: 'host', title: 'For each host', collection: '{{ steps.hosts.items }}', labelField: 'host', maxActive: 1, maxItems: 1000, confirmItems: false,
     steps: [
       command('connect', 'Connect to the host', {
         shell,
-        script: placeholder(shell, 'connects to the host and makes its file system readable', connectExamples, outLine),
+        script: connectScript,
         inputs: [{ name: 'HOST', value: '{{ item.host }}' }, { name: 'SHARE', value: '{{ item.share }}' }, { name: 'USER_NAME', value: '{{ params.user }}' }, { name: 'PASSWORD', value: '{{ params.password }}' }],
         outputs: [{ name: 'dir', kind: 'path', required: true }]
       }, { onFailure: 'skip-item', retry: { count: 1, delaySec: 15 } }),
       { id: newId(), key: 'scan', kind: 'thor-scan', title: 'Scan the share', config: { scan: { ...emptyScanForm(), host: '{{ item.host }}', roots: ['{{ steps.connect.dir }}'] }, incompleteCoverage: 'warn' }, retry: { count: 0, delaySec: 10 }, onFailure: 'skip-item' } as Step
     ],
-    cleanup: [asCleanup(command('disconnect', 'Disconnect', { shell, script: placeholder(shell, 'disconnects from the host', disconnectExamples), inputs: [{ name: 'HOST', value: '{{ item.host }}' }, { name: 'DIR', value: '{{ steps.connect.dir ?? "" }}' }] }, { retry: { count: 2, delaySec: 10 } }), ['connect'])]
+    cleanup: [asCleanup(command('disconnect', 'Disconnect', { shell, script: disconnectScript, inputs: [{ name: 'HOST', value: '{{ item.host }}' }, { name: 'SHARE', value: '{{ item.share }}' }] }, { retry: { count: 2, delaySec: 10 } }), ['connect'])]
   }
   def.steps = [{ id: newId(), key: 'hosts', kind: 'input-list', title: 'The hosts', config: { columns: ['host', 'share'], rows: [], parameter: 'hosts' }, retry: { count: 0, delaySec: 10 }, onFailure: 'stop' } as Step, loop]
   return def

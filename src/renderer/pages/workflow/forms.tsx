@@ -138,7 +138,8 @@ export function CommandForm({ step, scope, issues, change, shells }: FormProps<'
       >
         {(a) => (
           <div className="wf-value">
-            <textarea {...a} ref={script} className="textarea wf-script" rows={8} spellCheck={false} value={c.script} onChange={(e) => change((s) => void (s.config.script = e.target.value))} />
+            {/* As tall as the script, within limits: the examples' comments are meant to be read. */}
+            <textarea {...a} ref={script} className="textarea wf-script" rows={Math.min(30, Math.max(8, c.script.split('\n').length + 1))} spellCheck={false} value={c.script} onChange={(e) => change((s) => void (s.config.script = e.target.value))} />
             <div className="wf-value__tools">
               <InsertValueMenu values={scope.filter((v) => !v.stepKey || v.stepKey !== step.key)} onPick={insertInput} />
             </div>
