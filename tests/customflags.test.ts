@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildArgs, formatCommand } from '../src/main/args'
-import { addArgs, CUSTOM_FLAGS_MAX_ARGS, CUSTOM_FLAGS_MAX_CHARS, checkFlagsText, flagProblems, hasArgs, parseCustomFlags, showFlags, SUGGESTED_FLAGS } from '../src/shared/customFlags'
+import { addArgs, CUSTOM_FLAGS_MAX_ARGS, CUSTOM_FLAGS_MAX_CHARS, checkFlagsText, flagProblems, hasArgs, parseCustomFlags, showFlags, SUGGESTED_FLAGS, takeFileSizeLimit } from '../src/shared/customFlags'
 import type { RunConfig } from '../src/shared/types'
 
 // Typographic characters are built from their codes, so that no invisible or look-alike character sits in this file.
@@ -84,7 +84,7 @@ describe('what THOR UI does not take', () => {
     expect(problems('--threads 4')[0]).toMatch(/--threads is not accepted here\. .*Performance/)
     expect(problems('--cpu-limit 50')[0]).toMatch(/CPU budget/)
     expect(problems('--audit-trail x.zst')[0]).toMatch(/Audit trail/)
-    for (const f of ['--path-remap', '--target-os', '--overwrite-hostname', '--scan-id', '--lab', '--file-size-limit']) expect(problems(`${f} x`), f).toHaveLength(1)
+    for (const f of ['--path-remap', '--target-os', '--overwrite-hostname', '--scan-id', '--lab']) expect(problems(`${f} x`), f).toHaveLength(1)
   })
 
   it('refuses the result files and the live view, which THOR UI reads, but not leaving the HTML report or the CSV out', () => {
@@ -146,11 +146,13 @@ describe('common flags that Settings offers', () => {
       '--sigma-threshold low',
       '--timestamp-utc',
       '--truncate 0',
+      '--alert-reason-limit 0',
+      '--file-size-limit 256MB',
       '--cross-platform-paths',
       '--memory-dumps'
     ])
     expect(SUGGESTED_FLAGS[0].what).toMatch(/--printshim/)
-    expect(SUGGESTED_FLAGS.filter((s) => /already do this/.test(s.what)).map((s) => s.args[0])).toEqual(['--cross-platform-paths', '--memory-dumps'])
+    expect(SUGGESTED_FLAGS.filter((s) => /already do this/.test(s.what)).map((s) => s.args[0])).toEqual(['--alert-reason-limit', '--cross-platform-paths', '--memory-dumps'])
     expect(SUGGESTED_FLAGS.some((s) => s.args.includes('--wsl'))).toBe(false)
   })
   it('are not refused by THOR UI, and are read back as the arguments they were', () => {
@@ -216,6 +218,30 @@ describe('custom flags on the command line of a scan', () => {
     const allowed = flags.filter((f) => flagProblems([f]).length === 0)
     // The presets of file scan mode and the options that change nothing for THOR UI. A new flag in buildArgs that is not in this list must be
     // decided about: refuse it for custom flags (shared/customFlags.ts), or add it here.
-    expect(allowed.sort()).toEqual(['--alert-reason-limit', '--cross-platform-paths', '--deep', '--match-limit', '--no-resource-check', '--no-thordb', '--silent', '-a'].sort())
+    // (--file-size-limit is one of the options: a limit in the custom flags is taken over as the scan's own, see takeFileSizeLimit.)
+    expect(allowed.sort()).toEqual(['--alert-reason-limit', '--cross-platform-paths', '--deep', '--file-size-limit', '--match-limit', '--no-resource-check', '--no-thordb', '--silent', '-a'].sort())
+  })
+})
+
+describe('a file size limit among the custom flags', () => {
+  it('is not refused, in any of the spellings THOR reads', () => {
+    for (const f of ['--file-size-limit 256MB', '--file-size-limit=256MB', '--max_file_size 256MB', '--max-file-size 0']) expect(flagProblems(args(f)), f).toEqual([])
+  })
+  it('is taken out of the arguments and becomes the limit of the scan, the last one given', () => {
+    expect(takeFileSizeLimit(args('--low-priority\n--file-size-limit 256MB\n--timeout 24'))).toEqual({ args: ['--low-priority', '--timeout', '24'], limit: '256MB' })
+    expect(takeFileSizeLimit(args('--file-size-limit=1GB --max_file_size 512MB'))).toEqual({ args: [], limit: '512MB' })
+    expect(takeFileSizeLimit(args('--file-size-limit 0')).limit).toBe('0')
+  })
+  it('leaves everything else alone, and a flag without a value for THOR to refuse', () => {
+    expect(takeFileSizeLimit(args('--low-priority --timeout 24'))).toEqual({ args: ['--low-priority', '--timeout', '24'] })
+    expect(takeFileSizeLimit(args('--timeout 24 --file-size-limit'))).toEqual({ args: ['--timeout', '24', '--file-size-limit'] })
+    expect(takeFileSizeLimit([])).toEqual({ args: [] })
+  })
+  it('reaches THOR once, where THOR UI puts the limit of a scan, and the common flag adds to a text that is read back whole', () => {
+    const { args: rest, limit } = takeFileSizeLimit(args(addArgs('--timeout 24', SUGGESTED_FLAGS.find((s) => s.args[0] === '--file-size-limit')!.args)))
+    const a = buildArgs(cfg({ fileSizeLimit: limit, customFlags: rest }))
+    expect(a.filter((x) => x === '--file-size-limit')).toHaveLength(1)
+    expect(a[a.indexOf('--file-size-limit') + 1]).toBe('256MB')
+    expect(a.slice(-3)).toEqual(['--silent', '--timeout', '24'])
   })
 })

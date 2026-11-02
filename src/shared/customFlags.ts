@@ -87,6 +87,10 @@ export interface SuggestedFlag {
  * (thorx scanmodes.go; 4016 rules compiled with no flag, with medium and with high, 2393 in a normal scan). So `medium` would change nothing
  * here; `low` loads 4304 rules and `informational` 4328.
  *
+ * --alert-reason-limit 0 is what file scan mode presets (args.ts); lab mode leaves THOR's default of 2 (thorx scanmodes.go sets only the file
+ * size limit for a deep scan), so there it is a change. --file-size-limit 256MB is above the 200 MB of a deep scan; the limit of the New scan
+ * page wins over it (takeFileSizeLimit).
+ *
  * The last two are on in both modes already (lab mode sets CrossPlatformPaths itself and file scan mode passes the flag; a deep scan scans
  * memory dumps: the real scans with and without them wrote the same log) and say so. --wsl is not offered: on Windows it adds the WSL
  * distributions installed on the analysis computer itself to the scan, on macOS and Linux it does nothing, and it never looks into the
@@ -97,6 +101,8 @@ export const SUGGESTED_FLAGS: SuggestedFlag[] = [
   { args: ['--sigma-threshold', 'low'], what: 'Also load Sigma rules of low severity, so that Sigma matches more. Lab and file scans load medium and above; THOR’s own default is high.' },
   { args: ['--timestamp-utc'], what: 'Print timestamps in UTC instead of the local time zone, which helps with timelines.' },
   { args: ['--truncate', '0'], what: 'Do not cut long values in the logs short; THOR stops at 2048 characters by default.' },
+  { args: ['--alert-reason-limit', '0'], what: 'Show every reason of a match in the reports, not only the first two, which is THOR’s default. File scans already do this.' },
+  { args: ['--file-size-limit', '256MB'], what: 'Read the content of files up to 256 MB. Lab and file scans stop at 200 MB; a higher limit uses more memory. A limit typed on the New scan page wins.' },
   { args: ['--cross-platform-paths'], what: 'Match filename IOCs against Windows and Unix paths alike. Lab and file scans already do this.' },
   { args: ['--memory-dumps'], what: 'Analyze memory dump files found during the scan. Lab and file scans, which are deep scans, already do this.' }
 ]
@@ -132,7 +138,6 @@ const REFUSALS: Refusal[] = [
   { flags: ['--lab'], why: 'THOR UI uses lab mode whenever the license includes it.' },
   { flags: ['--threads'], why: 'Threads are chosen for a scan on the New scan page, under Advanced; without a choice a scan follows the CPU budget under Performance.' },
   { flags: ['--cpu-limit', '-c'], why: 'THOR UI sets the CPU limit from the CPU budget under Performance, and changes it while scans run.' },
-  { flags: ['--file-size-limit'], why: 'The file size limit is set on the New scan page, under Advanced.' },
   { flags: ['--audit-trail'], why: 'The audit trail is switched on under Audit trail, or for one scan on the New scan page.' },
   {
     flags: ['--json', '--no-json', '--html', '--text', '-l', '--csv', '-o', '--output-directory', '-e'],
@@ -165,6 +170,32 @@ function flagOf(arg: string): string | undefined {
     return eq < 0 ? arg : arg.slice(0, eq)
   }
   return /^-[A-Za-z]/.test(arg) ? arg.slice(0, 2) : undefined
+}
+
+/** The names THOR reads for the file size limit (`--max_file_size` and `--max-file-size` are aliases). */
+const FILE_SIZE_LIMIT_FLAGS = new Set(['--file-size-limit', '--max_file_size', '--max-file-size'])
+
+/**
+ * The arguments without the file size limit, and the limit itself (the last one given, as THOR takes the later of two). The limit is a
+ * setting of the scan that the Configuration tab, the hand-over and the checks of the limit read, so a limit in the custom flags becomes
+ * the scan's own and is passed once, where THOR UI puts it. A flag without a value stays, for THOR to refuse.
+ */
+export function takeFileSizeLimit(args: string[]): { args: string[]; limit?: string } {
+  const rest: string[] = []
+  let limit: string | undefined
+  for (let i = 0; i < args.length; i++) {
+    const flag = flagOf(args[i])
+    if (!flag || !FILE_SIZE_LIMIT_FLAGS.has(flag)) {
+      rest.push(args[i])
+    } else if (args[i].includes('=')) {
+      limit = args[i].slice(args[i].indexOf('=') + 1)
+    } else if (i + 1 < args.length) {
+      limit = args[++i]
+    } else {
+      rest.push(args[i])
+    }
+  }
+  return { args: rest, ...(limit ? { limit } : {}) }
 }
 
 /** Everything that is wrong with these arguments before THOR has been asked, one message per cause. */
