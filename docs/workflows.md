@@ -298,7 +298,14 @@ A file that cannot be read is set aside (`….damaged-<time>`) and reported, nev
 - **Process disk images**: Find files, then for each image *Make the image readable*, a scan of what that command reports, *Publish the report*, and *Release the image* in cleanup.
 - **Scan remote file systems**: a host table and credentials (a secret), then for each host *Connect*, a scan of the share, and *Disconnect* in cleanup.
 
-The commands of the last two depend on the tools of each lab, so they are placeholders: they explain what to replace (with examples for `hdiutil`, `mount`, `Mount-DiskImage`, `mount_smbfs`, `sshfs` and `New-PSDrive`), fail when run, and the editor refuses to start the workflow until they have been replaced.
+The commands of the last two depend on the system and the tools of each lab, so they are placeholders: they explain what to replace and show, as comments, ways to do it on Linux, Windows and macOS, the one for this computer first. Each way is a complete script for the shell named with it (Bash on Linux and macOS, PowerShell on Windows), with the matching script in the cleanup step:
+
+| | Linux | Windows | macOS |
+| --- | --- | --- | --- |
+| *Make the image readable* | `losetup` and `mount`: raw images, each file system read-only in a folder of its own; needs root | `Mount-DiskImage`: VHD, VHDX and ISO, the largest volume. Arsenal Image Mounter (`aim_cli`): raw images, E01 and VMDK. Both need an administrator | `hdiutil`: raw images, each volume in a folder of its own |
+| *Connect to the host* | `mount -t cifs`: a Windows share; needs root | `New-SmbMapping`: a share without a drive letter, scanned by its UNC path | `mount_smbfs`: a Windows share |
+
+The scripts report the folder THOR scans as `dir`, and what the cleanup step needs to let an image go as `device`. A command of a workflow cannot type a password, so where a way needs root, THOR UI has to run as root or `sudo` must allow those commands without one. The placeholders fail when run, and the editor refuses to start the workflow until they have been replaced.
 
 ## Platforms and what was verified
 
@@ -307,5 +314,6 @@ Workflows work on every platform THOR UI runs on; a step can need a particular s
 - macOS (arm64): the engine with real Bash, sh, PowerShell 7 and Python commands, including values with spaces, quotes, `$`, `%`, `!`, `&`, `|` and Unicode, time limits and Stop ending process trees, secrets split across output; the three scenarios with stand-in commands and the simulated scanner; the end-to-end script `scripts/e2e-workflows.mjs` against the built app; and `scripts/e2e-workflows-real.mjs` with real THOR 11.0.0-rc.3 (Forensic Lab license): the subdirectory example as it ships, and the image example with real commands, two disk images attached read-only with `hdiutil` into the items' work folders, scanned, their HTML reports published, detached by the cleanup step and the empty work folders removed.
 - Linux: the unit tests and `scripts/e2e-workflows.mjs` on the CI runner.
 - Windows: the unit tests on the CI runner, including cmd and Windows PowerShell with the same values, and UTF-16 outputs files.
+- The image commands of the examples: `tests/workflow-example-commands.test.ts` makes a small disk image, runs the commands for the system it runs on, finds a file in the image and checks that nothing stays mounted. `hdiutil` on macOS (an image of one volume, and an image without a file system that has to fail; an image with two volumes was tried by hand), `losetup` and `mount` on the Linux runner (an image of one file system and a disk image with a partition table), `Mount-DiskImage` on the Windows runner (a VHDX). The scripts of Arsenal Image Mounter and of the shares are only checked to be valid Bash or PowerShell.
 
-Not verified: image formats and mount tools other than `hdiutil` with a read-only DMG, remote connections (that scenario uses stand-in commands), network shares as publication destinations (the fallback without hard links is covered only by reading the code), cmd output in code pages other than UTF-8, and the process-tree end on Windows beyond what CI covers.
+Not verified: Arsenal Image Mounter, E01 and VMDK images, NTFS images on Linux, remote connections (the share commands of the example are only parsed), network shares as publication destinations (the fallback without hard links is covered only by reading the code), cmd output in code pages other than UTF-8, and the process-tree end on Windows beyond what CI covers.
