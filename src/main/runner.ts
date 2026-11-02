@@ -32,7 +32,7 @@ import type {
   UsageSeries,
   WorkersSnapshot
 } from '../shared/types'
-import { buildArgs, formatCommand, redactedCommand, runPaths } from './args'
+import { buildArgs, expandedValues, formatCommand, redactedCommand, runPaths } from './args'
 import { CommandChannel } from './command/channel'
 import { detectProtocol } from './command/protocol'
 import { buildDetail, buildReasons, readRecordText, RecordCache } from './detail'
@@ -46,6 +46,7 @@ import { localPathFor } from './localpath'
 import { JsonlTailer } from './tailer'
 import { newId, readTriage, writeTriage } from './triage'
 import { commandLineProblem, findBinary, supportsCommandPipe, supportsProgressOutput } from './thor'
+import { literalEnv } from './thorEnv'
 import { elementName, entriesOf, snapshotFromProgress, snapshotFromStatus } from './workers'
 import { cpuCores, formatUsageLine, loadUsage, platformSampler, sampleIntervalMs, UsageHistory, type ProcessUsage, type UsageSampler } from './usage'
 
@@ -153,7 +154,7 @@ export class RunManager extends EventEmitter {
     const h = this.runs.get(id)
     if (!h) return
     const launch = h.summary.launch
-    if (launch?.binary && launch.args) return formatCommand(launch.binary, launch.args)
+    if (launch?.binary && launch.args) return formatCommand(launch.binary, launch.args, process.platform, launch.env)
     // A queued scan has only a preview. Older manifests did not save their executable, so do not claim they ran today's THOR.
     const binary = h.summary.state === 'Queued' ? findBinary(this.getSettings().thorDir) ?? 'thor' : 'thor'
     return redactedCommand(binary, h.summary.config, { progressOutput: h.summary.progressFile, ...launch })
@@ -501,7 +502,14 @@ export class RunManager extends EventEmitter {
     // THOR starts with the CPU limit the budget stands for, so it is right from the first second; the channel changes it later.
     const launch = { commandPipe: channel?.path, cpuLimit: this.ceiling() }
     const args = buildArgs(cfg, { progressOutput: h.summary.progressFile, ...launch })
-    h.summary.launch = { ...launch, binary: bin, args, cwd: thorDir }
+    // THOR expands $NAME in paths and names; these variables make it leave them as they are (see thorEnv.ts).
+    const env = channel ? { ...process.env, ...channel.env } : process.env
+    const literal = literalEnv(expandedValues(cfg), env)
+    if (literal.refused.length) {
+      void channel?.close()
+      return this.fail(h, `THOR would not get ${literal.refused[0].value} as it is: it ${literal.refused[0].why}.`)
+    }
+    h.summary.launch = { ...launch, binary: bin, args, cwd: thorDir, ...(Object.keys(literal.env).length ? { env: literal.env } : {}) }
     h.summary.resources = { control: channel ? 'connecting' : 'none', cpuLimit: launch.cpuLimit, ...(controlNote ? { controlNote } : {}) }
     this.persist(h)
     const out = fs.createWriteStream(runPaths(cfg).stdout, { flags: 'a' })
@@ -522,7 +530,7 @@ export class RunManager extends EventEmitter {
         cwd: thorDir,
         stdio: ['ignore', 'pipe', 'pipe'],
         // The key and certificate for the command channel go to THOR in its environment, as the ThorCommand library does.
-        env: channel ? { ...process.env, ...channel.env } : process.env
+        env: { ...env, ...literal.env }
       })
     } catch (e: any) {
       void channel?.close()
