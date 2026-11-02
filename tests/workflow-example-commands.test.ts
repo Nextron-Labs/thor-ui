@@ -125,18 +125,33 @@ const windowsAdmin = process.platform === 'win32' && succeeds('net', ['session']
 
 describe.runIf(windowsAdmin)('Windows: Mount-DiskImage', () => {
   it('mounts a VHDX read-only and lets it go', async () => {
-    const image = path.join(dir, 'disk.vhdx')
+    // The long name of the temporary folder (not RUNNER~1): the disk image cmdlets know an image by its full name.
+    const image = path.join(fs.realpathSync.native(dir), 'disk.vhdx')
     const letter = 'TUVWXYZRSPQ'.split('').find((l) => !fs.existsSync(`${l}:\\`))!
     const diskpart = (lines: string[]) => {
-      fs.writeFileSync(path.join(dir, 'diskpart.txt'), lines.join('\r\n') + '\r\n')
-      execFileSync('diskpart', ['/s', path.join(dir, 'diskpart.txt')], { stdio: 'ignore' })
+      const file = path.join(dir, 'diskpart.txt')
+      fs.writeFileSync(file, lines.join('\r\n') + '\r\n')
+      try {
+        execFileSync('diskpart', ['/s', file], { encoding: 'utf8', stdio: 'pipe' })
+      } catch (e) {
+        throw new Error(`diskpart failed on ${lines.join(' / ')}:\n${(e as { stdout?: string }).stdout ?? String(e)}`)
+      }
     }
-    diskpart([`create vdisk file="${image}" maximum=64 type=expandable`, `select vdisk file="${image}"`, 'attach vdisk', 'create partition primary', 'format fs=ntfs quick label=EXAMPLE', `assign letter=${letter}`])
-    fs.writeFileSync(`${letter}:\\marker.txt`, 'in the image\r\n')
-    diskpart([`select vdisk file="${image}"`, 'detach vdisk'])
-    await roundTrip(way('windows-builtin'), image, 'marker.txt')
-    const attached = execFileSync('powershell', ['-NoProfile', '-Command', `(Get-DiskImage -ImagePath '${image}').Attached`], { encoding: 'utf8' }).trim()
-    expect(attached).toBe('False')
+    try {
+      diskpart([`create vdisk file="${image}" maximum=64 type=expandable`, `select vdisk file="${image}"`, 'attach vdisk', 'convert mbr', 'create partition primary', 'format fs=ntfs quick label=EXAMPLE', `assign letter=${letter}`])
+      fs.writeFileSync(`${letter}:\\marker.txt`, 'in the image\r\n')
+      diskpart([`select vdisk file="${image}"`, 'detach vdisk'])
+      await roundTrip(way('windows-builtin'), image, 'marker.txt')
+      const attached = execFileSync('powershell', ['-NoProfile', '-Command', `(Get-DiskImage -ImagePath '${image}').Attached`], { encoding: 'utf8' }).trim()
+      expect(attached).toBe('False')
+    } finally {
+      // Whatever went wrong, the image must not stay attached: its folder could not be removed, and the runner would keep the disk.
+      try {
+        diskpart([`select vdisk file="${image}"`, 'detach vdisk'])
+      } catch {
+        // It was not attached.
+      }
+    }
   }, SLOW_MS)
 })
 
