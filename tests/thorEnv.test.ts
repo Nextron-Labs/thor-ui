@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { expandedValues, formatCommand } from '../src/main/args'
 import { goExpand, literalEnv } from '../src/main/thorEnv'
@@ -92,8 +93,9 @@ describe('the command THOR UI shows', () => {
     const values = expandedValues(cfg)
     expect(values).toContain('/img/$Recycle.Bin')
     expect(values).toContain('$Recycle.Bin')
-    expect(values).toContain('/results/_Recycle.Bin_1/thor.jsonl')
-    expect(values).toContain('/results/_Recycle.Bin_1/audit.jsonl.gz')
+    // The results files are joined the way this system joins paths (backslashes on Windows).
+    expect(values).toContain(path.join('/results/_Recycle.Bin_1', 'thor.jsonl'))
+    expect(values).toContain(path.join('/results/_Recycle.Bin_1', 'audit.jsonl.gz'))
     // Exclusions are not expanded by THOR, so they are not in the list.
     expect(values).not.toContain('/img/$Recycle.Bin/x')
   })
