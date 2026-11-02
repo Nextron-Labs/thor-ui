@@ -302,7 +302,7 @@ The commands of the last two depend on the system and the tools of each lab, so 
 
 | | Linux | Windows | macOS |
 | --- | --- | --- | --- |
-| *Make the image readable* | `losetup` and `mount`: raw images, each file system read-only in a folder of its own; needs root | `Mount-DiskImage`: VHD, VHDX and ISO, the largest volume. Arsenal Image Mounter (`aim_cli`): raw images, E01 and VMDK. Both need an administrator | `hdiutil`: raw images, each volume in a folder of its own |
+| *Make the image readable* | `losetup` and `mount`: raw images, each file system read-only in a folder of its own; needs root | `Mount-DiskImage`: VHD and VHDX, the largest partition. Arsenal Image Mounter (`aim_cli`): raw images, E01 and VMDK. Both need an administrator | `hdiutil`: raw images, each volume in a folder of its own |
 | *Connect to the host* | `mount -t cifs`: a Windows share; needs root | `New-SmbMapping`: a share without a drive letter, scanned by its UNC path | `mount_smbfs`: a Windows share |
 
 The scripts report the folder THOR scans as `dir`, and what the cleanup step needs to let an image go as `device`. A command of a workflow cannot type a password, so where a way needs root, THOR UI has to run as root or `sudo` must allow those commands without one. The placeholders fail when run, and the editor refuses to start the workflow until they have been replaced.

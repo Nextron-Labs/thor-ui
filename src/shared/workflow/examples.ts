@@ -75,11 +75,15 @@ fi
     name: 'Mount-DiskImage',
     system: 'win32',
     shell: 'powershell',
-    about: 'VHD, VHDX and ISO, which Windows mounts itself; run THOR UI as administrator. The largest volume is scanned: on the disk of a Windows system, the Windows volume.',
-    setUp: String.raw`$image = Mount-DiskImage -ImagePath $env:IMAGE -Access ReadOnly -PassThru
-$volume = $image | Get-Volume | Where-Object DriveLetter | Sort-Object Size -Descending | Select-Object -First 1
-if (-not $volume) { Dismount-DiskImage -ImagePath $env:IMAGE | Out-Null; Write-Error 'No volume of the image has a drive letter.'; exit 1 }
-"dir=$($volume.DriveLetter):\" | Out-File -Append -Encoding utf8 $env:THOR_UI_OUTPUT`,
+    about:
+      'VHD and VHDX, which Windows mounts itself; run THOR UI as administrator. The largest partition is scanned (on the disk of a Windows system, the Windows volume); Windows does not always give a read-only disk a drive letter, so it gets one here.',
+    setUp: String.raw`$disk = Mount-DiskImage -ImagePath $env:IMAGE -Access ReadOnly -PassThru | Get-Disk
+if ($disk.IsOffline) { Set-Disk -Number $disk.Number -IsOffline $false }
+$part = Get-Partition -DiskNumber $disk.Number | Where-Object Type -ne 'Reserved' | Sort-Object Size -Descending | Select-Object -First 1
+for ($i = 0; $part -and -not $part.DriveLetter -and $i -lt 10; $i++) { Start-Sleep -Milliseconds 500; $part = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber }
+if ($part -and -not $part.DriveLetter) { Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber -AssignDriveLetter; $part = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber }
+if (-not $part.DriveLetter) { Dismount-DiskImage -ImagePath $env:IMAGE | Out-Null; Write-Error 'No partition of the image could be given a drive letter.'; exit 1 }
+"dir=$($part.DriveLetter):\" | Out-File -Append -Encoding utf8 $env:THOR_UI_OUTPUT`,
     tearDown: String.raw`if ((Get-DiskImage -ImagePath $env:IMAGE).Attached) { Dismount-DiskImage -ImagePath $env:IMAGE | Out-Null }`
   },
   {

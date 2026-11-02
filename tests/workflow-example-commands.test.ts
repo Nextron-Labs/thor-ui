@@ -141,7 +141,21 @@ describe.runIf(windowsAdmin)('Windows: Mount-DiskImage', () => {
       diskpart([`create vdisk file="${image}" maximum=64 type=expandable`, `select vdisk file="${image}"`, 'attach vdisk', 'convert mbr', 'create partition primary', 'format fs=ntfs quick label=EXAMPLE', `assign letter=${letter}`])
       fs.writeFileSync(`${letter}:\\marker.txt`, 'in the image\r\n')
       diskpart([`select vdisk file="${image}"`, 'detach vdisk'])
-      await roundTrip(way('windows-builtin'), image, 'marker.txt')
+      try {
+        await roundTrip(way('windows-builtin'), image, 'marker.txt')
+      } catch (e) {
+        // What Windows made of the disk, to see why from the CI log.
+        const state = execFileSync(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            `$d = Mount-DiskImage -ImagePath '${image}' -Access ReadOnly -PassThru | Get-Disk; Start-Sleep 3; $d | Format-List Number, IsOffline, IsReadOnly, PartitionStyle, OperationalStatus | Out-String; Get-Partition -DiskNumber $d.Number | Format-Table PartitionNumber, Type, Size, DriveLetter, AccessPaths -AutoSize | Out-String -Width 300; Dismount-DiskImage -ImagePath '${image}' | Out-Null`
+          ],
+          { encoding: 'utf8' }
+        )
+        throw new Error(`${(e as Error).message}\n${state}`)
+      }
       const attached = execFileSync('powershell', ['-NoProfile', '-Command', `(Get-DiskImage -ImagePath '${image}').Attached`], { encoding: 'utf8' }).trim()
       expect(attached).toBe('False')
     } finally {
