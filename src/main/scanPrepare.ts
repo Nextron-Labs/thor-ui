@@ -1,6 +1,6 @@
 import crypto from 'node:crypto'
 import path from 'node:path'
-import { checkFlagsText, thorSaid } from '../shared/customFlags'
+import { checkFlagsText, takeFileSizeLimit, thorSaid } from '../shared/customFlags'
 import { excludeIssues } from '../shared/excludes'
 import { clampThreads } from '../shared/resources'
 import type { RunConfig, ScanDraft, ScanOrigin, Settings, ValidationIssue } from '../shared/types'
@@ -82,6 +82,9 @@ export async function prepareScan(draft: ScanDraft, settings: Settings, opts: { 
   } else if (draft.mappings.length > 0 && !caps.pathRemap) {
     issues.push({ field: 'mappings', message: `Original locations need a Forensic Lab license. ${caps.reasons.pathRemap ?? ''}`.trim() })
   }
+  // A file size limit among the custom flags is the limit of the scan, so the record and the Configuration tab show what THOR is given; the
+  // one typed on the New scan page, for this scan alone, wins over it.
+  const custom = flags.args.length && !flags.problems.length ? takeFileSizeLimit(flags.args) : { args: [] as string[], limit: undefined }
   const config: RunConfig = {
     id,
     mode,
@@ -94,10 +97,10 @@ export async function prepareScan(draft: ScanDraft, settings: Settings, opts: { 
     targetOs: draft.targetOs === 'auto' ? inferTargetOs(draft.mappings) : draft.targetOs,
     threads: manual === undefined ? clampThreads(settings.threadBudget, cpuCores()) : Math.max(1, Math.floor(manual) || 1),
     threadsAuto: manual === undefined,
-    fileSizeLimit: draft.fileSizeLimit || undefined,
+    fileSizeLimit: draft.fileSizeLimit || custom.limit || undefined,
     excludePaths: draft.excludePaths.filter(Boolean),
     // Kept with the scan, split into arguments: a scan that waits in the queue still starts with what was set when it was created.
-    customFlags: flags.args.length && !flags.problems.length ? flags.args : undefined,
+    customFlags: custom.args.length ? custom.args : undefined,
     // The audit trail is part of some editions only (THOR Lite has none).
     auditTrail: (draft.auditTrail ?? settings.auditTrail) && caps?.auditTrail !== false,
     outputDir,

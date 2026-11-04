@@ -1,5 +1,6 @@
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, Eraser, FolderOpen, Plus, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { takeFileSizeLimit } from '../../shared/customFlags'
 import { hasAdvancedValues, isEmptyForm, scanFormToDraft, type ScanForm } from '../../shared/scanForm'
 import { DEEP_FILE_SIZE_LIMIT, SIZE_LIMIT_HELP } from '../../shared/sizelimit'
 import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
@@ -81,6 +82,8 @@ export function NewScanPage() {
   const refusedRef = useRef<HTMLDivElement>(null)
   // The custom flags of Settings → Advanced come with every scan; when they cannot be used the banner says so (and why) before Start is pressed.
   const flags = useCustomFlags(settings.customFlags ?? '', issues)
+  // A file size limit among them is the limit of every scan; the field below, for this scan alone, wins over it.
+  const settingsSizeLimit = useMemo(() => (flags.problems.length === 0 ? takeFileSizeLimit(flags.args).limit : undefined), [flags.args, flags.problems])
 
   useEffect(() => {
     if (scanner?.ok) void lab.ensureLicense()
@@ -422,7 +425,7 @@ export function NewScanPage() {
               {(p) => <input {...p} className="input input--num input--num-wide" inputMode="numeric" value={threads} onChange={(e) => setThreads(e.target.value)} placeholder={`Automatic (${share})`} />}
             </Field>
             <Field label="File size limit" optional help={SIZE_LIMIT_HELP}>
-              {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder={`${DEEP_FILE_SIZE_LIMIT} (default)`} />}
+              {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder={settingsSizeLimit ? `${settingsSizeLimit} (Settings)` : `${DEEP_FILE_SIZE_LIMIT} (default)`} />}
             </Field>
             <Field
               label="Exclude paths"

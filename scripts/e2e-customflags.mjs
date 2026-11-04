@@ -33,7 +33,7 @@ const flagsField = (page) => page.getByLabel('Custom THOR flags')
 const addButton = (page, flag) => page.getByRole('button', { name: `Add ${flag}`, exact: true })
 const SHIM = '--log-object "shim cache entry:all"'
 // What Settings offers, in its order, and how many arguments each is.
-const COMMON = [SHIM, '--sigma-threshold low', '--timestamp-utc', '--truncate 0', '--cross-platform-paths', '--memory-dumps']
+const COMMON = [SHIM, '--sigma-threshold low', '--timestamp-utc', '--truncate 0', '--alert-reason-limit 0', '--file-size-limit 256MB', '--cross-platform-paths', '--memory-dumps']
 const tokens = async (page) => page.getByRole('list', { name: 'Arguments added to every scan' }).locator('code').allInnerTexts()
 const openSettings = async (page) => {
   await go(page, '#/settings')
@@ -117,7 +117,7 @@ try {
   await openSettings(page)
   await flagsField(page).fill('--low-priority --timeout 24') // as saved above, without the white space the draft still had around it
   const saved = await flagsField(page).inputValue()
-  check((await page.getByRole('button', { name: /^Add --/ }).count()) === 6, 'six common flags are offered, each with an Add button')
+  check((await page.getByRole('button', { name: /^Add --/ }).count()) === 8, 'eight common flags are offered, each with an Add button')
   check(!(await page.getByRole('button', { name: /^Add .*--wsl/ }).count()), 'and --wsl is not one of them')
   await snap(page, 'flags-common')
   await addButton(page, SHIM).click()
@@ -128,9 +128,9 @@ try {
   for (const f of COMMON.slice(1)) await addButton(page, f).click()
   check((await flagsField(page).inputValue()) === `${saved}\n${COMMON.join('\n')}`, 'the others follow, one line each')
   await answer(page, 'THOR accepts these flags.')
-  const twelve = await tokens(page)
-  check(twelve.length === 12 && twelve[4] === 'shim cache entry:all' && twelve[6] === 'low' && twelve[11] === '--memory-dumps', `the text is twelve arguments, the value with spaces one of them (${twelve.join(' | ')})`)
-  check((await page.getByText('Added', { exact: true }).count()) === 6, 'and all six are marked Added')
+  const sixteen = await tokens(page)
+  check(sixteen.length === 16 && sixteen[4] === 'shim cache entry:all' && sixteen[6] === 'low' && sixteen[11] === '0' && sixteen[13] === '256MB' && sixteen[15] === '--memory-dumps', `the text is sixteen arguments, the value with spaces one of them (${sixteen.join(' | ')})`)
+  check((await page.getByText('Added', { exact: true }).count()) === 8, 'and all eight are marked Added')
   await flagsField(page).fill('--x "never closed')
   await page.locator('.field__error', { hasText: 'is never closed' }).waitFor()
   check((await addButton(page, '--timestamp-utc').isDisabled()) === true, 'while a quote is never closed nothing is added after it')
@@ -255,7 +255,7 @@ if (!fs.existsSync(REAL) || process.env.SKIP_REAL) {
     await flagsField(page).fill('--low-priority --timeout 24 --no-html --no-csv')
     for (const f of COMMON) await addButton(page, f).click()
     await answer(page, 'THOR accepts these flags.')
-    check((await tokens(page)).length === 14, 'THOR accepts what the common flags add to the text, too')
+    check((await tokens(page)).length === 18, 'THOR accepts what the common flags add to the text, too')
     await snap(page, 'flags-real-common')
     await save(page)
     if (info.licenseUsable === false) {
@@ -266,7 +266,9 @@ if (!fs.existsSync(REAL) || process.env.SKIP_REAL) {
       await finished(page, id)
       const run = (await page.evaluate(() => window.lab.runs())).find((r) => r.config.id === id)
       check(run.state === 'Completed' || run.state === 'Completed with issues', `the real scan ran to its end (${run.state})`)
-      check(run.launch.args.slice(-15).join(' ') === '--silent --low-priority --timeout 24 --no-html --no-csv --log-object shim cache entry:all --sigma-threshold low --timestamp-utc --truncate 0 --cross-platform-paths --memory-dumps', 'THOR got the flags at the end of its command line')
+      check(run.launch.args.slice(-17).join(' ') === '--silent --low-priority --timeout 24 --no-html --no-csv --log-object shim cache entry:all --sigma-threshold low --timestamp-utc --truncate 0 --alert-reason-limit 0 --cross-platform-paths --memory-dumps', 'THOR got the flags at the end of its command line')
+      // The file size limit is the limit of the scan: passed once, where THOR UI puts it, and recorded as the limit of the scan.
+      check(run.launch.args.filter((a) => a === '--file-size-limit').length === 1 && run.launch.args[run.launch.args.indexOf('--file-size-limit') + 1] === '256MB' && run.config.fileSizeLimit === '256MB', 'and the file size limit of 256 MB once, as the limit of the scan')
       // --timestamp-utc (rc.2): the text log is in UTC; the JSON log keeps the local time, with its offset, which THOR UI reads and shows.
       const first = new Date(JSON.parse(fs.readFileSync(path.join(run.config.outputDir, 'thor.jsonl'), 'utf8').split('\n')[0]).meta.time)
       const text = /^\w{3} +\d+ (\d\d):(\d\d):\d\d/.exec(fs.readFileSync(path.join(run.config.outputDir, 'thor.log'), 'utf8').split('\n')[0])
