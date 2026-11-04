@@ -1,4 +1,5 @@
-// Workflows against REAL THOR: the subdirectory example as it ships (one real scan per folder), and on macOS the image example with its
+// Workflows against REAL THOR: the subdirectory example as it ships (one real scan per folder; one folder is named $Recycle.Bin, which THOR
+// would read as an environment variable without the variables THOR UI starts it with), and on macOS the image example with its
 // placeholders replaced by real commands: two small disk images made with hdiutil are attached read-only into the items' work folders,
 // scanned, their HTML reports published, and detached again by the cleanup step. Needs the built app (npm run build) and a THOR folder
 // with a license for this workstation: THOR_DIR=<folder> node scripts/e2e-workflows-real.mjs (default ~/Downloads/thor11-macos-tp).
@@ -16,7 +17,8 @@ const check = (cond, what) => {
 const THOR = process.env.THOR_DIR ?? path.join(os.homedir(), 'Downloads', 'thor11-macos-tp')
 const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: THOR, threadBudget: 4, maxConcurrent: 2 } })
 const ev = path.join(sb.base, 'evidence')
-for (const n of ['SYS-A', 'SYS-B']) {
+const SYSTEMS = ['SYS-A', '$Recycle.Bin']
+for (const n of SYSTEMS) {
   fs.mkdirSync(path.join(ev, n, 'Users', 'analyst'), { recursive: true })
   fs.writeFileSync(path.join(ev, n, 'Users', 'analyst', 'notes.txt'), `${n}\n`)
   fs.writeFileSync(path.join(ev, n, 'run.bat'), '@echo off\r\necho hello\r\n')
@@ -26,7 +28,7 @@ const reports = path.join(sb.base, 'reports')
 const mac = process.platform === 'darwin'
 if (mac) {
   fs.mkdirSync(images)
-  for (const n of ['SYS-A', 'SYS-B']) execFileSync('hdiutil', ['create', '-quiet', '-srcfolder', path.join(ev, n), '-volname', n, '-format', 'UDRO', '-fs', 'HFS+', path.join(images, `${n}.dmg`)])
+  for (const n of SYSTEMS) execFileSync('hdiutil', ['create', '-quiet', '-srcfolder', path.join(ev, n), '-volname', n, '-format', 'UDRO', '-fs', 'HFS+', path.join(images, `${n}.dmg`)])
 }
 const mountedHere = () => (mac ? execFileSync('hdiutil', ['info'], { encoding: 'utf8' }).split('\n').filter((l) => l.includes(sb.base)) : [])
 
@@ -51,7 +53,15 @@ try {
   check(view.run.status === 'completed', `the run completed (${view.run.status} ${failures(view)})`)
   let scans = (await page.evaluate(() => window.lab.runs())).filter((s) => s.config.origin?.workflowRunId === r1.runId)
   check(scans.length === 2 && scans.every((s) => s.state === 'Completed' || s.state === 'Completed with issues'), `two real THOR scans ended (${scans.map((s) => s.state).join(', ')})`)
-  check(scans.map((s) => s.config.sourceHostname).sort().join() === 'SYS-A,SYS-B', 'each named after its folder')
+  check(scans.map((s) => s.config.sourceHostname).sort().join() === '$Recycle.Bin,SYS-A', 'each named after its folder')
+  for (const s of scans) {
+    const said = (await page.evaluate((id) => window.lab.issues(id), s.config.id)).map((i) => i.message)
+    check(!said.some((m) => /Could not scan path|Nothing in the evidence was scanned/.test(m)), `THOR scanned ${path.basename(s.config.roots[0].path)} under its own name`)
+  }
+  const recycle = scans.find((s) => s.config.sourceHostname === '$Recycle.Bin')
+  check(recycle.launch?.env?.Recycle === '$Recycle', 'THOR was started with Recycle=$Recycle, so its expansion leaves the folder and the host name as they are')
+  const finished = fs.readFileSync(path.join(recycle.config.outputDir, 'thor.log'), 'utf8').split('\n').find((l) => l.includes('Thor Scan finished')) ?? ''
+  check(finished.includes(' $Recycle.Bin/'), 'and THOR wrote the host name $Recycle.Bin into its log')
   check(scans.every((s) => s.thorVersion && s.config.roots[0].path.startsWith(ev)), `scanned by THOR ${scans[0].thorVersion}`)
   check(scans.every((s) => s.launch?.args?.[s.launch.args.indexOf('--threads') + 1] === '2' && s.config.threadsShared === 2), `both scans started with their share of the budget: ${scans.map((s) => s.launch?.args?.[s.launch.args.indexOf('--threads') + 1]).join(' and ')} threads of 4`)
   // What THOR reported about the scan itself (not findings), for the record: tiny folders often give "Completed with issues".
@@ -64,7 +74,7 @@ try {
     each.confirmItems = false
     each.steps[0].config.script = 'mkdir -p "$THOR_UI_WORK_DIR/mnt"\nhdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$THOR_UI_WORK_DIR/mnt" "$IMAGE" >/dev/null\necho "dir=$THOR_UI_WORK_DIR/mnt" >> "$THOR_UI_OUTPUT"'
     each.steps[0].config.checks.pathExists = '{{ item.path }}'
-    each.cleanup[0].config.script = 'if [ -n "$DIR" ] && [ -d "$DIR" ]; then hdiutil detach "$DIR" && rmdir "$DIR"; fi'
+    each.cleanup[0].config.script = 'M="$THOR_UI_WORK_DIR/mnt"\nif [ -d "$M" ]; then hdiutil detach "$M" && rmdir "$M"; fi'
     const savedImg = await page.evaluate((d) => window.lab.saveWorkflow(d), img)
     check(savedImg.issues.filter((i) => i.severity === 'error').length === 0, `the image example is valid once its commands are replaced (${JSON.stringify(savedImg.issues.map((i) => i.message))})`)
     const r2 = await page.evaluate(([id, imageFolder, reportFolder]) => window.lab.startWorkflow(id, { imageFolder, reportFolder }, {}), [savedImg.definition.id, images, reports])

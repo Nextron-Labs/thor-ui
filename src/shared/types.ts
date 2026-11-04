@@ -479,6 +479,8 @@ export interface LaunchInfo {
   commandPipe?: string
   /** CPU limit THOR was started with (--cpu-limit), percent of the whole computer. */
   cpuLimit?: number
+  /** Variables added to THOR's environment so that a $ in a path or name reaches it as it is (Recycle=$Recycle; see main/thorEnv.ts). */
+  env?: Record<string, string>
 }
 
 export interface RunSummary {

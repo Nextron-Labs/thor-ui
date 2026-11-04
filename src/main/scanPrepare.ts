@@ -2,12 +2,14 @@ import crypto from 'node:crypto'
 import path from 'node:path'
 import { checkFlagsText, takeFileSizeLimit, thorSaid } from '../shared/customFlags'
 import { excludeIssues } from '../shared/excludes'
+import { rewritesHostname } from '../shared/mode'
 import { clampThreads } from '../shared/resources'
 import type { RunConfig, ScanDraft, ScanOrigin, Settings, ValidationIssue } from '../shared/types'
 import { resolveReal } from './paths'
 import { inferTargetOs, validateScope } from './pathmap'
 import { sourceAvailable, sourceProbe } from './sourceHealth'
 import { checkCustomFlags, licenseProbe } from './thor'
+import { literalEnv } from './thorEnv'
 import { cpuCores } from './usage'
 import { utilRunning } from './util'
 
@@ -42,6 +44,14 @@ export async function prepareScan(draft: ScanDraft, settings: Settings, opts: { 
   sources.forEach((source, index) => {
     if (!sourceAvailable(source)) issues.push({ field: 'roots', index, message: `Source unavailable: ${source.path}. ${source.detail ?? ''}` })
   })
+  // THOR expands $NAME (on Windows %NAME%) in these values. THOR UI keeps them as they are where it can (thorEnv.ts); this is where it cannot.
+  const kept = (value: string) => literalEnv([value], process.env).refused[0]
+  roots.forEach((r, index) => {
+    const no = kept(r.path)
+    if (no) issues.push({ field: 'roots', index, message: `THOR would not scan ${r.path}: it ${no.why}. Scan the folder above it instead.` })
+  })
+  const resultsNo = kept(outputDir)
+  if (resultsNo) issues.push({ field: 'outputDir', message: `THOR would not write to ${settings.resultsDir}: it ${resultsNo.why}. Choose another results folder in Settings.` })
   // An exclusion that matches the evidence directory itself leaves THOR nothing to scan, and it says nothing about that.
   issues.push(...excludeIssues(draft.excludePaths, sources.map((s) => ({ path: s.path, real: s.identity?.realPath ?? s.path }))))
   // The custom flags (Settings → Advanced): THOR UI refuses the ones it sets itself, and THOR, which reads all its flags before it acts on
@@ -107,5 +117,8 @@ export async function prepareScan(draft: ScanDraft, settings: Settings, opts: { 
     createdAt: new Date().toISOString(),
     ...(opts.origin ? { origin: opts.origin } : {})
   }
+  // The host name only reaches THOR when it is told to write it into the results (lab mode, or a license that allows it).
+  const hostNo = rewritesHostname(config) && kept(config.sourceHostname)
+  if (hostNo) issues.push({ field: 'sourceHostname', message: `THOR would not use the host name “${config.sourceHostname}”: it ${hostNo.why}. Choose another host name.` })
   return { config, issues, ...(wait ? { wait } : {}) }
 }

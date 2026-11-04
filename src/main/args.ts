@@ -3,6 +3,7 @@ import { rewritesHostname, scanModeOf } from '../shared/mode'
 import { DEEP_FILE_SIZE_LIMIT } from '../shared/sizelimit'
 import type { RunConfig } from '../shared/types'
 import { inferTargetOs, serializeMapping } from './pathmap'
+import { literalEnv } from './thorEnv'
 
 export interface RunPaths {
   jsonl: string
@@ -97,8 +98,26 @@ export function buildArgs(cfg: RunConfig, opts: LaunchOptions = {}): string[] {
   return args
 }
 
+/**
+ * The values of buildArgs that THOR runs through its environment expansion (see thorEnv.ts): the evidence directories, the host name, the
+ * results folder and files. The custom flags are left out on purpose: whoever writes $HOME there may mean it.
+ */
+export function expandedValues(cfg: RunConfig): string[] {
+  const p = runPaths(cfg)
+  return [
+    ...cfg.roots.map((r) => r.path),
+    ...(rewritesHostname(cfg) ? [cfg.sourceHostname] : []),
+    cfg.outputDir,
+    p.jsonl,
+    p.html,
+    p.text,
+    p.csv,
+    ...(cfg.auditTrail ? [p.audit] : [])
+  ]
+}
+
 export function redactedCommand(binary: string, cfg: RunConfig, opts: LaunchOptions = {}): string {
-  return formatCommand(binary, buildArgs(cfg, opts))
+  return formatCommand(binary, buildArgs(cfg, opts), process.platform, literalEnv(expandedValues(cfg), process.env).env)
 }
 
 /**
@@ -126,7 +145,11 @@ export function shellQuote(arg: string, platform: NodeJS.Platform = process.plat
   return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`
 }
 
-/** Format the recorded argument array without rebuilding it from a configuration that may since have moved. */
-export function formatCommand(binary: string, args: string[], platform: NodeJS.Platform = process.platform): string {
-  return [binary, ...args].map((a) => shellQuote(a, platform)).join(' ')
+/**
+ * Format the recorded argument array without rebuilding it from a configuration that may since have moved. The variables THOR was started
+ * with to keep a $ in a path come first, as a shell sets them for one command (NAME='value' thor …).
+ */
+export function formatCommand(binary: string, args: string[], platform: NodeJS.Platform = process.platform, env: Record<string, string> = {}): string {
+  const vars = platform === 'win32' ? [] : Object.entries(env).map(([k, v]) => `${k}=${shellQuote(v, platform)}`)
+  return [...vars, ...[binary, ...args].map((a) => shellQuote(a, platform))].join(' ')
 }
