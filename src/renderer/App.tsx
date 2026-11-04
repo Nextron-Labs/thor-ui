@@ -1,5 +1,6 @@
 import { Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
+import { BetaBadge, WORKFLOWS_BETA } from './ui/Badges'
 import { LinkButton } from './ui/Button'
 import { ErrorBoundary } from './ui/ErrorBoundary'
 import { SetupDialog } from './ui/SetupDialog'
@@ -61,6 +62,7 @@ function Shell() {
           </a>
           <a className="appnav__link" href={hrefFor({ name: 'workflows' })} aria-current={section === 'workflows' ? 'page' : undefined}>
             Workflows
+            <BetaBadge title={WORKFLOWS_BETA} />
           </a>
           <a className="appnav__link" href={hrefFor({ name: 'search' })} aria-current={section === 'search' ? 'page' : undefined}>Search</a>
           <a className="appnav__link" href={hrefFor({ name: 'settings' })} aria-current={section === 'settings' ? 'page' : undefined}>

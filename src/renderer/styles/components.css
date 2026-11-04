@@ -299,6 +299,15 @@
 .badge--outline {
   background: transparent;
 }
+/* Beside a name in running text or the navigation: "Workflows  BETA". */
+.badge--sm {
+  height: 18px;
+  padding: 0 6px;
+  font-size: 11px;
+  line-height: 16px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
 .sevcount {
   display: inline-flex;
   align-items: center;

@@ -1339,6 +1339,16 @@
 @media (max-width: 850px) { .cross-search-form { grid-template-columns: 1fr; } .search-results { min-width: 720px; } }
 
 /* ---------- Workflows ---------- */
+.wf-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+/* What "Beta" means, under the page head and close to it. */
+.wf-beta {
+  max-width: 80ch;
+  margin: calc(-1 * var(--s-2)) 0 var(--s-4);
+}
 /* The kind of a step, said in words beside the person's own title: "COMMAND  Mount image read-only". */
 .wf-type {
   font: 500 11px/16px var(--font-body);

@@ -112,6 +112,8 @@ try {
   await page.evaluate((id) => window.lab.exportWorkflow(id), def.id)
   check(JSON.parse(fs.readFileSync(exportFile, 'utf8')).name === 'E2E folders', 'a workflow is exported to a file')
   await go(page, '#/workflows')
+  check((await page.locator('.appnav').getByRole('link', { name: 'Workflows Beta' }).count()) === 1, 'the navigation marks Workflows as beta')
+  check(await page.getByText('Workflows are in beta:').isVisible(), 'the Workflows page says what beta means')
   await page.getByRole('button', { name: 'Import' }).click()
   await page.getByText('Imported “E2E folders 2”.').waitFor({ timeout: 5000 })
   check((await page.locator('.workflows tbody tr .cell-name').allInnerTexts()).includes('E2E folders 2'), 'an exported workflow is imported as a new one')
