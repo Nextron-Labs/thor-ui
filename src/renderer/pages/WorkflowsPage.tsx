@@ -7,6 +7,7 @@ import { errorsOf, validateDefinition } from '../../shared/workflow/validate'
 import { cleanError } from '../lib/hooks'
 import { hrefFor, navigate } from '../lib/router'
 import { CHOOSING, RUN_STATUS, useWorkflowRuns } from '../lib/workflows'
+import { BetaBadge, WORKFLOWS_BETA } from '../ui/Badges'
 import { Banner } from '../ui/Banner'
 import { Button, LinkButton } from '../ui/Button'
 import { ConfirmDialog } from '../ui/Dialog'
@@ -95,7 +96,10 @@ export function WorkflowsPage() {
   return (
     <div className="page workflows">
       <div className="page-head">
-        <h1 className="h1">Workflows</h1>
+        <h1 className="h1 wf-title">
+          Workflows
+          <BetaBadge />
+        </h1>
         <Button icon={FileUp} onClick={() => void importOne()}>
           Import
         </Button>
@@ -106,6 +110,7 @@ export function WorkflowsPage() {
           New workflow
         </LinkButton>
       </div>
+      <p className="meta wf-beta">{WORKFLOWS_BETA}</p>
       {done && (
         <p className="notice-line" role="status">
           <Ic as={done.tone === 'err' ? CircleX : CircleCheck} size={16} className={done.tone === 'err' ? 'status--err' : 'status--ok'} />

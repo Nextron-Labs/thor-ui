@@ -4,7 +4,7 @@
 
 # THOR UI
 
-A desktop app for Windows, Linux and macOS that sets up, runs and watches THOR 11 scans of mounted evidence: findings, progress, CPU and memory, and what every thread is doing, all live in one window. [Workflows](docs/workflows.md) take it from one scan to many: find the disk images or take a host list, prepare each target with your own commands, scan it, publish the reports and clean up. It uses THOR's `--lab` mode (several scans at once) when the license has it, and it works with THOR Lite too ([how](#thor-lite-and-licenses-without-lab-mode)).
+A desktop app for Windows, Linux and macOS that sets up, runs and watches THOR 11 scans of mounted evidence: findings, progress, CPU and memory, and what every thread is doing, all live in one window. [Workflows](docs/workflows.md), in beta, take it from one scan to many: find the disk images or take a host list, prepare each target with your own commands, scan it, publish the reports and clean up. It uses THOR's `--lab` mode (several scans at once) when the license has it, and it works with THOR Lite too ([how](#thor-lite-and-licenses-without-lab-mode)).
 
 > **It works well only with THOR 11.** The app reads THOR 11's log format and starts THOR with the flag names of version 11, so earlier versions (10.x) are not supported: scans may not start, or may show no findings. See [THOR versions](#thor-versions).
 
@@ -25,7 +25,7 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
 - **Know where the scan stands.** Progress, elapsed time, findings counts and scan issues at a glance, for every scan.
 - **Control the CPU of running scans.** THOR fixes the number of threads at start. The app gives all scans one shared CPU budget that you can change while they run.
 - **Rescue a scan instead of restarting it.** When one thread is stuck on a huge or pathological file, skip just that element and let the rest of the scan carry on.
-- **Many targets, one workflow.** A workflow finds the targets (files, folders, a host list), prepares each one with your own commands, scans it with THOR, publishes the reports and cleans up, with retries, pause and stop, and a record of every step ([details](#workflows)).
+- **Many targets, one workflow (beta).** A workflow finds the targets (files, folders, a host list), prepares each one with your own commands, scans it with THOR, publishes the reports and cleans up, with retries, pause and stop, and a record of every step ([details](#workflows)).
 - **No command line to assemble.** A form builds the THOR call, including the path mapping of a mounted image back to `C:\` or `/`, checks it before the start, and shows the exact command it ran. Flags the form does not cover go under Settings → Advanced and are added to every scan ([details](#custom-flags-for-every-scan)).
 
 ## Features the command line does not have
@@ -41,7 +41,7 @@ THOR on the command line is powerful, but a forensic lab run is long, and while 
 | **Scan issues** | mixed into the log | errors and warnings about the scan itself, kept apart from findings |
 | **Progress** | text lines | a progress bar that counts files, never claims 100 % early, and keeps the reached coverage after a cancel; before the first file is done it says what THOR is doing: *Loading signatures*, *Counting files*, *Gathering file information* |
 | **Evidence paths** | write `--path-remap` by hand | pick the mounted folder and its original location; findings show the original paths |
-| **Many targets** | a shell loop around mount, scan, copy and unmount, restarted by hand when one fails | **workflows**: find files or folders or take a host list, run your commands to prepare each target, scan, publish the reports without overwriting anything, clean up; failed items are skipped or wait for you, failed steps are retried without repeating what is still good, and a restart shows what was in progress ([details](#workflows)) |
+| **Many targets** | a shell loop around mount, scan, copy and unmount, restarted by hand when one fails | **workflows** (beta): find files or folders or take a host list, run your commands to prepare each target, scan, publish the reports without overwriting anything, clean up; failed items are skipped or wait for you, failed steps are retried without repeating what is still good, and a restart shows what was in progress ([details](#workflows)) |
 | **Reproducibility** | your shell history | each scan keeps its configuration, the exact THOR command (copyable), THOR's console output and a manifest |
 | **Set-up** | find THOR, place the license | a first-start dialog checks the THOR folder, imports and verifies the license, and finds out what it covers (Forensic Lab or THOR Lite) |
 
@@ -263,6 +263,8 @@ A finding's **Analyst note** tab saves a plain-text note with the scan, separate
 Results identify the scan even when several scans have the same host name. Each link opens the original finding and checks its record identity. Returning to Search preserves the query and results during this app session. Results are a snapshot; search again for new findings or changed triage decisions. The first 5,000 matches are shown with pagination, newest scans first, and a truncation notice when more match. Searches use the existing in-memory finding index, not clean files in audit trails or a separate persistent database.
 
 ## Workflows
+
+> **Workflows are in beta.** Their steps and options, and the format of saved and exported workflows, may still change in a later version of THOR UI. The app marks them *Beta*.
 
 The **Workflows** area repeats the same steps for many targets. A workflow is a sequence of steps: **Input list**, **Find files**, **Find folders**, **Command** (your own script in Bash, sh, PowerShell, cmd or Python), **THOR scan** and **Publish reports**. A **For each** repeats steps for every item of a list, and **cleanup steps** undo what was prepared, after every item and at the end. Steps pass values on (`{{ steps.mount.dir }}`, `{{ item.path }}`), which reach commands as environment variables only, so spaces and special characters arrive as they are; a command reports its own values by appending `name=value` lines to the file named in `THOR_UI_OUTPUT`.
 

@@ -1,5 +1,7 @@
 # Workflows
 
+> **Workflows are in beta.** Their steps and options, and the format of saved and exported workflows, may still change in a later version of THOR UI. The app marks them *Beta*.
+
 A workflow repeats the same steps for many targets: find them, prepare each one with your own commands, scan it with THOR, copy the reports somewhere and undo the preparation. The **Workflows** area of THOR UI holds the saved workflows and the history of their runs.
 
 A **definition** is what you edit and save: its name, parameters, steps and settings. A **run** is one execution of it. Every run keeps its own copy of the definition and the parameter values it was started with, so editing a saved workflow never changes a run, finished or not.

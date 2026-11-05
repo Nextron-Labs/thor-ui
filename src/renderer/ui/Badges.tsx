@@ -72,3 +72,15 @@ export function HangingBadge({ title }: { title?: string }) {
     </span>
   )
 }
+
+/** What "Beta" means for workflows, said the same in the navigation's tooltip and on the Workflows page. */
+export const WORKFLOWS_BETA = 'Workflows are in beta: their steps and options, and the format of saved and exported workflows, may still change in a later version of THOR UI.'
+
+/** A feature that may still change after its first release. */
+export function BetaBadge({ title }: { title?: string }) {
+  return (
+    <span className="badge badge--accent badge--outline badge--sm" title={title}>
+      Beta
+    </span>
+  )
+}
