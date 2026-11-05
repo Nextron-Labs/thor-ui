@@ -720,6 +720,15 @@ export class RunManager extends EventEmitter {
     for (const h of this.runs.values()) if (ACTIVE.includes(h.summary.state) && h.channel?.connected) void this.pushLimit(h)
   }
 
+  /**
+   * The settings were saved. The budget reaches the running scans, and a higher concurrency limit admits waiting scans now: the queue
+   * is otherwise only looked at when a scan is added or ends, so scans would wait for a slot that was already free.
+   */
+  settingsChanged() {
+    this.applyBudget()
+    this.pump()
+  }
+
   private monitor?: NodeJS.Timeout
   private sampling = false
   private samplerFailures = 0

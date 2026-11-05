@@ -310,8 +310,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('settings:get', () => settings)
   ipcMain.handle('settings:set', (_e, s: Settings) => {
     saveSettings(s)
-    // The CPU budget also governs scans that are already running.
-    runs.applyBudget()
+    // The CPU budget also governs scans that are already running, and a higher concurrency limit starts scans that wait.
+    runs.settingsChanged()
     return settings
   })
   // THOR is not started for the license while thor-util replaces its files.
