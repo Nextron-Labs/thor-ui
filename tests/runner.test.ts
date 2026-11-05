@@ -42,7 +42,7 @@ function setup(over: Partial<Settings> = {}) {
   fs.writeFileSync(path.join(dir, 'thor-macosx'), FAKE, { mode: 0o755 })
   fs.writeFileSync(path.join(dir, 'thor-linux-64'), FAKE, { mode: 0o755 })
   const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false, ...over }
-  return { dir, mgr: new RunManager(() => settings) }
+  return { dir, mgr: new RunManager(() => settings), settings }
 }
 const cfg = (dir: string, id: string, threads = 2): RunConfig => ({
   id, evidenceLabel: 'H', sourceHostname: 'SAME', roots: [{ path: dir }], mappings: [], targetOs: 'auto', threads,
@@ -82,6 +82,35 @@ describe.skipIf(process.platform === 'win32')('RunManager (simulated scanner)', 
     expect(st(mgr, 'b')).toBe('Queued')
     await until(() => st(mgr, 'b') !== 'Queued')
     await until(() => st(mgr, 'b').startsWith('Completed'))
+  })
+  it('starts waiting runs when the concurrency limit is raised, without waiting for a scan to end', async () => {
+    process.env.FAKE_TICKS = '15'
+    const { dir, mgr, settings } = setup({ maxConcurrent: 1 })
+    for (const id of ['a', 'b', 'c', 'd']) mgr.enqueue(cfg(dir, id, 1))
+    expect(['b', 'c', 'd'].map((id) => st(mgr, id))).toEqual(['Queued', 'Queued', 'Queued'])
+    settings.maxConcurrent = 3 // as the settings page saves it
+    mgr.settingsChanged()
+    expect(mgr.activeCount()).toBe(3) // regression: the two free slots stayed empty until the scan that was running ended
+    expect(['a', 'b', 'c'].map((id) => st(mgr, id)).includes('Queued')).toBe(false)
+    expect(st(mgr, 'd')).toBe('Queued')
+    mgr.cancelAll()
+    await until(() => ['a', 'b', 'c', 'd'].every((id) => st(mgr, id) === 'Cancelled'))
+    delete process.env.FAKE_TICKS
+  })
+  it('keeps running scans and the queue as they are when the concurrency limit is lowered', async () => {
+    process.env.FAKE_TICKS = '15'
+    const { dir, mgr, settings } = setup({ maxConcurrent: 2 })
+    for (const id of ['a', 'b', 'c']) mgr.enqueue(cfg(dir, id, 1))
+    expect(st(mgr, 'c')).toBe('Queued')
+    settings.maxConcurrent = 1
+    mgr.settingsChanged()
+    expect(mgr.activeCount()).toBe(2) // nothing is stopped
+    expect(st(mgr, 'c')).toBe('Queued')
+    await until(() => st(mgr, 'a').startsWith('Completed') && st(mgr, 'b').startsWith('Completed'), 15000)
+    await until(() => st(mgr, 'c') !== 'Queued') // the queue moves again once both are done and a slot is free
+    mgr.cancelAll()
+    await until(() => ['a', 'b', 'c'].every((id) => ['Cancelled', 'Completed', 'Completed with issues'].includes(st(mgr, id))))
+    delete process.env.FAKE_TICKS
   })
   it('announces a run that has to queue, so the UI knows it exists immediately', async () => {
     process.env.FAKE_TICKS = '10'
