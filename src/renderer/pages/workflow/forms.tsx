@@ -351,6 +351,7 @@ const unlines = (v: string) => v.split(/\n/).map((s) => s.trim()).filter(Boolean
 export function FindForm({ step, scope, issues, change }: FormProps<'find-files' | 'find-folders'>) {
   const c = step.config
   const files = step.kind === 'find-files'
+  const split = step.kind === 'find-folders' && !!step.config.split
   return (
     <>
       <Field label="Directory" error={errFor(issues, 'directory')}>
@@ -372,8 +373,12 @@ export function FindForm({ step, scope, issues, change }: FormProps<'find-files'
           />
         )}
       </Field>
-      <Field label={files ? 'File names' : 'Folder names'} help="One pattern per line: * any characters, ? one, [abc] one of them. Letter case is ignored on Windows and macOS." error={errFor(issues, 'include')}>
-        {(a) => <textarea {...a} className="textarea" rows={3} spellCheck={false} value={lines(c.include)} onChange={(e) => change((s) => void (s.config.include = unlines(e.target.value)))} />}
+      <Field
+        label={files ? 'File names' : 'Folder names'}
+        help={split ? 'Not used while the directory is split: every folder takes part, so that no file is left out. Leave folders out below.' : 'One pattern per line: * any characters, ? one, [abc] one of them. Letter case is ignored on Windows and macOS.'}
+        error={errFor(issues, 'include')}
+      >
+        {(a) => <textarea {...a} className="textarea" rows={3} spellCheck={false} disabled={split} value={lines(c.include)} onChange={(e) => change((s) => void (s.config.include = unlines(e.target.value)))} />}
       </Field>
       <Field label="Leave out" optional help={files ? 'Names, or folders not to look into, one pattern per line.' : 'Folder names, one pattern per line.'}>
         {(a) => <textarea {...a} className="textarea" rows={2} spellCheck={false} value={lines(c.exclude)} onChange={(e) => change((s) => void (s.config.exclude = unlines(e.target.value)))} />}
@@ -381,7 +386,19 @@ export function FindForm({ step, scope, issues, change }: FormProps<'find-files'
       {step.kind === 'find-files' ? (
         <Checkbox checked={step.config.recursive} onChange={(v) => change((s) => void ((s.config as Of<'find-files'>['config']).recursive = v))} label="Look in subdirectories too" help="Links are never followed." />
       ) : (
-        <NumberField label="Depth" min={1} max={32} value={step.config.depth} help="1: only the immediate subdirectories." error={errFor(issues, 'depth')} onChange={(n) => change((s) => void ((s.config as Of<'find-folders'>['config']).depth = n))} />
+        <>
+          <NumberField label="Depth" min={1} max={32} value={step.config.depth} help="1: only the immediate subdirectories." error={errFor(issues, 'depth')} onChange={(n) => change((s) => void ((s.config as Of<'find-folders'>['config']).depth = n))} />
+          <Checkbox
+            checked={split}
+            onChange={(v) => change((s) => void ((s.config as Of<'find-folders'>['config']).split = v))}
+            label="Split the directory: every file in exactly one result"
+            help={
+              <>
+                The folders at this depth, shallower folders without subdirectories, and the directory and the folders above this depth with only the files directly in them. Give <code>{'{{ item.evidence }}'}</code> to a scan. Without this, a depth above 1 also returns the folders that hold other results, and scanning both scans their files twice.
+              </>
+            }
+          />
+        </>
       )}
       <Checkbox checked={c.hidden} onChange={(v) => change((s) => void (s.config.hidden = v))} label="Include names that start with a dot" />
       <NumberField label="Most matches" min={1} max={100000} value={c.limit} help="More fail the step instead of starting work on all of them." error={errFor(issues, 'limit')} onChange={(n) => change((s) => void (s.config.limit = n))} />

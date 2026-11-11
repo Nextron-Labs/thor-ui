@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { findFiles, findFolders } from '../src/main/workflows/find'
 import { decodeOutputFile, parseOutputs } from '../src/main/workflows/outputs'
 import { publishReports, safeFileName, sha256, type PublishRequest } from '../src/main/workflows/publish'
-import type { OutputDecl } from '../src/shared/workflow/types'
+import type { FindFoldersConfig, OutputDecl, WfRecord } from '../src/shared/workflow/types'
 
 let dir: string
 beforeEach(() => {
@@ -90,9 +90,108 @@ describe('Find files and Find folders', () => {
     expect(two.items.map((i) => i.name)).toEqual(['empty', 'sub', 'deeper'])
   })
 
+  it('gives every folder its path below the directory as label and itself as evidence', async () => {
+    touch('sub/deeper/x.txt')
+    const two = await findFolders(dir, { directory: dir, include: ['*'], exclude: [], depth: 2, hidden: false, limit: 100 }, 'linux')
+    const deeper = two.items.find((i) => i.name === 'deeper')!
+    expect(deeper).toEqual({ path: path.join(dir, 'sub', 'deeper'), name: 'deeper', label: 'sub/deeper', evidence: path.join(dir, 'sub', 'deeper') })
+  })
+
   it('says why a directory cannot be searched', async () => {
     await expect(findFolders(path.join(dir, 'gone'), { directory: '', include: ['*'], exclude: [], depth: 1, hidden: false, limit: 10 })).rejects.toThrow(/not available/)
     await expect(findFiles(path.join(dir, 'notes.txt'), { directory: '', include: ['*'], exclude: [], recursive: false, hidden: false, limit: 10 })).rejects.toThrow(/not a directory/)
+  })
+})
+
+describe('Find folders splitting a directory', () => {
+  const cfg = (depth: number, more: Partial<FindFoldersConfig> = {}): FindFoldersConfig => ({ directory: dir, include: ['*'], exclude: [], depth, split: true, hidden: false, limit: 1000, ...more })
+  const rel = (p: string) => path.relative(dir, p).split(path.sep).join('/') || '.'
+  const shape = (items: WfRecord[]) => items.map((i) => `${rel(i.path)}${i.evidence.endsWith(':NOWALK') ? ' (own files)' : ''}`)
+
+  /** The files THOR scans for each result: a whole folder, or with :NOWALK only the files directly in it. */
+  const covered = (items: WfRecord[]) => {
+    const files: string[] = []
+    const walk = (d: string, deep: boolean) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        if (e.isSymbolicLink()) continue
+        if (e.isFile()) files.push(rel(path.join(d, e.name)))
+        else if (e.isDirectory() && deep) walk(path.join(d, e.name), true)
+      }
+    }
+    for (const i of items) walk(i.evidence.replace(/:NOWALK$/, ''), !i.evidence.endsWith(':NOWALK'))
+    return files.sort()
+  }
+
+  /** A case share: departments with systems below them, files at every level, and a folder that ends early. */
+  const share = () => {
+    for (const f of ['readme.txt', 'Sales/budget.xlsx', 'Sales/WKS1/Users/a.txt', 'Sales/WKS1/b.txt', 'Sales/WKS2/c.txt', 'IT/SRV1/d/e/f.txt', 'Scans/scan1.pdf', 'Scans/scan2.pdf']) touch(f)
+    fs.mkdirSync(path.join(dir, 'IT', 'SRV2'), { recursive: true })
+    fs.mkdirSync(path.join(dir, 'Empty'))
+  }
+  const all = () => {
+    const files: string[] = []
+    const walk = (d: string) => fs.readdirSync(d, { withFileTypes: true }).forEach((e) => (e.isSymbolicLink() ? undefined : e.isDirectory() ? walk(path.join(d, e.name)) : files.push(rel(path.join(d, e.name)))))
+    walk(dir)
+    return files.sort()
+  }
+
+  it('returns no folder that holds another result, and every file in exactly one result, at depth 1, 2 and 3', async () => {
+    share()
+    for (const depth of [1, 2, 3]) {
+      const { items } = await findFolders(dir, cfg(depth), 'linux')
+      const whole = items.filter((i) => !i.evidence.endsWith(':NOWALK')).map((i) => i.path)
+      for (const a of whole) for (const b of whole) if (a !== b) expect(b.startsWith(a + path.sep), `${rel(a)} holds ${rel(b)} at depth ${depth}`).toBe(false)
+      expect(covered(items), `depth ${depth}`).toEqual(all())
+    }
+  })
+
+  it('splits at depth 2 into the systems, the folders that end early and the files above them', async () => {
+    share()
+    const { items } = await findFolders(dir, cfg(2), 'linux')
+    expect(shape(items)).toEqual(['. (own files)', 'Empty', 'IT/SRV1', 'IT/SRV2', 'Sales (own files)', 'Sales/WKS1', 'Sales/WKS2', 'Scans'])
+    const sales = items.find((i) => i.label.startsWith('Sales ('))!
+    expect(sales).toEqual({ path: path.join(dir, 'Sales'), name: 'Sales', label: 'Sales (files directly in it)', evidence: `${path.join(dir, 'Sales')}:NOWALK` })
+    expect(items[0]).toMatchObject({ name: path.basename(dir), label: `${path.basename(dir)} (files directly in it)`, evidence: `${dir}:NOWALK` })
+    expect(items.find((i) => i.label === 'Sales/WKS1')).toMatchObject({ name: 'WKS1', evidence: path.join(dir, 'Sales', 'WKS1') })
+  })
+
+  it('without splitting, a depth of 2 returns the departments and the systems in them (each would be scanned twice)', async () => {
+    share()
+    const { items } = await findFolders(dir, { ...cfg(2), split: false }, 'linux')
+    expect(items.map((i) => i.label)).toEqual(['Empty', 'IT', 'IT/SRV1', 'IT/SRV2', 'Sales', 'Sales/WKS1', 'Sales/WKS2', 'Scans'])
+    expect(covered(items).filter((f) => f === 'Sales/WKS1/b.txt')).toHaveLength(2)
+  })
+
+  it('leaves out what is excluded or hidden, and does not follow links, at every level', async () => {
+    share()
+    touch('Sales/Old/WKS0/z.txt')
+    touch('.snapshot/Sales/WKS1/b.txt')
+    touch('Sales/.cache/q.txt')
+    fs.symlinkSync(path.join(dir, 'Sales'), path.join(dir, 'IT', 'link'))
+    const { items } = await findFolders(dir, cfg(2, { exclude: ['Old'] }), 'linux')
+    expect(shape(items)).toEqual(['. (own files)', 'Empty', 'IT/SRV1', 'IT/SRV2', 'Sales (own files)', 'Sales/WKS1', 'Sales/WKS2', 'Scans'])
+    expect(covered(items)).toEqual(all().filter((f) => !f.startsWith('Sales/Old/') && !f.startsWith('.snapshot/') && !f.startsWith('Sales/.cache/')))
+    const hidden = await findFolders(dir, cfg(2, { exclude: ['Old'], hidden: true }), 'linux')
+    expect(shape(hidden.items)).toEqual(expect.arrayContaining(['.snapshot/Sales', 'Sales/.cache']))
+  })
+
+  it('makes no result for files of a folder above the depth when they are all hidden, unless hidden names are searched', async () => {
+    touch('.DS_Store')
+    touch('A/WKS1/a.txt')
+    expect(shape((await findFolders(dir, cfg(2), 'linux')).items)).toEqual(['A/WKS1'])
+    expect(shape((await findFolders(dir, cfg(2, { hidden: true }), 'linux')).items)).toEqual(['. (own files)', 'A/WKS1'])
+  })
+
+  it('ignores the name patterns to include, which would leave files out', async () => {
+    share()
+    const { items } = await findFolders(dir, cfg(2, { include: ['WKS*'] }), 'linux')
+    expect(covered(items)).toEqual(all())
+  })
+
+  it('counts the results with the files above the depth against the limit', async () => {
+    share()
+    await expect(findFolders(dir, cfg(2, { limit: 7 }), 'linux')).rejects.toThrow(/More than 7 folders match/)
+    expect((await findFolders(dir, cfg(2, { limit: 8 }), 'linux')).items).toHaveLength(8)
   })
 })
 

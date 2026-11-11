@@ -8,7 +8,7 @@ import { detectShells } from '../src/main/workflows/exec'
 import { WorkflowStore } from '../src/main/workflows/store'
 import { exampleDefinition } from '../src/shared/workflow/examples'
 import { isTerminal, itemCounts, loopOf, outstanding } from '../src/shared/workflow/status'
-import type { ForEachNode, ItemRun, RunStatus, StepExec, WorkflowDefinition, WorkflowRun } from '../src/shared/workflow/types'
+import type { ForEachNode, ItemRun, RunStatus, Step, StepExec, WorkflowDefinition, WorkflowRun } from '../src/shared/workflow/types'
 import { FakeScans } from './helpers/fake-scans'
 import { cleanup, command, definition, images, loop, remote, scan, step, subdirectories } from './helpers/workflows'
 
@@ -494,6 +494,28 @@ describe.skipIf(process.platform === 'win32')('workflow runs', () => {
     expect(scans.enqueued[0].sourceHostname).toBe('HOST0000')
     engine.stop(id)
     await settle(id)
+  })
+
+  it('scans every file once when the subdirectory example goes to depth 2', async () => {
+    const ev = path.join(base, 'share')
+    for (const f of ['readme.txt', 'Sales/budget.xlsx', 'Sales/WKS1/a.txt', 'Sales/WKS2/b.txt', 'IT/SRV1/c.txt']) {
+      fs.mkdirSync(path.dirname(path.join(ev, f)), { recursive: true })
+      fs.writeFileSync(path.join(ev, f), f)
+    }
+    const def = exampleDefinition('subdirectories', process.platform)
+    ;(def.steps[0] as Step & { kind: 'find-folders' }).config.depth = 2
+    const id = start(def, { folder: ev })
+    await settle(id)
+    expect(statusOf(id)).toBe('completed')
+    const scanned = scans.enqueued.map((c) => [c.sourceHostname, path.relative(ev, c.roots[0].path).split(path.sep).join('/') || '.', !!c.roots[0].withoutSubfolders])
+    expect(scanned.sort()).toEqual([
+      ['SRV1', 'IT/SRV1', false],
+      ['Sales', 'Sales', true],
+      ['WKS1', 'Sales/WKS1', false],
+      ['WKS2', 'Sales/WKS2', false],
+      ['share', '.', true]
+    ])
+    expect(itemsOf(id).map((i) => i.label)).toEqual(['share (files directly in it)', 'IT/SRV1', 'Sales (files directly in it)', 'Sales/WKS1', 'Sales/WKS2'])
   })
 
   it('lets the person choose the items before any is processed, and records the choice', async () => {

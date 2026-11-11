@@ -62,7 +62,7 @@ export const defaultShell = (platform: string): ShellKind => (platform === 'win3
 export const PLACEHOLDER = 'THOR-UI-PLACEHOLDER'
 
 export const FIND_FILE_FIELDS = ['path', 'name', 'stem', 'ext', 'dir', 'size']
-export const FIND_FOLDER_FIELDS = ['path', 'name']
+export const FIND_FOLDER_FIELDS = ['path', 'name', 'label', 'evidence']
 export const SCAN_OUTPUTS: OutputInfo[] = [
   { name: 'scanId', kind: 'text', label: 'Scan ID' },
   { name: 'hostname', kind: 'text', label: 'Host name of the scan' },

@@ -2,6 +2,7 @@ import { FolderOpen } from 'lucide-react'
 import { showFlags } from '../../../shared/customFlags'
 import { formatShortDateTime } from '../../../shared/format'
 import { modeName, rewritesHostname, scanModeOf } from '../../../shared/mode'
+import { WITHOUT_SUBFOLDERS } from '../../../shared/scanForm'
 import { describeSizeLimit, SIZE_LIMIT_COVERAGE, type SizeLimitInfo } from '../../../shared/sizelimit'
 import type { RunSummary } from '../../../shared/types'
 import { useAsync } from '../../lib/useAsync'
@@ -60,7 +61,10 @@ export function ConfigTab({ run }: { run: RunSummary }) {
             <dt>Evidence directories</dt>
             <dd style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               {c.roots.map((r) => (
-                <CopyValue key={r.path} value={r.path} label="evidence directory" mono />
+                <div key={r.path}>
+                  <CopyValue value={r.path} label="evidence directory" mono />
+                  {r.withoutSubfolders && <div className="meta">{WITHOUT_SUBFOLDERS} (THOR’s <span className="mono">:NOWALK</span>).</div>}
+                </div>
               ))}
             </dd>
             <dt>Original locations</dt>

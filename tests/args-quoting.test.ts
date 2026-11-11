@@ -39,6 +39,13 @@ describe('lists that THOR splits at commas', () => {
   })
 })
 
+describe('an evidence directory scanned without its subdirectories', () => {
+  it('ends in :NOWALK inside the list value, also when the path has to be quoted', () => {
+    const a = buildArgs(cfg({ roots: [{ path: '/mnt/Case 12, laptop', withoutSubfolders: true }, { path: '/mnt/plain', withoutSubfolders: true }, { path: '/mnt/all' }] }))
+    expect(after(a, '--path')).toEqual(['"/mnt/Case 12, laptop:NOWALK"', '/mnt/plain:NOWALK', '/mnt/all'])
+  })
+})
+
 describe('the command shown for a scan', () => {
   it('keeps the backslashes of a pattern as they were typed, in single quotes (POSIX), not doubled and not bare', () => {
     expect(shellQuote('\\\\Windows\\\\', 'darwin')).toBe("'\\\\Windows\\\\'")

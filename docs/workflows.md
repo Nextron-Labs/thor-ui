@@ -93,7 +93,7 @@ The editor's own help texts describe every field; the rest of this page explains
 | --- | --- |
 | **Input list** | A list of values or records that you type in, or that a list or table parameter supplies at the start, for example host names with their shares. |
 | **Find files** | Files in a directory that match name patterns (`*.E01`), with exclusions; subdirectories only when asked. |
-| **Find folders** | Subdirectories of a directory; by default only the immediate ones. |
+| **Find folders** | Subdirectories of a directory; by default only the immediate ones. With *Split the directory*, every file below the directory is in exactly one result (see below). |
 | **Command** | Your own command or script, run with the shell you choose. |
 | **THOR scan** | A scan configured like a new scan. It is checked and queued like any other scan and ends when THOR has finished writing its results. |
 | **Publish reports** | Copies reports of a scan to a folder, never overwriting a file. |
@@ -103,6 +103,18 @@ A **For each** container repeats the steps inside it for every item of a list: a
 **Cleanup steps** undo what the regular steps prepared. Each For each has cleanup steps that run after every item, and the workflow has cleanup steps that run once at the end. Command and Publish reports steps can be cleanup steps.
 
 In the editor each step shows its kind in capitals (COMMAND) beside the title you gave it (Mount image read-only). THOR UI knows what its own steps do; for a Command step it knows nothing but the script.
+
+### Find folders and the depth
+
+Each folder found has the fields `path`, `name`, `label` (its path below the directory, `Dept/WKS1`) and `evidence` (what to give a THOR scan). Without *Split the directory*, Find folders returns every folder down to the depth whose name matches, so with a depth of 2 it returns `Dept` and also `Dept/WKS1`: a scan of each would scan the files of `Dept/WKS1` twice.
+
+*Split the directory: every file in exactly one result* divides the directory at the depth instead. With a depth of 2 it returns:
+
+- every folder at depth 2 (`Dept/WKS1`), scanned with everything below it;
+- every folder above depth 2 that has no subdirectories, also as a whole;
+- the directory and every folder above depth 2 that has files of its own, with only those files: its `evidence` ends in `:NOWALK`, THOR's way of scanning a path without its subdirectories, and its label says *files directly in it*. A folder above the depth with no files of its own needs no result.
+
+A scan of each `evidence` then scans every file once. Folders left out (*Leave out*, or names that start with a dot when those are not included) are not scanned, and neither are their files; the name patterns to include do not apply, since every folder has to take part. Links are not followed. In the New scan form, an evidence directory typed with `:NOWALK` at the end is scanned the same way, and the Configuration tab of such a scan says *Only the files directly in it, not its subdirectories*.
 
 ## Values and references
 
@@ -296,7 +308,7 @@ A file that cannot be read is set aside (`….damaged-<time>`) and reported, nev
 
 **New from example** offers the three scenarios the feature was made for:
 
-- **Scan every subdirectory**: Find folders, then a scan of each folder named after it. It works as it is. A case directory can hold thousands of system folders, so it starts on all of them without a list to tick, and takes up to 10,000 (*Most matches* of Find folders, *Most items* of the For each). To pick the folders first, tick *Let me choose the items before they are processed* in the For each.
+- **Scan every subdirectory**: Find folders, then a scan of each folder named after it. It works as it is. Find folders splits the directory (see *Find folders and the depth*), so the files directly in the directory get a scan of their own, and raising the depth to 2 or 3 scans every file once. A case directory can hold thousands of system folders, so it starts on all of them without a list to tick, and takes up to 10,000 (*Most matches* of Find folders, *Most items* of the For each). To pick the folders first, tick *Let me choose the items before they are processed* in the For each.
 - **Process disk images**: Find files, then for each image *Make the image readable*, a scan of what that command reports, *Publish the report*, and *Release the image* in cleanup.
 - **Scan remote file systems**: a host table and credentials (a secret), then for each host *Connect*, a scan of the share, and *Disconnect* in cleanup.
 
@@ -313,7 +325,7 @@ The scripts report the folder THOR scans as `dir`, and what the cleanup step nee
 
 Workflows work on every platform THOR UI runs on; a step can need a particular shell or tool, and the editor says when this computer lacks one. Verified for this version:
 
-- macOS (arm64): the engine with real Bash, sh, PowerShell 7 and Python commands, including values with spaces, quotes, `$`, `%`, `!`, `&`, `|` and Unicode, time limits and Stop ending process trees, secrets split across output; the three scenarios with stand-in commands and the simulated scanner; the end-to-end script `scripts/e2e-workflows.mjs` against the built app; and `scripts/e2e-workflows-real.mjs` with real THOR 11.0.0-rc.3 (Forensic Lab license): the subdirectory example as it ships, and the image example with real commands, two disk images attached read-only with `hdiutil` into the items' work folders, scanned, their HTML reports published, detached by the cleanup step and the empty work folders removed.
+- macOS (arm64): the engine with real Bash, sh, PowerShell 7 and Python commands, including values with spaces, quotes, `$`, `%`, `!`, `&`, `|` and Unicode, time limits and Stop ending process trees, secrets split across output; the three scenarios with stand-in commands and the simulated scanner; the end-to-end script `scripts/e2e-workflows.mjs` against the built app; and `scripts/e2e-workflows-real.mjs` with real THOR 11.0.0-rc.3 (Forensic Lab license): the subdirectory example as it ships, the same example at depth 2 on a share with files at every level (THOR's audit trails show every file scanned exactly once, with `:NOWALK` for the files above the depth), and the image example with real commands, two disk images attached read-only with `hdiutil` into the items' work folders, scanned, their HTML reports published, detached by the cleanup step and the empty work folders removed.
 - Linux: the unit tests and `scripts/e2e-workflows.mjs` on the CI runner.
 - Windows: the unit tests on the CI runner, including cmd and Windows PowerShell with the same values, and UTF-16 outputs files.
 - The image commands of the examples: `tests/workflow-example-commands.test.ts` makes a small disk image, runs the commands for the system it runs on, finds a file in the image and checks that nothing stays mounted. `hdiutil` on macOS (an image of one volume, and an image without a file system that has to fail; an image with two volumes was tried by hand), `losetup` and `mount` on the Linux runner (an image of one file system and a disk image with a partition table), `Mount-DiskImage` on the Windows runner (a VHDX). The scripts of Arsenal Image Mounter and of the shares are only checked to be valid Bash or PowerShell.

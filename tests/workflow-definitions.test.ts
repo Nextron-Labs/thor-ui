@@ -76,6 +76,10 @@ describe('example workflows', () => {
     const each = def.steps[1] as ForEachNode
     expect(find.kind).toBe('find-folders')
     expect((find.config as { limit: number }).limit).toBe(SUBDIRECTORY_LIMIT)
+    // Split: a higher depth never scans a file twice or leaves one out, and the items are told apart by their path below the directory.
+    expect((find.config as { split?: boolean }).split).toBe(true)
+    expect(each.labelField).toBe('label')
+    expect((each.steps[0] as Step & { kind: 'thor-scan' }).config.scan.roots).toEqual(['{{ item.evidence }}'])
     expect(each.confirmItems).toBe(false)
     expect(each.maxItems).toBe(SUBDIRECTORY_LIMIT)
     expect(SUBDIRECTORY_LIMIT).toBe(10000)

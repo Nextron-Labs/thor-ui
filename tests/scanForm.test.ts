@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { emptyScanForm, hasAdvancedValues, isEmptyForm, loadScanForm, parseScanForm, saveScanForm, SCAN_FORM_KEY, serializeScanForm, type KeyValueStore, type ScanForm } from '../src/shared/scanForm'
+import { emptyScanForm, hasAdvancedValues, isEmptyForm, loadScanForm, parseRoot, parseScanForm, rootText, saveScanForm, SCAN_FORM_KEY, serializeScanForm, type KeyValueStore, type ScanForm } from '../src/shared/scanForm'
 
 /** A Storage stand-in that counts what was written. */
 function memoryStore(initial: Record<string, string> = {}) {
@@ -138,5 +138,21 @@ describe('the New scan form that is kept', () => {
       expect(() => saveScanForm(broken, filled())).not.toThrow()
       expect(() => saveScanForm(broken, emptyScanForm())).not.toThrow()
     })
+  })
+})
+
+describe('THOR\'s :NOWALK suffix on an evidence directory', () => {
+  it('is kept apart from the directory and given back to THOR as it was', () => {
+    expect(parseRoot('/mnt/case/Sales:NOWALK')).toEqual({ path: '/mnt/case/Sales', withoutSubfolders: true })
+    expect(parseRoot(' C:\\Windows\\System32:NOWALK ')).toEqual({ path: 'C:\\Windows\\System32', withoutSubfolders: true })
+    expect(rootText(parseRoot('/mnt/case/Sales:NOWALK'))).toBe('/mnt/case/Sales:NOWALK')
+    expect(rootText(parseRoot('/mnt/case'))).toBe('/mnt/case')
+  })
+
+  it('is only the exact suffix after a path', () => {
+    expect(parseRoot(' /mnt/case ')).toEqual({ path: '/mnt/case' })
+    expect(parseRoot(':NOWALK')).toEqual({ path: ':NOWALK' })
+    expect(parseRoot('/mnt/x:nowalk')).toEqual({ path: '/mnt/x:nowalk' })
+    expect(parseRoot('/mnt/x:NOWALK/y')).toEqual({ path: '/mnt/x:NOWALK/y' })
   })
 })

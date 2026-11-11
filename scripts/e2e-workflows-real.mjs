@@ -1,5 +1,6 @@
 // Workflows against REAL THOR: the subdirectory example as it ships (one real scan per folder; one folder is named $Recycle.Bin, which THOR
-// would read as an environment variable without the variables THOR UI starts it with), and on macOS the image example with its
+// would read as an environment variable without the variables THOR UI starts it with), the same example at depth 2 on a share with files
+// at every level (each file in exactly one scan's audit trail), and on macOS the image example with its
 // placeholders replaced by real commands: two small disk images made with hdiutil are attached read-only into the items' work folders,
 // scanned, their HTML reports published, and detached again by the cleanup step. Needs the built app (npm run build) and a THOR folder
 // with a license for this workstation: THOR_DIR=<folder> node scripts/e2e-workflows-real.mjs (default ~/Downloads/thor11-macos-tp).
@@ -7,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { launch, makeSandbox, waitFor } from './e2e-lib.mjs'
 
 const check = (cond, what) => {
@@ -66,6 +68,48 @@ try {
   check(scans.every((s) => s.launch?.args?.[s.launch.args.indexOf('--threads') + 1] === '2' && s.config.threadsShared === 2), `both scans started with their share of the budget: ${scans.map((s) => s.launch?.args?.[s.launch.args.indexOf('--threads') + 1]).join(' and ')} threads of 4`)
   // What THOR reported about the scan itself (not findings), for the record: tiny folders often give "Completed with issues".
   for (const i of await page.evaluate((id) => window.lab.issues(id), scans[0].config.id)) console.log(`      scan issue: ${i.level} ${i.module ?? ''} ${i.message.slice(0, 160)}`)
+
+  // ---- Subdirectories at depth 2: a share with files at every level, split so that every file is scanned once ----
+  // THOR's audit trail lists every file a scan looked at, so it shows whether a file was scanned twice or not at all.
+  const share = path.join(sb.base, 'share')
+  const SHARE_FILES = ['readme.txt', 'Sales/budget.csv', 'Sales/WKS1/Users/a.txt', 'Sales/WKS1/b.txt', 'Sales/WKS2/c.txt', 'IT/SRV1/d/e/f.txt', 'Scans/scan1.txt']
+  for (const f of SHARE_FILES) {
+    fs.mkdirSync(path.dirname(path.join(share, f)), { recursive: true })
+    fs.writeFileSync(path.join(share, f), `${f}\n`)
+  }
+  const deep = await page.evaluate(() => window.lab.workflowFromExample('subdirectories'))
+  deep.steps[0].config.depth = 2
+  deep.steps[1].maxActive = 2
+  deep.steps[1].steps[0].config.scan.audit = true
+  const savedDeep = await page.evaluate((d) => window.lab.saveWorkflow(d), deep)
+  check(savedDeep.issues.filter((i) => i.severity === 'error').length === 0, 'the subdirectory example is valid at depth 2')
+  const r3 = await page.evaluate(([id, folder]) => window.lab.startWorkflow(id, { folder }, {}), [savedDeep.definition.id, share])
+  check(!!r3.runId, `the depth 2 workflow starts (${JSON.stringify(r3.issues ?? [])})`)
+  await waitFor(async () => ended((await runView(r3.runId))?.run.status), { timeout: 600000, interval: 2000, label: 'depth 2 run' })
+  view = await runView(r3.runId)
+  check(view.run.status === 'completed', `the depth 2 run completed (${view.run.status} ${failures(view)})`)
+  const labels = view.run.nodes.find((n) => n.items).items.map((i) => i.label)
+  check(labels.join() === 'share (files directly in it),IT/SRV1,Sales (files directly in it),Sales/WKS1,Sales/WKS2,Scans', `one item per system, plus the files above them (${labels.join(', ')})`)
+  scans = (await page.evaluate(() => window.lab.runs())).filter((s) => s.config.origin?.workflowRunId === r3.runId)
+  const pathArgs = scans.map((s) => s.launch.args[s.launch.args.indexOf('--path') + 1]).map((a) => a.replace(share, '<share>')).sort()
+  check(pathArgs.join() === '<share>/IT/SRV1,<share>/Sales/WKS1,<share>/Sales/WKS2,<share>/Sales:NOWALK,<share>/Scans,<share>:NOWALK', `THOR got the folders, and the two folders above the depth with :NOWALK (${pathArgs.join(' ')})`)
+  const realShare = fs.realpathSync(share)
+  const seen = new Map()
+  for (const s of scans) {
+    const said = (await page.evaluate((id) => window.lab.issues(id), s.config.id)).map((i) => i.message)
+    check(!said.some((m) => /Could not scan path|Nothing in the evidence was scanned/.test(m)), `THOR scanned ${s.config.roots[0].path.replace(share, '<share>')}${s.config.roots[0].withoutSubfolders ? ' without its subdirectories' : ''}`)
+    const raw = fs.readFileSync(path.join(s.config.outputDir, 'audit.jsonl.gz'))
+    const text = (raw[0] === 0x1f ? zlib.gunzipSync(raw) : zlib.zstdDecompressSync(raw)).toString('utf8')
+    for (const line of text.split('\n')) {
+      if (!line.includes('"THOR audit record"')) continue
+      const o = JSON.parse(line).object
+      if (o?.mode !== 'file') continue
+      const base = [share, realShare].find((b) => o.path.startsWith(b + '/'))
+      if (base) seen.set(o.path.slice(base.length + 1), (seen.get(o.path.slice(base.length + 1)) ?? 0) + 1)
+    }
+  }
+  const counts = SHARE_FILES.map((f) => `${f}:${seen.get(f) ?? 0}`)
+  check(counts.every((c) => c.endsWith(':1')) && seen.size === SHARE_FILES.length, `every file of the share was scanned exactly once (${counts.join(' ')})`)
 
   // ---- Disk images on macOS, attached with hdiutil ----
   if (mac) {

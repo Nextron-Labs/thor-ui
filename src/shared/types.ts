@@ -3,6 +3,8 @@ export type TargetOs = 'Windows' | 'Linux' | 'auto'
 /** A directory whose contents are scanned (-p). */
 export interface ScanRoot {
   path: string
+  /** Only the files directly in the directory, not its subdirectories (THOR's path suffix :NOWALK). */
+  withoutSubfolders?: boolean
 }
 
 /**

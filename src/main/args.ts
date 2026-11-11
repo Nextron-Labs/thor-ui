@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { rewritesHostname, scanModeOf } from '../shared/mode'
+import { rootText } from '../shared/scanForm'
 import { DEEP_FILE_SIZE_LIMIT } from '../shared/sizelimit'
 import type { RunConfig } from '../shared/types'
 import { inferTargetOs, serializeMapping } from './pathmap'
@@ -71,7 +72,8 @@ export function buildArgs(cfg: RunConfig, opts: LaunchOptions = {}): string[] {
   const p = runPaths(cfg)
   const mode = scanModeOf(cfg)
   const args = mode === 'lab' ? ['--lab'] : [...FILESCAN_PRESETS]
-  for (const r of cfg.roots) args.push('--path', listValue(r.path))
+  // The suffix goes inside the quoted value: THOR splits the list first, then reads :NOWALK at the end of each path.
+  for (const r of cfg.roots) args.push('--path', listValue(rootText(r)))
   const os = cfg.targetOs === 'auto' ? inferTargetOs(cfg.mappings) : cfg.targetOs
   if (os !== 'auto') args.push('--target-os', os)
   for (const m of cfg.mappings) args.push('--path-remap', listValue(serializeMapping(m)))
@@ -105,7 +107,7 @@ export function buildArgs(cfg: RunConfig, opts: LaunchOptions = {}): string[] {
 export function expandedValues(cfg: RunConfig): string[] {
   const p = runPaths(cfg)
   return [
-    ...cfg.roots.map((r) => r.path),
+    ...cfg.roots.map(rootText),
     ...(rewritesHostname(cfg) ? [cfg.sourceHostname] : []),
     cfg.outputDir,
     p.jsonl,

@@ -1,4 +1,4 @@
-import type { PathMapping, ScanDraft, TargetOs } from './types'
+import type { PathMapping, ScanDraft, ScanRoot, TargetOs } from './types'
 
 /**
  * What the New scan page keeps for the next visit. The fields stay as they are typed (text, not numbers), so a half-typed value comes
@@ -15,6 +15,24 @@ export interface ScanForm {
   /** Set only when the person chose differently from the default in Settings; null follows Settings, also when that default changes later. */
   audit: boolean | null
 }
+
+/** THOR's suffix for a path whose own files are scanned, without its subdirectories (`--path C:\\Windows\\System32:NOWALK`). */
+export const NOWALK = ':NOWALK'
+
+/**
+ * An evidence directory as typed or produced by a workflow. A path that ends in :NOWALK is THOR's way of asking for the files directly in it
+ * only; the suffix is taken off here, so the source checks see the real directory, and given back to THOR by rootText.
+ */
+export function parseRoot(text: string): ScanRoot {
+  const t = text.trim()
+  return t.endsWith(NOWALK) && t.length > NOWALK.length ? { path: t.slice(0, -NOWALK.length), withoutSubfolders: true } : { path: t }
+}
+
+/** The evidence directory as THOR is given it. */
+export const rootText = (r: ScanRoot) => (r.withoutSubfolders ? r.path + NOWALK : r.path)
+
+/** Said wherever an evidence directory is shown that is scanned without its subdirectories. */
+export const WITHOUT_SUBFOLDERS = 'Only the files directly in it, not its subdirectories'
 
 /** The part of Storage this needs, so tests do not need a browser. */
 export interface KeyValueStore {

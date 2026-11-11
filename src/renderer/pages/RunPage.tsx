@@ -1,6 +1,7 @@
 import { Archive, ArchiveRestore, Ban, ChevronRight, CircleAlert, CircleCheck, CircleX, Clock, Cpu, FileText, FolderOpen, HardDrive, LoaderCircle, MemoryStick, Radar, Trash2, Unplug, Workflow, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { formatCount, formatDuration, formatMiB, formatThreads, plural } from '../../shared/format'
+import { WITHOUT_SUBFOLDERS } from '../../shared/scanForm'
 import { paceOf } from '../../shared/workers'
 import type { RunSummary } from '../../shared/types'
 import { useNow } from '../lib/hooks'
@@ -141,7 +142,7 @@ export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: Run
           </div>
         </div>
         <div className="runmeta">
-          <span className="runmeta__item" title={c.roots.map((r) => r.path).join('\n')}>
+          <span className="runmeta__item" title={c.roots.map((r) => (r.withoutSubfolders ? `${r.path} (${WITHOUT_SUBFOLDERS.toLowerCase()})` : r.path)).join('\n')}>
             <Ic as={HardDrive} size={14} />
             <PathText value={c.roots[0]?.path ?? ''} maxChars={56} />
             {more > 0 && <span>+{more} more</span>}
