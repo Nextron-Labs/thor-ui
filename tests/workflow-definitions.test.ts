@@ -4,7 +4,8 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { checkDefinition, DefinitionService } from '../src/main/workflows/definitions'
 import { WorkflowStore } from '../src/main/workflows/store'
-import { EXAMPLES, exampleDefinition } from '../src/shared/workflow/examples'
+import { EXAMPLES, exampleDefinition, SUBDIRECTORY_LIMIT } from '../src/shared/workflow/examples'
+import type { ForEachNode, Step } from '../src/shared/workflow/types'
 import { errorsOf, validateDefinition } from '../src/shared/workflow/validate'
 import { images, subdirectories } from './helpers/workflows'
 
@@ -67,6 +68,20 @@ describe('example workflows', () => {
       }
     })
   }
+
+  it('scan every subdirectory without a list to tick, for up to 10,000 folders', () => {
+    // A case directory can hold thousands of system folders: neither a tick per folder nor the old limit of 1,000 suits it.
+    const def = exampleDefinition('subdirectories', 'linux')
+    const find = def.steps[0] as Step
+    const each = def.steps[1] as ForEachNode
+    expect(find.kind).toBe('find-folders')
+    expect((find.config as { limit: number }).limit).toBe(SUBDIRECTORY_LIMIT)
+    expect(each.confirmItems).toBe(false)
+    expect(each.maxItems).toBe(SUBDIRECTORY_LIMIT)
+    expect(SUBDIRECTORY_LIMIT).toBe(10000)
+    // The disk images example still asks: a folder of images is short, and which to process is worth a look.
+    expect((exampleDefinition('images', 'linux').steps[1] as ForEachNode).confirmItems).toBe(true)
+  })
 
   it('use PowerShell on Windows and Bash elsewhere', () => {
     const shellOf = (p: string) => JSON.stringify(exampleDefinition('images', p)).match(/"shell":"(\w+)"/)![1]
