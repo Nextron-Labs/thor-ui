@@ -279,7 +279,12 @@ app.whenReady().then(async () => {
   // THORLAB_NO_COMMAND=1 runs scans without the live command channel (the CPU limit is then fixed when a scan starts).
   runs = new RunManager(() => settings, { command: process.env.THORLAB_NO_COMMAND !== '1' })
   runs.on('update', (s) => send('runs:update', s))
-  await restoreRuns()
+  try {
+    await restoreRuns()
+  } catch (e: any) {
+    // Every scan folder is checked on its own (see RunManager.restore); this is for what nobody expected. The window opens regardless.
+    dialog.showErrorBox('Earlier scans could not be listed', String(e?.message ?? e))
+  }
   // Workflows after the scans: a scan step that was running is reconciled with what became of its scan.
   const workflowStore = new WorkflowStore(path.join(app.getPath('userData'), 'workflows'), () => path.join(settings.resultsDir, 'workflow-runs'))
   let shells = detectShells()
@@ -393,6 +398,9 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('runs:search', (_e, query) => runs.search(query))
   ipcMain.handle('runs:list', () => runs.list())
+  ipcMain.handle('runs:unreadable', () => runs.unreadable())
+  // Only a folder from that list can be opened: the page names it, main checks it.
+  ipcMain.handle('runs:openUnreadable', (_e, dir: unknown) => (runs.unreadable().some((u) => u.dir === dir) ? shell.openPath(dir as string) : 'This folder is not available.'))
   ipcMain.handle('run:cancel', (_e, id: string) => runs.cancel(id))
   ipcMain.handle('run:findings', (_e, id: string, q: FindingQuery) => runs.findings(id, q))
   ipcMain.handle('run:issues', (_e, id: string) => runs.issues(id))

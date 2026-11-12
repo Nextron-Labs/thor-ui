@@ -1,12 +1,13 @@
 import { Archive, ArchiveRestore, ChevronRight, CircleAlert, CircleCheck, CircleX, FolderOpen, Plus, Radar, Settings as SettingsIcon, Trash2, Workflow, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { formatBytes, formatMiB, formatShortDateTime, formatThreads, plural } from '../../shared/format'
-import type { RunSummary } from '../../shared/types'
+import type { RunSummary, UnreadableScan } from '../../shared/types'
 import { useNow } from '../lib/hooks'
 import { hrefFor, navigate } from '../lib/router'
 import { elapsedText, isActive, isFinished, mappingText, matchesFilter, type StateFilter } from '../lib/runs'
 import { barPercent, filesText, hasTotal, percentText, scanStep } from '../lib/progress'
 import { useLab } from '../lib/store'
+import { Banner } from '../ui/Banner'
 import { Button, LinkButton } from '../ui/Button'
 import { Sparkline } from '../ui/Charts'
 import { FilterChips } from '../ui/Chips'
@@ -81,6 +82,56 @@ function ResourceCell({ run }: { run: RunSummary }) {
 /** "WKS007 (23 Oct, 11:43)": a host is often scanned more than once, so the time tells the scans apart. */
 const scanName = (r: RunSummary) => `${r.config.sourceHostname} (${formatShortDateTime(r.startedAt ?? r.config.createdAt)})`
 
+/**
+ * Scan folders whose run.json could not be used at the start (damaged, of another program, of a newer version, a copy of a listed scan).
+ * They are not in the list, so the page says that they are there and why, instead of leaving them out without a word.
+ */
+function UnreadableScans() {
+  const [list, setList] = useState<UnreadableScan[]>([])
+  const [openError, setOpenError] = useState<string>()
+  useEffect(() => {
+    window.lab.unreadableRuns().then(setList, () => undefined)
+  }, [])
+  if (!list.length) return null
+  const open = async (dir: string) => {
+    const err = await window.lab.openUnreadableRun(dir).catch((e) => String(e?.message ?? e))
+    setOpenError(err || undefined)
+  }
+  const rows = (
+    <ul className="unreadable-scans">
+      {list.map((u) => (
+        <li key={u.dir}>
+          <div className="unreadable-scans__text">
+            <strong className="mono" title={u.dir}>
+              {u.dir.split(/[\\/]/).pop()}
+            </strong>
+            <span className="muted">{u.reason.charAt(0).toUpperCase() + u.reason.slice(1)}.</span>
+          </div>
+          <Button size="sm" icon={FolderOpen} onClick={() => void open(u.dir)}>
+            Open folder
+          </Button>
+        </li>
+      ))}
+    </ul>
+  )
+  return (
+    <div className="unreadable-notice">
+      <Banner tone="warning" title={`${plural(list.length, 'scan folder')} in the results folder could not be listed`}>
+        <p>Nothing in them was changed or deleted; their logs and reports are still there. They are left out of the list for the reason given.</p>
+        {list.length > 3 ? (
+          <details>
+            <summary>Show the folders</summary>
+            {rows}
+          </details>
+        ) : (
+          rows
+        )}
+        {openError && <p className="status--err">{openError}</p>}
+      </Banner>
+    </div>
+  )
+}
+
 export function ScansPage({ workflowRun }: { workflowRun?: string }) {
   const { runs: allRuns, scanner, reloadRuns } = useLab()
   // Scans of one workflow run, when the page was opened for one (from the run, or with the filter below).
@@ -129,6 +180,7 @@ export function ScansPage({ workflowRun }: { workflowRun?: string }) {
         </div>
         {doneLine}
         <FreeLicenseNotice />
+        <UnreadableScans />
         <EmptyState
           icon={Radar}
           title="No scans yet"
@@ -194,6 +246,7 @@ export function ScansPage({ workflowRun }: { workflowRun?: string }) {
       )}
       {doneLine}
       <FreeLicenseNotice />
+      <UnreadableScans />
       {runs.some((r) => isActive(r.state) || r.state === 'Queued') && <CpuBudget />}
       {shown.length === 0 ? (
         workflowRun && runs.length === 0 ? (

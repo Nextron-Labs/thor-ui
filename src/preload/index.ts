@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('lab', {
   start: (d: unknown) => call('scan:start', d),
   searchRuns: (query: unknown) => call('runs:search', query),
   runs: () => call('runs:list'),
+  unreadableRuns: () => call('runs:unreadable'),
+  openUnreadableRun: (dir: string) => call('runs:openUnreadable', dir),
   cancel: (id: string) => call('run:cancel', id),
   findings: (id: string, q: unknown) => call('run:findings', id, q),
   issues: (id: string) => call('run:issues', id),
