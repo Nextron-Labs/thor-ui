@@ -734,6 +734,8 @@ export interface Capabilities {
   appVersion: string
   electron: string
   platform: string
+  /** What was wrong with settings.json when the app started and what was done about it (a damaged file set aside, fields replaced). */
+  settingsProblem?: string
 }
 
 /** What the New scan form submits. */
