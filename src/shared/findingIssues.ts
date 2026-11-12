@@ -27,7 +27,8 @@ export function issuePart(affected: unknown): string {
   const pointer = clean(affected)
   if (!pointer) return ''
   const m = /^\/subject\/([^/]+)/.exec(pointer)
-  if (m) return PARTS[m[1]] ?? m[1].replace(/_/g, ' ')
+  // Own keys only: a pointer such as /subject/constructor must not find what every object has.
+  if (m) return Object.prototype.hasOwnProperty.call(PARTS, m[1]) ? PARTS[m[1]] : m[1].replace(/_/g, ' ')
   return `field ${clip(pointer, 80)}`
 }
 
