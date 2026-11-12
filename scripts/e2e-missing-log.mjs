@@ -37,7 +37,7 @@ try {
   await sleep(800)
   const text = await page.evaluate(() => document.querySelector('main')?.textContent ?? '')
   if (!/log of this scan is missing/.test(text)) console.log('   page text:', text.replace(/\s+/g, ' ').slice(0, 600))
-  check(/log of this scan is missing/.test(text) && !/Completed without scan issues/.test(text), 'the scan page names the missing log and does not call the scan clean')
+  check(/log of this scan is missing/.test(text) && !/Completed without scan issues/.test(text) && /Review scan issues/.test(text), 'the scan page names the missing log, does not call the scan clean and links its issues')
   check(fs.readFileSync(manifest, 'utf8') === before, 'run.json was not rewritten')
   ok = true
 } catch (e) {
