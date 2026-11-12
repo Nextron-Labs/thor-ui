@@ -23,6 +23,12 @@ export interface UtilState {
 
 export interface LabStore {
   loaded: boolean
+  /** The first round of questions to the main process failed: why, for the error screen that offers to try again. */
+  loadError?: string
+  retryLoad(): void
+  /** What was wrong with settings.json at the start; cleared by a successful save or by the person. */
+  settingsProblem?: string
+  dismissSettingsProblem(): void
   runs: RunSummary[]
   settings: Settings
   scanner: ThorInfo | null
@@ -85,6 +91,9 @@ export function useLicenseView(): LicenseView {
 
 export function LabProvider({ children }: { children: ReactNode }) {
   const [loaded, setLoaded] = useState(false)
+  const [loadError, setLoadError] = useState<string>()
+  const [loadAttempt, setLoadAttempt] = useState(0)
+  const [settingsProblem, setSettingsProblem] = useState<string>()
   const [runs, setRuns] = useState<RunSummary[]>([])
   const [settings, setSettings] = useState<Settings>(EMPTY_SETTINGS)
   const [scanner, setScanner] = useState<ThorInfo | null>(null)
@@ -100,7 +109,13 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const ensureLicenseRef = useRef<(force?: boolean) => Promise<void>>(async () => undefined)
 
   const refreshScanner = useCallback(async () => {
-    const info = await window.lab.thorInfo(false)
+    let info: ThorInfo
+    try {
+      info = await window.lab.thorInfo(false)
+    } catch (e) {
+      // The question itself failed (a settings value the main process could not use): that is what the page shows, not a blank window.
+      info = { ok: false, error: cleanError(e), licenses: [], workstationHostname: '' }
+    }
     setScanner(info)
     if (!info.ok) setLicense({ status: 'unavailable', rejected: [], problems: [] })
     return info
@@ -127,6 +142,9 @@ export function LabProvider({ children }: { children: ReactNode }) {
             problems: info.checkProblems ?? []
           })
         }
+      } catch (e) {
+        // Without an answer the license stays "checking" for ever and everything that waits for it stays switched off.
+        if (asked === folderChanges.current) setLicense({ status: 'unavailable', rejected: [], problems: [cleanError(e)] })
       } finally {
         checking.current = false
       }
@@ -139,17 +157,35 @@ export function LabProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let off: (() => void) | undefined
+    let gone = false
     ;(async () => {
-      const [s, r, c] = await Promise.all([window.lab.getSettings(), window.lab.runs(), window.lab.capabilities()])
-      setSettings(s)
-      setRuns(r)
-      setCapabilities(c)
-      if (s.thorDir) await refreshScanner()
-      setLoaded(true)
-      off = window.lab.onUpdate((u) => setRuns((prev) => [u, ...prev.filter((x) => x.config.id !== u.config.id)].sort((a, b) => b.config.createdAt.localeCompare(a.config.createdAt))))
+      try {
+        const [s, r, c] = await Promise.all([window.lab.getSettings(), window.lab.runs(), window.lab.capabilities()])
+        if (gone) return
+        setSettings(s)
+        setRuns(r)
+        setCapabilities(c)
+        setSettingsProblem(c.settingsProblem)
+        if (s.thorDir) await refreshScanner()
+        if (gone) return
+        setLoadError(undefined)
+        setLoaded(true)
+        off = window.lab.onUpdate((u) => setRuns((prev) => [u, ...prev.filter((x) => x.config.id !== u.config.id)].sort((a, b) => b.config.createdAt.localeCompare(a.config.createdAt))))
+      } catch (e) {
+        // Without this the window stays empty for good, with nothing to say why.
+        if (!gone) setLoadError(cleanError(e))
+      }
     })()
-    return () => off?.()
-  }, [refreshScanner])
+    return () => {
+      gone = true
+      off?.()
+    }
+  }, [refreshScanner, loadAttempt])
+  const retryLoad = useCallback(() => {
+    setLoadError(undefined)
+    setLoadAttempt((n) => n + 1)
+  }, [])
+  const dismissSettingsProblem = useCallback(() => setSettingsProblem(undefined), [])
 
   const reloadRuns = useCallback(async () => {
     setRuns(await window.lab.runs())
@@ -161,6 +197,7 @@ export function LabProvider({ children }: { children: ReactNode }) {
       // From here on an answer about the old folder is not used (see ensureLicense).
       if (s.thorDir !== prev.thorDir) folderChanges.current++
       const saved = await window.lab.setSettings(s)
+      setSettingsProblem(undefined)
       try {
         if (prev.thorDir !== saved.thorDir) {
           // What was learned about the old folder (the program, its license) goes with it, in one step with the folder itself, so the
@@ -243,8 +280,8 @@ export function LabProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo<LabStore>(
-    () => ({ loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, setDevelopmentRelease, lastSetup, util, runUtil }),
-    [loaded, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, lastSetup, util, runUtil]
+    () => ({ loaded, loadError, retryLoad, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, setDevelopmentRelease, lastSetup, util, runUtil }),
+    [loaded, loadError, retryLoad, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, lastSetup, util, runUtil]
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
