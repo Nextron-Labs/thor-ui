@@ -62,6 +62,20 @@ if (process.env.THORLAB_USER_DATA) {
   }
 }
 
+/**
+ * One THOR UI per profile (the lock follows the userData folder set above). A second start would restore this instance's running
+ * and queued scans as interrupted, rewrite their manifests, offer to delete folders THOR is still writing, and both would overwrite
+ * each other's settings, decisions and notes. The second start shows the window that is already open and ends.
+ */
+const primary = app.requestSingleInstanceLock()
+if (!primary) app.exit(0)
+app.on('second-instance', () => {
+  if (!win || win.isDestroyed()) return // still starting: the window appears when it is ready
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+})
+
 /** Where the program goes when it is downloaded and no THOR folder is set. */
 const defaultThorDir = () => path.join(portable?.dataDir ?? app.getPath('userData'), 'THOR')
 
@@ -268,6 +282,8 @@ function restoreRuns() {
 }
 
 app.whenReady().then(async () => {
+  // Another instance holds this profile; this one is already exiting and must not read or write anything.
+  if (!primary) return
   if (portableProblem) {
     // Strict portable: say why instead of silently writing to the user profile.
     if (smoke) {
