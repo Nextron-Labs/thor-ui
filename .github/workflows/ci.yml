@@ -38,6 +38,8 @@ jobs:
           xvfb-run -a node scripts/e2e-handover.mjs
           xvfb-run -a node scripts/e2e-cross-scan-search.mjs
           xvfb-run -a node scripts/e2e-workflows.mjs
+          xvfb-run -a node scripts/e2e-single-instance.mjs
+          xvfb-run -a node scripts/e2e-settings-file.mjs
           xvfb-run -a node scripts/e2e-results-folder.mjs
           xvfb-run -a node scripts/e2e-missing-log.mjs
           xvfb-run -a node scripts/e2e-crash-mid-scan.mjs

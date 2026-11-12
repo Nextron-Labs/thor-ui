@@ -69,6 +69,12 @@
 .skip:focus {
   top: var(--s-2);
 }
+.shell--notice {
+  grid-template-rows: var(--h-header) auto minmax(0, 1fr);
+}
+.appnotice {
+  padding: var(--s-3) var(--s-6) 0;
+}
 .main {
   min-height: 0;
   overflow: auto;
