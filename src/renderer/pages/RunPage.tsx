@@ -252,7 +252,7 @@ export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: Run
               <Ic as={note.icon} size={16} className={note.tone} />
               <span>
                 {note.text}
-                {(run.state === 'Completed with issues' || run.state === 'Failed') && run.issueCount > 0 && (
+                {(run.state === 'Completed with issues' || run.state === 'Completed' || run.state === 'Failed') && run.issueCount > 0 && (
                   <>
                     {' '}
                     <a href={href('issues')}>Review scan issues</a>
