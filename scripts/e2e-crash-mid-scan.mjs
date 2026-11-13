@@ -38,6 +38,14 @@ try {
 
   console.log('THOR UI is killed')
   const main = app.process()
+  if (process.platform === 'win32') {
+    // On Windows the process Playwright starts is not the application itself: its main process is a child with the same command line
+    // (and THOR's stand-in another child, which must live on). The main process is ended as a crash would end it.
+    const children = execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${main.pid}' | ForEach-Object { '{0} {1}' -f $_.ProcessId, $_.CommandLine }`], { encoding: 'utf8' })
+    const real = children.split(/\r?\n/).filter((l) => /electron\.exe/i.test(l) && !/--type=/.test(l) && !/fake-thor/.test(l)).map((l) => Number(l.split(' ')[0]))
+    for (const p of real) process.kill(p)
+    await waitFor(() => real.every((p) => !alive(p)), { label: 'the app to die', timeout: 10000, interval: 100 })
+  }
   main.kill('SIGKILL')
   await waitFor(() => main.exitCode !== null || main.signalCode !== null, { label: 'the app to die', timeout: 10000, interval: 100 })
   await sleep(1000)
