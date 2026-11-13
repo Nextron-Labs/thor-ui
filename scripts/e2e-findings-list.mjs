@@ -42,6 +42,9 @@ const live = Array.from({ length: 360 }, (_, i) =>
 )
 const evidence = path.join(sb.base, 'evidence')
 fs.mkdirSync(evidence)
+// In a file: as JSON the 360 findings are about 190 KB, more than Linux takes in one environment variable (128 KB, spawn E2BIG).
+const liveFile = path.join(sb.base, 'live-findings.json')
+fs.writeFileSync(liveFile, JSON.stringify(live))
 
 const rows = (page) => page.locator('.frow:not(.frow--loading)')
 const names = async (page) => (await rows(page).locator('.l1.name').allInnerTexts()).map((t) => t.trim())
@@ -56,7 +59,7 @@ const firstInView = (page) =>
 const marked = (page, id) => page.evaluate((id) => window.lab.triage(id).then((s) => s.relevant), id)
 
 let ok = false
-const { app, page } = await launch(sb, { env: { FAKE_FINDINGS: JSON.stringify(live), FAKE_FINDING_MS: '35', FAKE_MS: '60000', FAKE_COMMAND_DELAY: '300' } })
+const { app, page } = await launch(sb, { env: { FAKE_FINDINGS_FILE: liveFile, FAKE_FINDING_MS: '35', FAKE_MS: '60000', FAKE_COMMAND_DELAY: '300' } })
 try {
   await showOnVirtualDisplay(app, page)
   await setSize(app, 1500, 900)
