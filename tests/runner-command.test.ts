@@ -67,7 +67,9 @@ describe('RunManager with the live command channel (simulated scanner)', () => {
     expect(after(a, '--threads')).toBe('4')
     const pipe = after(a, '--command-pipe')
     expect(pipe).toBe(mgr.get('a')!.launch!.commandPipe)
-    expect(path.basename(pipe)).toMatch(/\.sock$/)
+    // A Unix socket in a private folder, a named pipe on Windows.
+    if (process.platform === 'win32') expect(pipe).toMatch(/^\\\\\.\\pipe\\thorlab-/)
+    else expect(path.basename(pipe)).toMatch(/\.sock$/)
     expect(mgr.command('a')).toContain(`--command-pipe ${pipe}`)
     expect(mgr.command('a')).toContain('--cpu-limit 50')
     await until(() => calls(dir, 'a').some((c) => c.method === 'SetCPULimit'))
@@ -169,11 +171,12 @@ describe('RunManager with the live command channel (simulated scanner)', () => {
     mgr.enqueue(cfg(dir, 'a'))
     await until(() => fs.existsSync(path.join(dir, 'a', 'args.json')))
     const pipe = mgr.get('a')!.launch!.commandPipe!
-    // THOR makes the socket in the private folder (this fake never does); the folder is there while the scan runs
-    expect(fs.existsSync(path.dirname(pipe))).toBe(true)
+    // THOR makes the socket in the private folder (this fake never does); the folder is there while the scan runs. Windows: a named pipe, no folder.
+    const posix = process.platform !== 'win32'
+    if (posix) expect(fs.existsSync(path.dirname(pipe))).toBe(true)
     await until(() => mgr.get('a')!.state.startsWith('Completed'))
     expect(mgr.get('a')!.resources!.control).toBe('none')
-    expect(fs.existsSync(path.dirname(pipe))).toBe(false)
+    if (posix) expect(fs.existsSync(path.dirname(pipe))).toBe(false)
   })
 
   it('does not lose the scan when THOR ends the connection by exiting (Stop over the channel)', async () => {
