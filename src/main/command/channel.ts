@@ -34,6 +34,8 @@ const HANDSHAKE = Buffer.from('HANDSHAKE\n')
 const SERVICE = '/thor.CommandService/'
 /** Longest path that fits sockaddr_un on macOS (104 with the terminating NUL); Linux allows 108. */
 const MAX_SOCKET_PATH = 100
+/** The largest answer of THOR that is read (see invoke). */
+const MAX_REPLY_BYTES = 16 * 1024 * 1024
 /** How often to try to reach THOR's socket until it is there. */
 const DIAL_INTERVAL_MS = 500
 
@@ -302,14 +304,30 @@ export class CommandChannel extends EventEmitter<Events> {
       }, timeoutMs)
       req.on('response', (h) => (headers = h))
       req.on('trailers', (t) => (trailers = t))
-      req.on('data', (c: Buffer) => out.push(c))
+      let received = 0
+      req.on('data', (c: Buffer) => {
+        received += c.length
+        // THOR's answers are a few kilobytes (Status: one entry per thread); anything far larger is not an answer to keep in memory.
+        if (received > MAX_REPLY_BYTES) {
+          req.close(http2.constants.NGHTTP2_CANCEL)
+          return fail(new Error(`${method}: the answer is larger than ${MAX_REPLY_BYTES} bytes`))
+        }
+        out.push(c)
+      })
       req.on('error', fail)
       req.on('close', () => {
         if (settled) return
         const status = (trailers ?? headers)?.['grpc-status']
         if (status === undefined) return fail(Object.assign(new Error(`${method}: the connection ended without an answer`), { dropped: true }))
         if (Number(status) !== 0) {
-          const message = decodeURIComponent(String((trailers ?? headers)?.['grpc-message'] ?? ''))
+          // Percent-encoded by gRPC; a malformed one must not throw out of this event handler (an uncaught exception in the main process).
+          const raw = String((trailers ?? headers)?.['grpc-message'] ?? '')
+          let message = raw
+          try {
+            message = decodeURIComponent(raw)
+          } catch {
+            /* shown as it came */
+          }
           return fail(Object.assign(new Error(`${method} failed (gRPC status ${status}${message ? `: ${message}` : ''})`), { grpcStatus: Number(status) }))
         }
         settled = true

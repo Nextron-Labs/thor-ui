@@ -64,7 +64,7 @@ export function runThorUtil(thorDir: string, action: UtilAction, development: bo
       pending = parts.pop() ?? ''
       parts.forEach(take)
     }
-    const c = spawn(bin, utilArgs(action, thorDir, development), { cwd: thorDir, stdio: ['ignore', 'pipe', 'pipe'] })
+    const c = spawn(bin, utilArgs(action, thorDir, development), { cwd: thorDir, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
     current = c
     c.stdout.on('data', feed)
     c.stderr.on('data', feed)

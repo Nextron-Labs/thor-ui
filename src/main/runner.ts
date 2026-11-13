@@ -125,6 +125,11 @@ export interface RunManagerOptions {
   command?: boolean
   sourceCheck?: (path: string) => Promise<SourceHealth>
   sourceCheckMs?: number
+  /**
+   * The THOR folder is in use by something that must not have THOR started beside it (thor-util replacing the program and signatures):
+   * queued scans wait, and are started when settingsChanged() is called after it has finished.
+   */
+  folderBusy?: () => boolean
   /** How often the log of a scan whose THOR kept running after THOR UI closed is read, and THOR is looked for. */
   followMs?: number
   /** How long after such a THOR has gone its record is read: the window that started it records the end within 3 s of THOR's exit. */
@@ -475,6 +480,7 @@ export class RunManager extends EventEmitter {
    */
   private pump() {
     const s = this.getSettings()
+    if (this.opts.folderBusy?.()) return
     while (this.queue.length) {
       const id = this.queue[0]
       const h = this.runs.get(id)
@@ -767,6 +773,8 @@ export class RunManager extends EventEmitter {
     try {
       child = startThor(bin, args, {
         cwd: thorDir,
+        // On Windows a console program started by a window program gets a console window of its own for as long as it runs; closing it would end the scan.
+        windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
         // The key and certificate for the command channel go to THOR in its environment, as the ThorCommand library does.
         env: { ...env, ...literal.env }

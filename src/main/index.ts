@@ -199,17 +199,23 @@ function showNotification(n: ScanNotification): Promise<{ ok: boolean; error?: s
 
 /** Closing the window and quitting ask first while scans or workflows run (see quitGuard.ts). */
 const quitGuard = createQuitGuard({
-  activeCount: () => (runs?.activeCount() ?? 0) + (workflows?.activeCount() ?? 0),
+  activeCount: () => (runs?.activeCount() ?? 0) + (workflows?.activeCount() ?? 0) + (utilRunning() ? 1 : 0),
   ask: async () => {
     const scans = runs?.activeCount() ?? 0
     const flows = workflows?.activeCount() ?? 0
-    const what = [scans ? plural(scans, 'scan') : '', flows ? plural(flows, 'workflow') : ''].filter(Boolean).join(' and ')
+    const util = utilRunning()
+    const what = [scans ? plural(scans, 'scan') : '', flows ? plural(flows, 'workflow') : '', util ? 'thor-util' : ''].filter(Boolean)
     const options = {
       type: 'warning' as const,
-      message: `${what} ${scans + flows === 1 ? 'is' : 'are'} still running.`,
-      detail: flows
-        ? 'Exiting stops them: scans are cancelled (what they found so far is kept), commands are ended, and the cleanup steps of the workflows run before the application closes. Or keep the application open until they have finished.'
-        : 'Exiting cancels them; what they found so far is kept. Or keep the application open until they have finished.',
+      message: `${what.length > 1 ? `${what.slice(0, -1).join(', ')} and ${what[what.length - 1]}` : what[0]} ${scans + flows + (util ? 1 : 0) === 1 ? 'is' : 'are'} still running.`,
+      detail:
+        (flows
+          ? 'Exiting stops them: scans are cancelled (what they found so far is kept), commands are ended, and the cleanup steps of the workflows run before the application closes.'
+          : scans
+            ? 'Exiting cancels them; what they found so far is kept.'
+            : 'Exiting stops it.') +
+        (util ? ' thor-util is replacing files in the THOR folder: stopping it can leave the folder half updated, so that THOR does not start until Update or Upgrade has been run again.' : '') +
+        ' Or keep the application open until they have finished.',
       buttons: ['Keep open', flows ? 'Stop and exit' : 'Cancel scans and exit'],
       defaultId: 0,
       cancelId: 0
@@ -221,6 +227,7 @@ const quitGuard = createQuitGuard({
     // Workflows first: their scans are then cancelled as part of a stop, not from outside.
     workflows?.stopAll('app-quit')
     runs.cancelAll()
+    cancelUtil()
   },
   exit: () => app.quit()
 })
@@ -303,7 +310,8 @@ app.whenReady().then(async () => {
   })
   loadSettings()
   // THORLAB_NO_COMMAND=1 runs scans without the live command channel (the CPU limit is then fixed when a scan starts).
-  runs = new RunManager(() => settings, { command: process.env.THORLAB_NO_COMMAND !== '1' })
+  // While thor-util replaces files in the THOR folder, queued scans wait (the check before a scan is created says so as well).
+  runs = new RunManager(() => settings, { command: process.env.THORLAB_NO_COMMAND !== '1', folderBusy: utilRunning })
   runs.on('update', (s) => send('runs:update', s))
   try {
     await restoreRuns()
@@ -367,6 +375,7 @@ app.whenReady().then(async () => {
   /** One download at a time. Without a working THOR in the folder, THOR is downloaded to the default folder; otherwise only the license is added. */
   const runSetup = async (work: (w: { thorDir: string; program: boolean; signal: AbortSignal; onProgress: (p: SetupProgress) => void }) => Promise<SetupResult>) => {
     if (setupRun) throw new SetupError('A download is already running.')
+    if (utilRunning()) throw new SetupError('thor-util is replacing files in the THOR folder. Try again when it has finished.')
     const abort = (setupRun = new AbortController())
     const program = !(settings.thorDir && findBinary(settings.thorDir))
     try {
@@ -405,7 +414,8 @@ app.whenReady().then(async () => {
     if (action !== 'update' && action !== 'upgrade') return { ok: false, output: '', error: 'Unknown action.' }
     // The program and the signatures are in use while a scan runs.
     if (runs.activeCount() > 0) return { ok: false, output: '', error: 'A scan is running. Wait until it has finished.' }
-    return runThorUtil(settings.thorDir, action, !!development, (line) => send('util:progress', line))
+    // Scans that were queued while it ran start once it has finished.
+    return runThorUtil(settings.thorDir, action, !!development, (line) => send('util:progress', line)).finally(() => runs.settingsChanged())
   })
   ipcMain.handle('util:cancel', () => cancelUtil())
   ipcMain.handle('setup:cancel', () => setupRun?.abort())
