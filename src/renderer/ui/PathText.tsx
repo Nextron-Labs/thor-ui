@@ -103,7 +103,20 @@ export function PathText({ value, className = '', maxChars }: { value: string; c
     })
     return () => ro.disconnect()
   }, [value, maxChars])
-  const keep = useMemo(() => (maxChars ? maxChars : room ? fit(tokens, room.width, room.font) : tokens.length), [tokens, room, maxChars, fontsReady])
+  const estimate = useMemo(() => (maxChars ? maxChars : room ? fit(tokens, room.width, room.font) : tokens.length), [tokens, room, maxChars, fontsReady])
+  /**
+   * The measured estimate, checked against what was drawn: where the page draws a character with a font the canvas does not use (a
+   * system without a font for the script draws boxes), the text can still be wider than its space. Then it is shortened further, before
+   * it is painted, until it fits.
+   */
+  const fitKey = `${value}\u0000${room?.width}\u0000${room?.font}\u0000${fontsReady}`
+  const [narrower, setNarrower] = useState<{ key: string; keep: number } | null>(null)
+  const keep = narrower && narrower.key === fitKey ? Math.min(narrower.keep, estimate) : estimate
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || maxChars || !room || keep <= 1) return
+    if (el.scrollWidth > el.clientWidth + 1) setNarrower({ key: fitKey, keep: Math.max(1, Math.min(keep - 1, Math.floor((keep * el.clientWidth) / el.scrollWidth))) })
+  })
   const cut = middleCut(tokens.length, keep, (i) => isSeparator(tokens[i]))
   const shown = cut ? [...tokens.slice(0, cut.head), { text: '…' }, ...tokens.slice(cut.tailStart)] : tokens
   return (
