@@ -7,7 +7,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { assertClean, closeApp, go, launch, makeSandbox, root, sleep, waitFor } from './e2e-lib.mjs'
+import { assertClean, closeApp, go, launch, makeSandbox, root, showOnVirtualDisplay, sleep, waitFor } from './e2e-lib.mjs'
 
 const check = (cond, what) => {
   if (!cond) throw new Error(`FAILED: ${what}`)
@@ -63,6 +63,7 @@ console.log('Part 1: the stand-in scanner')
 const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: fakeDir, threadBudget: 1, maxConcurrent: 2 } })
 let { app, page } = await launch(sb, { env: { FAKE_MS: '1500', FAKE_COMMAND_DELAY: '300', FAKE_BAD_FLAGS: '--bogus-flag', FAKE_BAD_ARGS: 'B' } })
 try {
+  await showOnVirtualDisplay(app, page) // a refused Start scrolls the banner into view smoothly
   await page.evaluate(() => window.lab.thorInfo(true)) // the license check, once, so that a scan starts quickly
   await openSettings(page)
   check((await flagsField(page).inputValue()) === '', 'settings that never heard of custom flags show an empty field')
