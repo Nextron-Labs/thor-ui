@@ -1,6 +1,6 @@
 import { ArrowLeft, CircleAlert, EyeOff, Pilcrow, Star, X } from 'lucide-react'
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
-import { hasHidden, visibleJson } from '../../../shared/evidenceText'
+import { hasHidden, visibleJson, visibleText } from '../../../shared/evidenceText'
 import { formatBytes, formatCount, formatDateTimeZone } from '../../../shared/format'
 import { describeIssue } from '../../../shared/findingIssues'
 import { hidingFilters } from '../../../shared/triage'
@@ -221,6 +221,13 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
   const onKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.stopPropagation()
+      // In a field (Search reasons, the note) Escape leaves the field first; the next one closes the details. A note is saved as it is
+      // left. A search field that holds text is emptied by the field itself.
+      const field = e.target as HTMLElement
+      if (field.matches('input, textarea, select')) {
+        if (!(field instanceof HTMLInputElement && field.type === 'search' && field.value)) ref.current?.focus()
+        return
+      }
       onClose()
     } else if (mode === 'drawer' && e.key === 'Tab') {
       const f = [...(ref.current?.querySelectorAll<HTMLElement>('button, a[href], input, textarea, select, [tabindex="0"]') ?? [])].filter((el) => !el.hasAttribute('disabled'))
@@ -350,6 +357,12 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
             </p>
           )}
           {d.error && <p className="status status--err">{d.error}</p>}
+          {/* Beside the list the focus stays in the list (so the arrows go on working): which finding is open is said instead. */}
+          {mode === 'side' && (
+            <span className="sr-only dpanel__said" role="status">
+              {row ? `Details of ${visibleText(row.name)} open beside the list. Escape closes them.` : ''}
+            </span>
+          )}
         </div>
         <div className="dpanel__tabs">
           <Tabs<PanelTab>

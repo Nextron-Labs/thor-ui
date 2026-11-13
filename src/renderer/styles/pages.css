@@ -404,6 +404,18 @@
   flex: none;
   margin-bottom: var(--s-2);
 }
+/* What the keys do in the list, under it (the grid points to it with aria-describedby). */
+.fkeys {
+  flex: none;
+  margin: var(--s-1) 0 0;
+}
+.fkeys kbd {
+  font: inherit;
+  font-family: var(--font-mono);
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
 .fbody {
   flex: 1;
   min-height: 0;
@@ -2144,4 +2156,21 @@
   gap: 2px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* The references of a reason, one a line, each with Copy. */
+.reason__refs {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+.reason__refs li {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.reason__refs li > span {
+  min-width: 0;
 }

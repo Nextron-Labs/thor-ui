@@ -161,6 +161,14 @@ export interface FindingQuery {
   relevantOnly?: boolean
   /** Only the findings with an analyst note. */
   withNotes?: boolean
+  /**
+   * List first the findings that were relevant at this revision of the decisions (the one the list was opened at), not the ones marked
+   * since: a mark does not move its row (nor does taking it off) until the list is sorted, filtered or refreshed. The row shows the mark
+   * at once. Without it, the marks as they are now.
+   */
+  firstAsOf?: number
+  /** Also say where this finding (by its number) is in the list: `located` in the answer, -1 when it is not in it. */
+  locate?: number
   /** Only the findings that contain the text of this exclusion filter, which are the ones it hides (and the relevant ones it leaves). */
   hiddenBy?: string
   sort?: FindingSort
@@ -173,6 +181,8 @@ export interface FindingQuery {
 
 export interface FindingPage {
   rows: FindingRow[]
+  /** Where the finding asked for with `locate` is in the list (-1: not in it). */
+  located?: number
   /** Rows matching the filters within the snapshot. */
   filtered: number
   /** Findings in the snapshot, ignoring filters. */

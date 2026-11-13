@@ -12,6 +12,8 @@ import { PathText } from '../../ui/PathText'
 export const ROW_H = 56
 const HEAD_H = 32
 const OVERSCAN = 6
+/** Marks set this soon after the last one are taken as the same action (a double click, a key pressed twice). */
+const REPEAT_MS = 400
 
 export type PanelTab = 'object' | 'reasons' | 'context' | 'notes' | 'raw'
 
@@ -48,7 +50,7 @@ interface RowProps {
   lastRelevant: boolean
   onClick(row: FindingRow, index: number, e: React.MouseEvent): void
   onReasons(row: FindingRow, index: number): void
-  onRelevant(row: FindingRow, index: number): void
+  onRelevant(row: FindingRow, index: number, e: React.MouseEvent): void
 }
 
 const Row = memo(function Row({ row, index, selected, active, lastRelevant, onClick, onReasons, onRelevant }: RowProps) {
@@ -79,7 +81,7 @@ const Row = memo(function Row({ row, index, selected, active, lastRelevant, onCl
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
             e.stopPropagation()
-            onRelevant(row, index)
+            onRelevant(row, index, e)
           }}
         >
           <Ic as={Star} size={16} />
@@ -161,6 +163,12 @@ const COLUMNS: { key: FindingSort | 'summary' | 'mark'; label: string; className
   { key: 'module', label: 'Module', className: 'col-module' }
 ]
 
+/** Where the reader is in the list: the first row in view (by finding) and how far it is scrolled past, and the active row. */
+export interface GridPlace {
+  anchor: { seq: number; offset: number } | null
+  activeSeq: number | null
+}
+
 interface Props {
   total: number
   loading: boolean
@@ -178,6 +186,17 @@ interface Props {
   onEscape(): void
   /** Changes whenever the query changes, so the list returns to the top. */
   resetKey: string
+  /**
+   * Changes when the same list is read again (new findings shown, a decision made): the first row in view and the active row are then
+   * looked for in it, so that the reader stays where they were and the cursor stays on its finding, wherever it is now.
+   */
+  version: string
+  /** Where a finding (by its number) is in the list now; -1 when it is not. */
+  locate(seq: number): Promise<number>
+  /** Where the reader was when the list was last left (see FindingsTab): restored once the list is there. */
+  initialPlace?: GridPlace
+  /** Told where the reader is, as it changes. */
+  onPlace?(p: GridPlace): void
   scrollerRef: React.RefObject<HTMLDivElement | null>
   onActivity(): void
   empty: ReactNode
@@ -187,11 +206,21 @@ interface Props {
  * Virtualized findings grid. One tab stop for the whole grid (aria-activedescendant); arrow keys move the
  * active row, Enter or Space opens it, M marks it relevant. Only the rows in view exist in the DOM, so very large runs stay responsive.
  */
-export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort, selectedSeq, onOpen, onRelevant, relevantCount, onEscape, resetKey, scrollerRef, onActivity, empty }: Props) {
+export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort, selectedSeq, onOpen, onRelevant, relevantCount, onEscape, resetKey, version, locate, initialPlace, onPlace, scrollerRef, onActivity, empty }: Props) {
   const [scrollTop, setScrollTop] = useState(0)
   const [viewH, setViewH] = useState(480)
   const [activeIndex, setActiveIndex] = useState(0)
   const raf = useRef(0)
+  /** Where the reader is, by finding (see GridPlace). */
+  const place = useRef<GridPlace>(initialPlace ?? { anchor: null, activeSeq: null })
+  /** The list was read again (or the page was opened with a place to go back to): the place is looked for once the list has rows. */
+  const relocate = useRef(!!initialPlace?.anchor || initialPlace?.activeSeq != null)
+  const relocation = useRef(0)
+  /** A place is being looked for: until the answer is there, what the list shows is not where the reader is. */
+  const relocating = useRef(false)
+  const lastVersion = useRef(version)
+  /** When the last mark was set from the list: a second one at once (a double click, a key held down) is not a decision. */
+  const lastMark = useRef(0)
   /**
    * Where a double click was aimed. Its first click opens the details, which moves the text of the list (or, in a narrow window, covers
    * it), so the second click would select something else or close the details again: the word under the pointer at the first press is
@@ -235,11 +264,45 @@ export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort,
     return () => ro.disconnect()
   }, [scrollerRef])
 
+  // The same list read again: look for the reader's place in it (below). Before the reset, which cancels it for another list.
   useEffect(() => {
+    if (lastVersion.current !== version) relocate.current = true
+    lastVersion.current = version
+  }, [version])
+  const firstReset = useRef(true)
+  useEffect(() => {
+    // Opened with a place to go back to: that place, not the top.
+    if (firstReset.current && relocate.current) {
+      firstReset.current = false
+      return
+    }
+    firstReset.current = false
+    relocate.current = false
+    relocating.current = false
+    relocation.current++
+    place.current = { anchor: null, activeSeq: null }
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0
     setScrollTop(0)
     setActiveIndex(0)
   }, [resetKey, scrollerRef])
+  useEffect(() => {
+    if (!relocate.current || total === 0) return
+    relocate.current = false
+    relocating.current = true
+    const n = ++relocation.current
+    const { anchor, activeSeq } = place.current
+    void Promise.all([anchor ? locate(anchor.seq) : -1, activeSeq !== null ? locate(activeSeq) : -1]).then(([a, s]) => {
+      const el = scrollerRef.current
+      if (n !== relocation.current) return // a newer look is under way, or the list was left for another
+      relocating.current = false
+      if (!el) return
+      if (anchor && a >= 0) {
+        el.scrollTop = a * ROW_H + anchor.offset
+        setScrollTop(el.scrollTop)
+      }
+      if (s >= 0) setActiveIndex(s)
+    })
+  }, [version, total, locate, scrollerRef])
 
   const bodyH = Math.max(0, viewH - HEAD_H)
   const first = Math.max(0, Math.floor(scrollTop / ROW_H) - OVERSCAN)
@@ -253,6 +316,16 @@ export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort,
     cancelAnimationFrame(raf.current)
     raf.current = requestAnimationFrame(() => setScrollTop(scrollerRef.current?.scrollTop ?? 0))
   }
+  // The first row in view is where the reader is: remembered by its finding, with how far it is scrolled past.
+  useEffect(() => {
+    if (relocate.current || relocating.current) return
+    const i = Math.floor(scrollTop / ROW_H)
+    const row = getRow(i)
+    if (row) place.current = { ...place.current, anchor: { seq: row.seq, offset: scrollTop - i * ROW_H } }
+    const active = getRow(activeIndex)
+    if (active) place.current = { ...place.current, activeSeq: active.seq }
+    onPlace?.(place.current)
+  }, [scrollTop, activeIndex, getRow, onPlace])
 
   const reveal = useCallback(
     (i: number) => {
@@ -296,6 +369,9 @@ export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort,
         const row = getRow(activeIndex)
         if (row) {
           e.preventDefault()
+          // A key held down, or pressed twice at once, is one decision.
+          if (e.repeat || e.timeStamp - lastMark.current < REPEAT_MS) return
+          lastMark.current = e.timeStamp
           onRelevant(row)
         }
         return
@@ -324,8 +400,11 @@ export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort,
     setActiveIndex(index)
     onOpen(row, 'reasons')
   }, [onOpen])
-  const relevant = useCallback((row: FindingRow, index: number) => {
+  const relevant = useCallback((row: FindingRow, index: number, e: React.MouseEvent) => {
     setActiveIndex(index)
+    // The second click of a double click, or a click right after a mark, is not a second decision.
+    if (e.detail > 1 || e.timeStamp - lastMark.current < REPEAT_MS) return
+    lastMark.current = e.timeStamp
     onRelevant(row)
   }, [onRelevant])
 
@@ -333,7 +412,12 @@ export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort,
   const rows: ReactNode[] = []
   // While a page of the list is read again after a decision, old and new pages are on screen together, and one finding can be in both.
   const drawn = new Set<number>()
-  for (let i = first; i <= last; i++) {
+  // The active row is drawn also when it is scrolled out of view: the grid names it as its active descendant, which must be there.
+  const indexes: number[] = []
+  if (activeRow && (activeIndex < first || activeIndex > last)) indexes.push(activeIndex)
+  for (let i = first; i <= last; i++) indexes.push(i)
+  const activeInView = !!activeRow && activeIndex * ROW_H >= scrollTop - 1 && (activeIndex + 1) * ROW_H <= scrollTop + bodyH + 1
+  for (const i of indexes) {
     let row = getRow(i)
     if (row && drawn.has(row.seq)) row = undefined
     if (row) drawn.add(row.seq)
@@ -361,7 +445,9 @@ export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort,
         aria-label="Findings"
         aria-rowcount={total + 1}
         aria-activedescendant={activeRow ? `frow-${activeRow.seq}` : undefined}
-        data-has-active={!!activeRow}
+        aria-describedby="fgrid-keys"
+        // The focus ring is on the active row while it is in view; scrolled away from it, the grid itself carries it.
+        data-has-active={activeInView}
         tabIndex={0}
         onScroll={onScroll}
         onMouseDown={onMouseDown}

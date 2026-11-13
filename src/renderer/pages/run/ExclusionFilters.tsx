@@ -27,13 +27,14 @@ export function HiddenButton({ state, open, onToggle, controls, ringing }: { sta
       data-ringing={ringing || undefined}
       aria-expanded={open}
       aria-controls={controls}
-      aria-label={state ? `Hidden by ${plural(filters, 'filter')}` : 'Hidden by filters'}
+      aria-label={state ? `Hidden: ${plural(hidden, 'finding')}, by ${plural(filters, 'filter')}` : 'Hidden by filters'}
       title={title}
       onClick={onToggle}
     >
       <Ic as={EyeOff} />
       Hidden
-      {state && <span className="n">{formatCount(filters)}</span>}
+      {/* How many findings are hidden, like the counts of the chips beside it (the filters are counted in the list they open). */}
+      {state && <span className="n">{formatCount(hidden)}</span>}
     </button>
   )
 }
@@ -59,8 +60,9 @@ function FilterChip({ filter, reviewing, onReview, onRemove }: { filter: Exclusi
           </span>
         ))}
       </span>
-      <span className="xchip__n num" title={`${plural(filter.hides, 'finding')} contain${filter.hides === 1 ? 's' : ''} this text${filter.hides > 0 ? `: ${bySeverityText(filter.bySeverity)}` : ''}`}>
-        {formatCount(filter.hides)}
+      <span className="xchip__n" title={`${plural(filter.hides, 'finding')} contain${filter.hides === 1 ? 's' : ''} this text`}>
+        {/* By level in words, not only in a tooltip: a filter that takes Alerts or Warnings with it is to be seen. */}
+        {filter.hides > 0 ? bySeverityText(filter.bySeverity) : 'no findings'}
       </span>
       <button
         type="button"

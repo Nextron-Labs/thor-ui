@@ -32,8 +32,10 @@ const EMPTY: Data = { list: '', key: '', pages: NONE, stale: NONE, filtered: 0, 
  * rows that were on screen stay until their pages are replaced.
  */
 export function useFindingPages(runId: string, base: BaseQuery, upTo: number, rev: number) {
-  const list = [runId, base.severity, base.module, base.search, base.sort, base.dir, base.relevantOnly ? 1 : 0, base.withNotes ? 1 : 0, base.hiddenBy ?? '', upTo].join('\u0001')
-  const key = `${list}\u0002${rev}`
+  // The list is the query; the snapshot and the decisions are versions of it. "Show new findings" and a decision read the same list
+  // again, keeping its rows on screen (and its length) until the new pages are there, so the reader is not thrown back to the top.
+  const list = [runId, base.severity, base.module, base.search, base.sort, base.dir, base.relevantOnly ? 1 : 0, base.withNotes ? 1 : 0, base.hiddenBy ?? ''].join('\u0001')
+  const key = `${list}\u0002${rev}\u0002${upTo}\u0002${base.firstAsOf ?? ''}`
   const [data, setData] = useState<Data>(EMPTY)
   const keyRef = useRef(key)
   keyRef.current = key
@@ -62,9 +64,10 @@ export function useFindingPages(runId: string, base: BaseQuery, upTo: number, re
               pages.set(page, res.rows)
               return { ...d, ...meta, pages }
             }
-            // The first page of this revision: what was there before is kept, for the same list, until it is replaced.
-            const sameList = d.list === k.slice(0, k.indexOf('\u0002'))
-            return { ...d, ...meta, list: k.slice(0, k.indexOf('\u0002')), key: k, pages: new Map([[page, res.rows]]), stale: sameList ? new Map([...d.stale, ...d.pages]) : NONE }
+            // The first page of this version: what was there before is kept, for the same list, until it is replaced.
+            const listOf = k.slice(0, k.indexOf('\u0002'))
+            const sameList = d.list === listOf
+            return { ...d, ...meta, list: listOf, key: k, pages: new Map([[page, res.rows]]), stale: sameList ? new Map([...d.stale, ...d.pages]) : NONE }
           })
         })
         .catch(() => inflight.current.delete(id))
@@ -114,6 +117,8 @@ export function useFindingPages(runId: string, base: BaseQuery, upTo: number, re
     relevant: sameList ? data.relevant : 0,
     hidden: sameList ? data.hidden : 0,
     ready: data.ready,
-    loading: !sameList
+    loading: !sameList,
+    /** Which version of the list the rows are from: it changes when the first page of a new version is there. */
+    version: sameList ? data.key : ''
   }
 }

@@ -70,7 +70,8 @@ function Editor({ runId, seq, initial }: { runId: string; seq: number; initial: 
   const dirty = text !== savedText
   const status = locked ? '' : saving ? 'Saving…' : dirty ? (error ? 'Not saved' : 'Not saved yet') : savedAt ? `Saved ${formatDateTimeZone(savedAt)}` : ''
   return (
-    <section className="dsection">
+    // The note is the reader's text, not the finding's: nothing in it can be filtered out (it is not searched).
+    <section className="dsection" data-noselmenu>
       <h3 className="h2">Analyst note</h3>
       <p className="meta">
         Your assessment, separate from THOR's score and reasons. Saved with this scan. A handover includes it when the finding is marked relevant, or when you choose to include the findings with notes.

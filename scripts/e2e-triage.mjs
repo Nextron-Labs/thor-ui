@@ -38,7 +38,8 @@ const rows = (page) => page.locator('.frow:not(.frow--loading)')
 const one = () => rows(page).first()
 const names = async (page) => (await rows(page).locator('.l1.name').allInnerTexts()).map((t) => t.trim())
 const count = (page) => page.locator('.fbar__count').innerText().then((t) => t.trim())
-const hiddenCount = async (page) => Number((await page.locator('.xbtn .n').innerText()).replace(/\D/g, ''))
+// The Hidden button counts the findings it hides (like the chips beside it); its label also names the filters: "Hidden: 14 findings, by 1 filter".
+const hiddenCount = async (page) => Number(/by ([\d,]+) filter/.exec((await page.locator('.xbtn').getAttribute('aria-label')) ?? '')?.[1]?.replace(/\D/g, '') ?? NaN)
 const settled = (page, ms = 350) => sleep(ms)
 
 /** Drags the pointer across the text of an element, which selects it the way a person does. */
@@ -107,11 +108,14 @@ try {
   const gridEl = page.locator('.fgrid__scroll')
   await gridEl.focus()
   await rows(page).nth(3).hover()
+  const starred = (await names(page))[3]
   await rows(page).nth(3).locator('.markbtn').click()
-  await settled(page, 400)
+  await settled(page, 500)
   check(await gridEl.evaluate((el) => document.activeElement === el), 'after a click on a star the list still has the keyboard (M and the arrows go on working)')
-  await rows(page).nth(0).locator('.markbtn').click() // take that mark off again (the first row is the one that moved up)
+  check((await names(page))[3] === starred && (await rows(page).nth(3).getAttribute('data-relevant')) === 'true', 'the marked row stays where it is until the list is sorted, filtered or refreshed (audit M-15)')
+  await rows(page).nth(3).locator('.markbtn').click() // take that mark off again: the same row
   await settled(page, 300)
+  check((await page.locator('.frow[data-relevant]').count()) === 0, 'the second click on its star takes the mark off the same finding')
   await page.keyboard.press('Escape')
   await settled(page, 300)
 
@@ -126,8 +130,8 @@ try {
   }
   bind()
   const shown = (n) => `${n} of ${FIXTURE.total} shown`
-  // A message goes by itself after a few seconds. Before the next action that says something, this makes sure the one before is gone,
-  // so that the new message is not confused with the old one.
+  // A message with buttons stays until it is closed (one without goes by itself). Before the next action that says something, this
+  // closes the one before, so that the new message is not confused with the old one.
   const clearBanner = async () => {
     await banner.getByRole('button', { name: 'Dismiss' }).click({ timeout: 800 }).catch(() => undefined)
     await waitFor(async () => (await banner.count()) === 0, { timeout: 4500, interval: 100, label: 'the message to go' })
@@ -191,9 +195,9 @@ try {
   check((await menu.count()) === 0 && (await page.evaluate(() => window.getSelection().toString())) === '', 'the menu and the selection are gone')
   check((await hiddenCount(page)) === 1 && (await page.locator('.xbtn[data-active]').count()) === 1, 'the Hidden button shows 1 filter, and is marked as active')
   await settled(page)
-  check((await rows(page).count()) === 0 && (await page.locator('.empty__title').innerText()) === 'No findings match your filters', 'with the search still on, nothing is left to list, and the list says why')
+  check((await rows(page).count()) === 0 && (await page.locator('.empty__title').innerText()) === 'No findings match the search and the chips', 'with the search still on, nothing is left to list, and the list says why')
   await snap(page, '03-filtered-out')
-  await page.locator('.fbar').getByRole('button', { name: 'Clear filters' }).click()
+  await page.locator('.fbar').getByRole('button', { name: 'Reset view' }).click()
   await settled(page, 500)
   check((await count(page)) === shown(FIXTURE.total - FIXTURE.vendor), `the list says ${shown(FIXTURE.total - FIXTURE.vendor)}`)
   await search.fill('updater')
@@ -209,7 +213,8 @@ try {
   check((await page.getByRole('button', { name: /^Hidden/ }).getAttribute('aria-expanded')) === 'true', 'the Hidden button says it is open')
   const chips = panel.locator('.xchip')
   check((await chips.count()) === 1 && (await chips.first().locator('code').innerText()) === 'SUSP_Vendor_Updater', 'the filter is listed with its text')
-  check((await chips.first().locator('.xchip__n').innerText()) === String(FIXTURE.vendor), `and how many findings contain it (${FIXTURE.vendor})`)
+  // By level in words (audit M-16): a filter that takes Warnings with it says so without a tooltip.
+  check((await chips.first().locator('.xchip__n').innerText()) === '7 Warnings, 7 Notices', `and how many findings contain it, by level (${FIXTURE.vendor}: 7 Warnings, 7 Notices)`)
   check((await panel.innerText()).includes(`${FIXTURE.vendor} findings hidden by 1 filter`), 'the panel says how many findings are hidden')
   await snap(page, '04-filters-open')
   await chips.first().getByRole('button', { name: /^Remove the filter/ }).click()
@@ -244,7 +249,12 @@ try {
   await one().hover()
   await one().locator('.markbtn').click()
   await settled(page, 500)
-  check((await count(page)) === shown(FIXTURE.total - FIXTURE.vendor), 'and when its mark is taken off, the filter hides it again')
+  check((await names(page))[0] === 'updater3.exe' && (await one().getAttribute('data-relevant')) === null, 'when its mark is taken off it stays in its place for now, unmarked')
+  await page.getByRole('button', { name: 'Sort by Score' }).click()
+  await settled(page, 400)
+  await page.getByRole('button', { name: 'Sort by Level' }).click()
+  await settled(page, 500)
+  check((await count(page)) === shown(FIXTURE.total - FIXTURE.vendor), 'and once the list is sorted again, the filter hides it again')
 
   console.log('a filter typed in, by a hash')
   const input = panel.getByRole('textbox', { name: 'Text to hide' })
@@ -281,7 +291,7 @@ try {
   await dialog.getByRole('button', { name: 'Remove all' }).click()
   await settled(page, 400)
 
-  console.log('the message goes by itself, and the Hidden button rings')
+  console.log('a message with buttons stays until it is closed, and the Hidden button rings')
   const ringing = page.locator('.xbtn[data-ringing]')
   await clearBanner()
   await waitFor(async () => (await ringing.count()) === 0, { timeout: 3500, interval: 100, label: 'the bell to stop' })
@@ -289,7 +299,6 @@ try {
   await input.fill('Windows\\Temp')
   await input.press('Enter')
   await banner.waitFor()
-  const t0 = Date.now() // from when it is there: applying the filter takes its own time on a slow computer
   check((await banner.innerText()).includes('Hid 10 findings'), 'a message says what the filter did')
   await sleep(350) // it folds open
   const place = await page.evaluate(() => {
@@ -299,38 +308,33 @@ try {
     return { room: n.height - b.height, cover: n.bottom - g.top, clipped: b.bottom - n.bottom }
   })
   check(place.room >= 0 && place.clipped <= 0 && place.cover <= 1, 'it has a place of its own above the list: it is whole, and it covers no row')
-  await waitFor(async () => (await banner.count()) === 0, { timeout: 6000, interval: 100, label: 'the message to go' })
-  const gone = Date.now() - t0
-  check(gone >= 1700 && gone <= 3500, `it goes by itself after about 2 seconds (${(gone / 1000).toFixed(1)} s)`)
-  check((await page.locator('.fnotice').evaluate((e) => e.getBoundingClientRect().height)) === 0, 'and leaves no gap: the list is where it was')
+  await sleep(5000)
+  check((await banner.count()) === 1 && (await banner.getByRole('button', { name: 'Undo' }).count()) === 1, 'with the pointer away it is still there after 5 seconds: Undo can be reached however long the reading takes (audit M-16)')
+  await banner.getByRole('button', { name: 'Dismiss' }).click()
+  await waitFor(async () => (await banner.count()) === 0, { timeout: 2000, interval: 100, label: 'the message to go' })
+  check((await page.locator('.fnotice').evaluate((e) => e.getBoundingClientRect().height)) === 0, 'closed with its X, it leaves no gap: the list is where it was')
   await ringing.waitFor({ timeout: 900 })
-  check(true, 'and the Hidden button lights up when it has gone: the filters can be looked at there')
+  check(true, 'and the Hidden button lights up: the filters can be looked at there')
   await snap(page, '04c-ringing')
   await waitFor(async () => (await ringing.count()) === 0, { timeout: 3500, interval: 100, label: 'the bell to stop' })
   check(true, 'it stops by itself')
   await input.fill('Vendor Suite')
   await input.press('Enter')
   await banner.waitFor()
-  await banner.hover()
-  await sleep(4300)
-  check((await banner.count()) === 1, 'while the pointer is on the message, it stays')
-  await page.mouse.move(4, 4)
-  await waitFor(async () => (await banner.count()) === 0, { timeout: 4000, interval: 100, label: 'the message to go' })
-  check(true, 'and it goes shortly after the pointer has left')
-  await waitFor(async () => (await ringing.count()) === 0, { timeout: 3500, interval: 100, label: 'the bell to stop' })
   await input.fill('MAL_Evil_Loader')
   await input.press('Enter')
-  await banner.waitFor()
+  await waitFor(async () => (await banner.innerText()).includes('MAL_Evil_Loader'), { timeout: 3000, interval: 100, label: 'the next message' })
+  check((await banner.count()) === 1, 'the next message takes the place of the one before')
   await banner.getByRole('button', { name: 'Undo' }).click()
   await sleep(600)
-  check((await ringing.count()) === 0, 'Undo does not ring: nothing is left to point at')
+  check((await ringing.count()) === 0 && (await banner.count()) === 0, 'Undo puts the message away and does not ring: nothing is left to point at')
   await page.mouse.move(4, 4)
   await input.fill('MAL_Evil_Loader')
   await input.press('Enter')
   await banner.waitFor()
   await banner.getByRole('button', { name: 'Dismiss' }).click()
   await ringing.waitFor({ timeout: 900 })
-  check(true, 'closing the message with its X lights the button up too')
+  check(true, 'closing the message with its X lights the button up')
   await waitFor(async () => (await ringing.count()) === 0, { timeout: 3500, interval: 100, label: 'the bell to stop' })
   check((await hiddenCount(page)) === 3, 'the three filters are there')
   await panel.getByRole('button', { name: 'Remove all' }).click()
@@ -338,7 +342,7 @@ try {
   await settled(page, 500)
   check((await hiddenCount(page)) === 0, 'and are removed again for what follows')
 
-  console.log('a message whose button was pressed goes by itself as well')
+  console.log('a message whose button was pressed stays too')
   await clearBanner()
   await page.getByRole('button', { name: /^Hidden/ }).click() // the list of filters is closed: the message offers to open it
   await panel.waitFor({ state: 'detached' })
@@ -352,8 +356,8 @@ try {
   await banner.getByRole('button', { name: 'Show filters' }).click()
   await panel.waitFor()
   await page.mouse.move(4, 4)
-  await waitFor(async () => (await banner.count()) === 0, { timeout: 4000, interval: 100, label: 'the message to go' })
-  check(true, 'after Show filters the message goes by itself (the button that was pressed is gone, and holds nothing)')
+  await sleep(4500)
+  check((await banner.count()) === 1 && (await banner.getByRole('button', { name: 'Show filters' }).count()) === 0, 'after Show filters the message stays, with Undo and Review (Show filters is gone: the list is open)')
   await panel.locator('.xchip').first().getByRole('button', { name: /^Remove the filter/ }).click()
   await settled(page, 500)
   await clearBanner()
@@ -418,10 +422,24 @@ try {
   await relbtn.click()
   await settled(page, 500)
   check(!(await isOn()) && (await relbtn.innerText()).trim() === 'Mark relevant' && (await detail.locator('.dpanel__note--mark').count()) === 0, 'the panel button takes the mark off, and offers to mark it again')
-  check((await names(page))[0] !== 'report7.docm' && (await page.locator('.chip--mark').count()) === 0, 'the row goes back to its place, and the chip goes away')
+  await settled(page, 400)
+  check((await names(page))[0] === 'report7.docm' && (await one().getAttribute('data-relevant')) === null && (await page.locator('.chip--mark').count()) === 0, 'the row stays where it is for now, unmarked, and the chip goes away')
+  await page.getByRole('button', { name: 'Sort by Score' }).click()
+  await settled(page, 350)
+  await page.getByRole('button', { name: 'Sort by Level' }).click()
+  await settled(page, 450)
+  check((await names(page))[0] !== 'report7.docm', 'sorted again, the row goes back to its place')
   await relbtn.click()
   await settled(page, 500)
-  check((await names(page))[0] === 'report7.docm', 'and it can be marked again')
+  check(await isOn(), 'and it can be marked again')
+  const resort = async () => {
+    await page.getByRole('button', { name: 'Sort by Score' }).click()
+    await settled(page, 350)
+    await page.getByRole('button', { name: 'Sort by Level' }).click()
+    await settled(page, 450)
+  }
+  await resort()
+  check((await names(page))[0] === 'report7.docm', 'sorted again, it is first again')
   await page.keyboard.press('Escape')
   await settled(page, 300)
 
@@ -434,8 +452,14 @@ try {
   const third = (await names(page))[2]
   await page.keyboard.press('m')
   await settled(page, 500)
-  check((await names(page))[0] === third && (await rows(page).first().getAttribute('data-relevant')) === 'true', `M marks the active row (${third}): it goes to the top`)
-  check((await page.locator('.frow[data-relevant="true"]').count()) === 2 && (await page.locator('.chip--mark').innerText()).replace(/\s+/g, ' ').trim() === 'Relevant 2', 'two findings are relevant, and the first of them is the higher rated one')
+  check((await names(page))[2] === third && (await rows(page).nth(2).getAttribute('data-relevant')) === 'true', `M marks the active row (${third}), which stays where it is (audit M-15)`)
+  await page.keyboard.press('m')
+  await settled(page, 500)
+  check((await names(page))[2] === third && (await rows(page).nth(2).getAttribute('data-relevant')) === null && (await page.locator('.frow[data-relevant="true"]').count()) === 1, 'M again takes the mark off the same finding, not the one below it')
+  await page.keyboard.press('m')
+  await settled(page, 500)
+  await resort()
+  check((await names(page))[0] === third && (await page.locator('.frow[data-relevant="true"]').count()) === 2 && (await page.locator('.chip--mark').innerText()).replace(/\s+/g, ' ').trim() === 'Relevant 2', 'marked again and sorted: two findings are relevant, and the first of them is the higher rated one')
 
   console.log('a relevant finding and a filter that would hide it')
   await search.fill('updater3.exe')
@@ -461,14 +485,17 @@ try {
   await page.locator('.frow[data-relevant="true"]', { hasText: 'updater3.exe' }).locator('.name').click()
   await detail.waitFor()
   check((await detail.locator('.dpanel__note--mark').innerText()).includes('stays visible because it is relevant'), 'its details say why it is still listed')
-  await detail.locator('.relbtn').click() // take the mark off: the filter hides it now
+  await detail.locator('.relbtn').click() // take the mark off: the filter hides it once the list is sorted again
   await settled(page, 600)
-  check(!(await names(page)).includes('updater3.exe'), 'without the mark the filter hides it')
+  check((await names(page)).includes('updater3.exe'), 'without the mark it stays in the list for now')
   check((await detail.locator('.dpanel__note--hidden').innerText()).includes('hides this finding in the normal list'), 'the details, still open, say that it is hidden in the list')
+  await resort()
+  check(!(await names(page)).includes('updater3.exe'), 'sorted again, the filter hides it')
   await snap(page, '08-hidden-while-open')
   await detail.locator('.relbtn').click()
   await settled(page, 500)
-  check((await names(page)).includes('updater3.exe') && (await detail.locator('.dpanel__note--hidden').count()) === 0, 'and marking it again brings it back')
+  // Back in the list at its place in the sort (it moves to the front when the list is next sorted): one more is shown.
+  check((await count(page)) === shown(FIXTURE.total - FIXTURE.vendor + 1) && (await detail.locator('.dpanel__note--hidden').count()) === 0, 'and marking it again brings it back')
   await page.keyboard.press('Escape')
 
   console.log('what was saved')
@@ -478,6 +505,7 @@ try {
   check(saved.relevant.map((m) => m.ref.name).sort().join(',') === `${third},report7.docm,updater3.exe`.split(',').sort().join(','), 'and the three relevant findings, by name')
   check(saved.relevant.every((m) => /^[\w-]{22}$/.test(m.key) && m.at && m.ref.severity), 'each by the identity of its record, with the time it was marked and what it was')
   check(sha(run.jsonPath) === logHash, 'THOR\'s log is exactly as it was')
+  await resort() // the order the list has once it is opened again: the relevant ones first
   const expectedOrder = (await names(page)).slice(0, 3)
   const expectedCount = await count(page)
 
@@ -601,7 +629,8 @@ try {
   await liveBox.press('Enter')
   await settled(page, 500)
   check((await liveRun()).state === 'Running' && (await hiddenCount(page)) === 1, 'a filter is set while findings are still coming in')
-  const chipCount = async () => Number((await page.locator('#exclusion-filters .xchip__n').first().innerText()).replace(/\D/g, ''))
+  // "3 Warnings, 5 Notices": the numbers by level, added up.
+  const chipCount = async () => ((await page.locator('#exclusion-filters .xchip__n').first().innerText()).match(/[\d,]+/g) ?? []).reduce((n, s) => n + Number(s.replace(/,/g, '')), 0)
   const early = await chipCount()
   await sleep(2600)
   const later = await chipCount()

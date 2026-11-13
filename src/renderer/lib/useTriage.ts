@@ -7,8 +7,8 @@ export interface Triage {
   state: TriageState | null
   /** Hides every finding that contains the text. */
   addFilter(text: string): Promise<AddFilterResult>
-  removeFilter(id: string): Promise<void>
-  clearFilters(): Promise<void>
+  removeFilter(id: string): Promise<TriageState | undefined>
+  clearFilters(): Promise<TriageState | undefined>
   /**
    * Marks a finding (by its number in the scan, and its key when the page has it) relevant, or takes the mark off. Answers why it was
    * refused, when it was.
@@ -60,8 +60,19 @@ export function useTriage(runId: string, findings: number): Triage {
     },
     [runId, take]
   )
-  const removeFilter = useCallback(async (id: string) => take(runId, await window.lab.removeFilter(runId, id)), [runId, take])
-  const clearFilters = useCallback(async () => take(runId, await window.lab.clearFilters(runId)), [runId, take])
+  const removeFilter = useCallback(
+    async (id: string) => {
+      const s = await window.lab.removeFilter(runId, id)
+      take(runId, s)
+      return s
+    },
+    [runId, take]
+  )
+  const clearFilters = useCallback(async () => {
+    const s = await window.lab.clearFilters(runId)
+    take(runId, s)
+    return s
+  }, [runId, take])
   const setRelevant = useCallback(
     async (seq: number, on: boolean, key?: string) => {
       const s = await window.lab.setRelevant(runId, seq, on, key)
