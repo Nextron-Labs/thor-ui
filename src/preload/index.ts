@@ -33,6 +33,7 @@ contextBridge.exposeInMainWorld('lab', {
   cancel: (id: string) => call('run:cancel', id),
   findings: (id: string, q: unknown) => call('run:findings', id, q),
   issues: (id: string) => call('run:issues', id),
+  issueGroups: (id: string) => call('run:issueGroups', id),
   command: (id: string) => call('run:command', id),
   finding: (id: string, seq: number) => call('run:finding', id, seq),
   triage: (id: string) => call('run:triage', id),

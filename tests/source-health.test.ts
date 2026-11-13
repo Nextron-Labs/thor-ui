@@ -54,6 +54,27 @@ it('drains utility-process stdout when exit arrives before the response', async 
   expect((await result).status).toBe('empty')
 })
 
+describe('runner source health (one slow check)', () => {
+  it('does not call a source lost when only one check fails while THOR scans', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'source-run-once-'))
+    standInThor(dir, path.resolve('tests/helpers/fake-thor.cjs'))
+    let checks = 0
+    const check = async (): Promise<SourceHealth> => ({ path: '/evidence', status: ++checks === 2 ? 'timeout' : 'available', checkedAt: new Date().toISOString(), identity: { realPath: '/evidence', device: '1', inode: '2' } })
+    const mgr = new RunManager(() => ({ thorDir: dir, resultsDir: dir, maxConcurrent: 1, threadBudget: 1, auditTrail: false }), { command: false, sourceCheck: check, sourceCheckMs: 1 })
+    const config: RunConfig = { id: 'once', sourceHostname: 'host', evidenceLabel: 'host', roots: [{ path: '/evidence' }], targetOs: 'auto', threads: 1, mappings: [], excludePaths: [], auditTrail: false, outputDir: path.join(dir, 'out'), createdAt: new Date().toISOString() }
+    try {
+      mgr.enqueue(config)
+      await until(() => (mgr.get('once')?.state ?? '').startsWith('Completed'))
+      expect(checks).toBeGreaterThan(2)
+      expect(mgr.get('once')?.sourceCoverageUncertain).toBeFalsy()
+      expect(mgr.issues('once').filter((i) => i.module === 'Source health')).toEqual([])
+    } finally {
+      mgr.cancelAll()
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('runner source health', () => {
   function setup(check: () => Promise<SourceHealth>) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'source-run-'))
@@ -77,7 +98,9 @@ describe('runner source health', () => {
 
   it('keeps coverage uncertain after a source recovers and after reopening the run', async () => {
     let checks = 0
-    const { dir, mgr, config } = setup(async () => sample(++checks === 2 ? 'unavailable' : 'available'))
+    // Lost: two checks in a row fail while THOR scans; the scan runs long enough for later checks to find the source again.
+    process.env.FAKE_MS = '3500'
+    const { dir, mgr, config } = setup(async () => sample([2, 3].includes(++checks) ? 'unavailable' : 'available'))
     try {
       mgr.enqueue(config)
       await until(() => mgr.get('test')?.state === 'Completed with issues')
@@ -88,6 +111,6 @@ describe('runner source health', () => {
       expect(again.mgr.get('test')).toMatchObject({ partial: true, sourceCoverageUncertain: true })
       expect(again.mgr.issues('test').filter(i => i.module === 'Source health')).toHaveLength(2)
       fs.rmSync(again.dir, { recursive: true, force: true })
-    } finally { mgr.cancelAll(); fs.rmSync(dir, { recursive: true, force: true }) }
+    } finally { delete process.env.FAKE_MS; mgr.cancelAll(); fs.rmSync(dir, { recursive: true, force: true }) }
   })
 })

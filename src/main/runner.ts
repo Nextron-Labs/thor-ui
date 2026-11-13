@@ -34,6 +34,7 @@ import type {
   WorkersSnapshot
 } from '../shared/types'
 import { buildArgs, expandedValues, formatCommand, redactedCommand, runPaths } from './args'
+import { groupIssues, type IssueGroup } from '../shared/issues'
 import { CommandChannel } from './command/channel'
 import { detectProtocol } from './command/protocol'
 import { buildDetail, buildReasons, readRecordText, RecordCache } from './detail'
@@ -54,6 +55,10 @@ import { elementName, entriesOf, snapshotFromProgress, snapshotFromStatus } from
 import { cpuCores, formatUsageLine, loadUsage, platformSampler, sampleIntervalMs, UsageHistory, type ProcessUsage, type UsageSampler } from './usage'
 
 const ACTIVE: RunState[] = ['Starting', 'Running', 'Finalizing', 'Cancelling']
+/** Scan issues listed in a handover; the number of the others is given (100,000 issues made a 35 MB file). */
+const HANDOVER_ISSUES = 1000
+/** Occurrences per issue group sent to the page (it shows 50 and says how many more there are). */
+const ISSUE_ITEMS_SHOWN = 50
 /** The start of a record for a scan issue, copied: a slice would keep the whole line in memory with it. */
 const excerpt = (raw: string) => Buffer.from(raw.slice(0, 500), 'utf8').toString('utf8')
 const totalOf = (c?: Partial<Record<'Alert' | 'Warning' | 'Notice', number>>) => (c?.Alert ?? 0) + (c?.Warning ?? 0) + (c?.Notice ?? 0)
@@ -111,6 +116,13 @@ interface Handle {
   persistError?: string
   /** Levels of findings this version does not know, each reported once (see events.ts). */
   unknownLevels?: Set<string>
+  /** Failed source checks in a row, per evidence directory, and the directories reported as lost (see checkSources). */
+  sourceMisses: Map<string, number>
+  sourceLost: Set<string>
+  /** The grouped issues as last asked for (see issueGroups). */
+  groups?: { seq: number; length: number; value: IssueGroup[] }
+  /** The last error reading the log, so that a log that stays unreadable is one issue, not one per poll. */
+  readError?: string
   /** The end of a scan whose THOR kept running after THOR UI closed is being recorded (see endDetached). */
   ending?: boolean
 }
@@ -435,7 +447,7 @@ export class RunManager extends EventEmitter {
   }
 
   private newHandle(summary: RunSummary): Handle {
-    const h: Handle = { summary, store: new FindingStore(), issues: [], issueSeq: 0, usage: new UsageHistory(), skipRequested: new Map() }
+    const h: Handle = { summary, store: new FindingStore(), issues: [], issueSeq: 0, usage: new UsageHistory(), skipRequested: new Map(), sourceMisses: new Map(), sourceLost: new Set() }
     this.runs.set(summary.config.id, h)
     return h
   }
@@ -594,8 +606,23 @@ export class RunManager extends EventEmitter {
 
   private addIssue(h: Handle, row: Omit<IssueRow, 'seq'>) {
     h.issues.push({ ...row, seq: h.issueSeq++ })
-    this.recountIssues(h)
+    // Counted as they come: counting the whole list for every new issue made 200,000 THOR warnings take 22 s of the main process.
+    h.summary.issueCount = h.issues.length
+    if (row.level === 'Error') h.summary.issueErrors++
     this.markDirty(h)
+  }
+
+  /**
+   * The issues of a scan grouped as the Scan issues tab shows them (shared/issues.ts), with at most 50 occurrences per group: a whole list
+   * of 200,000 THOR warnings was about 58 MB per answer, sent again whenever one more arrived. Counts stay complete. Kept until the next issue.
+   */
+  issueGroups(id: string): IssueGroup[] {
+    const h = this.runs.get(id)
+    if (!h) return []
+    if (h.groups?.seq === h.issueSeq && h.groups.length === h.issues.length) return h.groups.value
+    const value = groupIssues(h.issues).map((g) => (g.items.length > ISSUE_ITEMS_SHOWN ? { ...g, items: g.items.slice(0, ISSUE_ITEMS_SHOWN) } : g))
+    h.groups = { seq: h.issueSeq, length: h.issues.length, value }
+    return value
   }
 
   private recountIssues(h: Handle) {
@@ -670,15 +697,21 @@ export class RunManager extends EventEmitter {
       for (const source of checked) {
         const old = previous.find((s) => s.path === source.path)
         if (!sourceAvailable(source)) {
+          // While THOR scans, one check that fails can be a slow moment of a busy disk: a source counts as lost when the next check fails
+          // as well. Before THOR starts, one failure is enough to hold the scan back.
+          const misses = (h.sourceMisses.get(source.path) ?? 0) + 1
+          h.sourceMisses.set(source.path, misses)
+          if (!beforeLaunch && misses < 2) continue
           h.summary.sourceCoverageUncertain = true
           h.summary.partial = true
-          if (old?.status !== source.status) this.addIssue(h, {
+          if (!h.sourceLost.has(source.path) || old?.status !== source.status) this.addIssue(h, {
             origin: 'launcher', level: 'Warning', module: 'Source health',
             message: `Evidence source ${source.status}: ${source.path}`,
             detail: `${source.detail ?? ''} ${beforeLaunch ? 'THOR was not started.' : 'Coverage may be incomplete. Reconnecting does not recover files already missed. You can cancel this scan; automatic resume is not available.'}`,
             time: source.checkedAt
           })
-        } else if (old && !sourceAvailable(old)) {
+          h.sourceLost.add(source.path)
+        } else if (h.sourceMisses.delete(source.path) && h.sourceLost.delete(source.path)) {
           this.addIssue(h, { origin: 'launcher', level: 'Warning', module: 'Source health', message: `Evidence source available again: ${source.path}`,
             detail: 'Earlier source problems still limit confidence in scan coverage. This scan was not resumed or restarted.', time: source.checkedAt })
         }
@@ -799,7 +832,17 @@ export class RunManager extends EventEmitter {
     child.stdout?.on('data', keepTail)
     child.stderr?.on('data', keepTail)
     const tailer = this.makeTailer(h)
-    const poll = () => tailer.poll().catch((e) => this.addIssue(h, { origin: 'parser', level: 'Warning', message: `Log read error: ${e.message}`, time: new Date().toISOString() }))
+    const poll = () =>
+      tailer.poll().then(
+        () => {
+          h.readError = undefined
+        },
+        (e) => {
+          if (h.readError === e.message) return
+          h.readError = e.message
+          this.addIssue(h, { origin: 'parser', level: 'Warning', message: `Log read error: ${e.message}`, time: new Date().toISOString() })
+        }
+      )
     // Progress is best effort and independent of the process state and of the finding log: a problem here never fails a scan.
     h.progress = h.summary.progressFile ? new ProgressReader(h.summary.progressFile, (d) => this.onProgress(h, d)) : undefined
     const pollProgress = () => (h.progress ? h.progress.poll().catch(() => undefined) : Promise.resolve())
@@ -846,6 +889,11 @@ export class RunManager extends EventEmitter {
       const wasCancelling = !!h.cancelRequested
       this.setState(h, 'Finalizing')
       await Promise.all([poll(), pollProgress(), this.checkSources(h)])
+      // A source whose last check failed once is checked once more: there is no later check during the scan to confirm it.
+      if ([...h.sourceMisses.values()].some((n) => n === 1)) {
+        await new Promise((r) => setTimeout(r, 2000))
+        await this.checkSources(h)
+      }
       if (tailer.partial.trim()) {
         this.addIssue(h, { origin: 'parser', level: 'Warning', message: 'Log ends with an incomplete record', detail: tailer.partial.slice(0, 500), time: new Date().toISOString() })
       }
@@ -1444,7 +1492,7 @@ export class RunManager extends EventEmitter {
     if (page.filtered > 5000) throw new Error('Export at most 5,000 relevant findings at a time.')
     if (h.triageSaveError || h.triageProblem || this.notes(h).problem) throw new Error(h.triageSaveError ?? h.triageProblem ?? this.notes(h).problem)
     const selected = page.rows.map(row => ({ row: structuredClone(row), key: h.store.key(row.seq)!, note: this.notes(h).get(h.store.key(row.seq)!) }))
-    const data: Handover = { version: 1, exportedAt: new Date().toISOString(), selection: 'All findings marked relevant at export time, regardless of list filters.', scan: structuredClone(h.summary), issues: structuredClone(h.issues), findings: [] }
+    const data: Handover = { version: 1, exportedAt: new Date().toISOString(), selection: 'All findings marked relevant at export time, regardless of list filters.', scan: structuredClone(h.summary), issues: structuredClone(h.issues.slice(0, HANDOVER_ISSUES)), ...(h.issues.length > HANDOVER_ISSUES ? { issuesOmitted: h.issues.length - HANDOVER_ISSUES } : {}), findings: [] }
     // Read the original records, including every reason, rather than the abbreviated details shown in the UI.
     let bytes = 0
     for (const item of selected) {
@@ -1516,9 +1564,17 @@ export class RunManager extends EventEmitter {
     let stdoutTail = ''
     let stdoutBytes = 0
     try {
-      const buf = fs.readFileSync(p.stdout)
-      stdoutBytes = buf.length
-      stdoutTail = buf.subarray(Math.max(0, buf.length - 16_384)).toString('utf8')
+      // Only the end is shown: read from there, not the whole file (it can be large, and this runs in the main process).
+      const fd = fs.openSync(p.stdout, 'r')
+      try {
+        stdoutBytes = fs.fstatSync(fd).size
+        const length = Math.min(stdoutBytes, 16_384)
+        const buf = Buffer.alloc(length)
+        fs.readSync(fd, buf, 0, length, stdoutBytes - length)
+        stdoutTail = buf.toString('utf8')
+      } finally {
+        fs.closeSync(fd)
+      }
     } catch {
       /* none captured */
     }
