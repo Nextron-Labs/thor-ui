@@ -104,6 +104,27 @@ export async function launch(sb, { hidden = true, env = {} } = {}) {
   return { app, page }
 }
 
+/** Whether the page gets animation frames (what it does "on the next frame" happens only then), with the page's visibility. */
+export const frames = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((r) => {
+        const t = setTimeout(() => r(`${document.visibilityState}, no animation frame within 1 s`), 1000)
+        requestAnimationFrame(() => (clearTimeout(t), r(`${document.visibilityState}, animation frames run`)))
+      })
+  )
+
+/**
+ * On the Linux CI runner the window is shown on the virtual display (xvfb), where nobody sees it. A test window is otherwise never shown,
+ * and there what the page does on its next animation frame (a message folding open) did not happen. Elsewhere nothing changes.
+ */
+export async function showOnVirtualDisplay(app, page) {
+  if (process.platform !== 'linux' || !process.env.CI) return
+  const before = await frames(page)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.showInactive()))
+  console.log(`  (window shown on the virtual display; before: ${before}; now: ${await frames(page)})`)
+}
+
 export const setSize = (app, w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [w, h]).then(() => new Promise((r) => setTimeout(r, 400)))
 export const go = async (page, hash) => {
   await page.evaluate((h) => (window.location.hash = h), hash)
