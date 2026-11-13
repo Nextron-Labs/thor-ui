@@ -4,7 +4,7 @@
 // sandbox; no THOR is started.
 import fs from 'node:fs'
 import path from 'node:path'
-import { assertClean, closeApp, go, launch, makeSandbox, setSize, sleep, standInThorFolder } from './e2e-lib.mjs'
+import { assertClean, closeApp, go, launch, makeSandbox, setSize, showOnVirtualDisplay, sleep, standInThorFolder } from './e2e-lib.mjs'
 import { writeFixtureRun } from './triage-fixture.mjs'
 
 const check = (cond, what) => {
@@ -50,6 +50,7 @@ const search = async (page, text) => {
 let ok = false
 const { app, page } = await launch(sb)
 try {
+  await showOnVirtualDisplay(app, page) // paths are fitted to the width the page lays them out in
   await setSize(app, 1280, 860)
   await go(page, `#/scans/${run.id}`)
   await page.waitForSelector('.frow:not(.frow--loading)')
@@ -67,9 +68,14 @@ try {
 
   console.log('paths in other scripts fit their space')
   const fits = await page.evaluate(() =>
-    [...document.querySelectorAll('.frow .l2--path .mt')].map((el) => ({ text: el.textContent, fits: el.scrollWidth <= el.clientWidth + 1, title: el.getAttribute('title') }))
+    [...document.querySelectorAll('.frow .l2--path .mt')].map((el) => {
+      const ctx = document.createElement('canvas').getContext('2d')
+      ctx.font = getComputedStyle(el).font
+      return { text: el.textContent, fits: el.scrollWidth <= el.clientWidth + 1, title: el.getAttribute('title'), width: el.clientWidth, drawn: el.scrollWidth, canvas: Math.round(ctx.measureText(el.getAttribute('title')).width), font: ctx.font }
+    })
   )
   const cjk = fits.find((f) => f.title === cjkDir) // the second line of a row is the folder
+  if (!cjk?.text.includes('…')) console.log(`  (what was measured: ${JSON.stringify(fits)})`)
   check(cjk && cjk.text.includes('…') && cjk.text.endsWith('第二阶段的补充文件夹'), `the long CJK path is shortened in the middle and keeps its end (${cjk?.text})`)
   check(fits.every((f) => f.fits), `no shortened path is wider than its cell (${fits.filter((f) => !f.fits).map((f) => f.text).join(' | ')})`)
   await setSize(app, 1000, 860)
@@ -77,6 +83,15 @@ try {
   const narrow = await page.evaluate(() => [...document.querySelectorAll('.frow .l2--path .mt')].every((el) => el.scrollWidth <= el.clientWidth + 1))
   check(narrow, 'nor in a narrower window')
   await setSize(app, 1280, 860)
+  // Text drawn wider than the canvas measures it (here: letter spacing, which the canvas does not know; on a system without a font for
+  // a script, boxes) is shortened further until it fits.
+  await go(page, '#/scans')
+  await page.addStyleTag({ content: '.frow .l2--path .mt { letter-spacing: 4px }' })
+  await go(page, `#/scans/${run.id}`)
+  await page.waitForSelector('.frow:not(.frow--loading)')
+  await sleep(400)
+  const spaced = await page.evaluate(() => [...document.querySelectorAll('.frow .l2--path .mt')].map((el) => ({ fits: el.scrollWidth <= el.clientWidth + 1, text: el.textContent })))
+  check(spaced.every((f) => f.fits) && spaced.some((f) => f.text.includes('…')), `text drawn wider than measured is shortened until it fits (${spaced.filter((f) => !f.fits).map((f) => f.text).join(' | ')})`)
 
   console.log('the search finds what is shown')
   check((await search(page, 'exe.pdf')).length === 0, 'searching "exe.pdf" (the disguise) finds nothing')
