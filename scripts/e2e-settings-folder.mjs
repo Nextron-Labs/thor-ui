@@ -35,7 +35,8 @@ made.push(elsewhere)
 const NEW_LICENSE = path.join(elsewhere, 'thor-lab-1-2-20260101-20270101.lic')
 fs.writeFileSync(NEW_LICENSE, 'a license that is not in any THOR folder yet')
 
-const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: LITE, threadBudget: 4, maxConcurrent: 2 } })
+const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: LITE, threadBudget: 1, maxConcurrent: 2 } })
+// The CPU budget is limited to the computer's cores (2 on GitHub's runners for private repositories): 1 and 2 hold everywhere.
 const settingsFile = () => JSON.parse(fs.readFileSync(path.join(sb.user, 'settings.json'), 'utf8'))
 const { app, page } = await launch(sb)
 const answerDialog = (file) => app.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [f] }) }, file)
@@ -54,7 +55,7 @@ try {
   check(true, 'the license section shows what THOR Lite does not cover')
 
   console.log('an unsaved change of another setting, then another THOR folder, while THOR is still being asked about the first')
-  await page.getByLabel('CPU budget (threads)').fill('3')
+  await page.getByLabel('CPU budget (threads)').fill('2')
   await page.getByRole('button', { name: 'Check again' }).click() // a check is running now, for the Lite folder
   await sleep(300)
   await answerDialog(LAB)
@@ -62,8 +63,8 @@ try {
 
   await waitFor(async () => settingsFile().thorDir === LAB, { label: 'the folder saved', timeout: 15000, interval: 200 })
   check(settingsFile().thorDir === LAB, 'the folder is saved the moment it is chosen')
-  check(settingsFile().threadBudget === 4, 'a change of another setting is not saved with it')
-  check((await page.getByLabel('CPU budget (threads)').inputValue()) === '3' && (await page.getByRole('button', { name: 'Save changes' }).count()) === 1, 'that change is still waiting for Save, in the form')
+  check(settingsFile().threadBudget === 1, `a change of another setting is not saved with it (${settingsFile().threadBudget})`)
+  check((await page.getByLabel('CPU budget (threads)').inputValue()) === '2' && (await page.getByRole('button', { name: 'Save changes' }).count()) === 1, 'that change is still waiting for Save, in the form')
   await waitFor(async () => (await page.locator('input[placeholder="No folder selected"]').first().inputValue()) === LAB, { label: 'the field showing the folder', timeout: 15000, interval: 200 })
   check(true, 'the field shows the folder that is in use')
 
@@ -94,7 +95,7 @@ try {
 
   console.log('Discard only takes back what waits for Save')
   await page.getByRole('button', { name: 'Discard' }).click()
-  check((await page.getByLabel('CPU budget (threads)').inputValue()) === '4' && settingsFile().thorDir === LAB, 'the other setting is back at its saved value and the THOR folder stays')
+  check((await page.getByLabel('CPU budget (threads)').inputValue()) === '1' && settingsFile().thorDir === LAB, 'the other setting is back at its saved value and the THOR folder stays')
   assertClean(page, 'Settings')
   console.log('done')
 } catch (e) {
