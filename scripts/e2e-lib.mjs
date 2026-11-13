@@ -62,6 +62,25 @@ export function standInThorFolder(dir, script = FAKE_THOR, { env = {} } = {}) {
   return dir
 }
 
+/**
+ * Makes `dir` the THOR folder the way a person does: through the application's folder dialog (answered here from the main process), then
+ * saved. The main process takes another THOR folder only from its own dialog, not from a path the page names.
+ */
+export async function chooseThorFolder(app, page, dir) {
+  await app.evaluate(({ dialog }, d) => {
+    globalThis.__realShowOpenDialog ??= dialog.showOpenDialog
+    dialog.showOpenDialog = async () => {
+      dialog.showOpenDialog = globalThis.__realShowOpenDialog
+      return { canceled: false, filePaths: [d] }
+    }
+  }, dir)
+  return page.evaluate(async (d) => {
+    const chosen = await window.lab.pickFolder('Choose the THOR folder')
+    if (chosen !== d) throw new Error(`the dialog answered ${chosen}`)
+    return window.lab.setSettings({ ...(await window.lab.getSettings()), thorDir: chosen })
+  }, dir)
+}
+
 export async function launch(sb, { hidden = true, env = {} } = {}) {
   const app = await electron.launch({
     // Match the packaged smoke test on CI runners that restrict unprivileged user namespaces.

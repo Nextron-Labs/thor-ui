@@ -1,7 +1,7 @@
 // Drives the real app against real THOR and records the screenshots/measurements used to validate the redesign.
 import fs from 'node:fs'
 import path from 'node:path'
-import { HOME, THOR_DIR, assertClean, audit, go, launch, listRuns, makeFailingThor, makeSandbox, runById, setSize, shot, sleep, summarizeAudit, waitFor } from './e2e-lib.mjs'
+import { HOME, THOR_DIR, assertClean, audit, chooseThorFolder, go, launch, listRuns, makeFailingThor, makeSandbox, runById, setSize, shot, sleep, summarizeAudit, waitFor } from './e2e-lib.mjs'
 
 const log = (...a) => console.log('[capture]', ...a)
 const sb = makeSandbox()
@@ -14,11 +14,11 @@ const results = {}
 try {
 
 // ---- 1. Failed state through the real runner (a stand-in THOR that exits with an error)
-await page.evaluate(async (dir) => window.lab.setSettings({ ...(await window.lab.getSettings()), thorDir: dir }), failing)
+await chooseThorFolder(app, page, failing)
 const failedStart = await page.evaluate((d) => window.lab.start(d), { sourceHostname: 'LAB-FAIL', roots: [emptyDir], mappings: [], targetOs: 'auto', threads: 2, excludePaths: [], auditTrail: false })
 const failedId = failedStart.summary.config.id
 await waitFor(async () => (await runById(page, failedId))?.state === 'Failed', { label: 'failed run' })
-await page.evaluate(async (dir) => window.lab.setSettings({ ...(await window.lab.getSettings()), thorDir: dir }), THOR_DIR)
+await chooseThorFolder(app, page, THOR_DIR)
 await page.reload()
 await page.waitForSelector('.shell')
 log('failed run recorded', failedId)

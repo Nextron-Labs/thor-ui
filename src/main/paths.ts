@@ -86,7 +86,7 @@ export function toStoredPath(p: string, root: string | undefined, impl: PathModu
   if (!root || !p) return p
   const rel = impl.relative(resolve(root), resolve(p))
   if (rel === '') return APP_TOKEN
-  if (rel.startsWith('..') || impl.isAbsolute(rel)) return p
+  if (rel === '..' || rel.startsWith('..' + impl.sep) || impl.isAbsolute(rel)) return p
   return `${APP_TOKEN}/${rel.split(impl.sep).join('/')}`
 }
 

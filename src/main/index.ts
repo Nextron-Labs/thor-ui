@@ -1,8 +1,9 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, screen, session, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, screen, session, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { notificationSettings } from '../shared/notifications'
 import { NotificationTracker, type ScanNotification } from './notifications'
 import { CUSTOM_FLAGS_MAX_CHARS, checkFlagsText } from '../shared/customFlags'
@@ -11,6 +12,8 @@ import { isOpenableLink } from '../shared/links'
 import type { Capabilities, FindingQuery, FlagCheck, RunActionResult, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { initLog, log, logFile, logTail } from './appLog'
+import { isInside } from './pathmap'
+import { crossScanQuery, findingQuery, Grants, int, reasonsQuery, scanDraft, text as checkedText } from './ipcInput'
 import { installAppMenu } from './appMenu'
 import { createQuitGuard } from './quitGuard'
 import { normaliseSettings, readSettings, SETTING_LABELS, SETTINGS_VERSION, type SettingsFileState, writeSettings } from './settingsFile'
@@ -179,7 +182,8 @@ function saveSettings(input: unknown) {
 
 const real = (p: string) => {
   try {
-    return fs.realpathSync(p)
+    // native: also the spelling the volume has, so that a path typed in another case is the same path.
+    return fs.realpathSync.native(p)
   } catch {
     return p
   }
@@ -339,6 +343,39 @@ function restoreRuns() {
   return runs.restore(dirs)
 }
 
+/** The page this application loads: its own file, or in development the dev server that ELECTRON_RENDERER_URL names. */
+function isAppPage(url: string): boolean {
+  if (devHooks && process.env.ELECTRON_RENDERER_URL) {
+    try {
+      if (new URL(url).origin === new URL(process.env.ELECTRON_RENDERER_URL).origin) return true
+    } catch {
+      /* not a URL */
+    }
+  }
+  try {
+    return url.startsWith('file:') && path.resolve(fileURLToPath(url)) === path.resolve(path.join(__dirname, '../renderer/index.html'))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Every call from a page goes through here: only the application's own page in its own window may ask the main process for anything,
+ * not a frame inside it and not another page (navigation is prevented as well, see createWindow).
+ */
+function handle(channel: string, fn: (e: IpcMainInvokeEvent, ...args: any[]) => unknown) {
+  ipcMain.handle(channel, (e, ...args) => {
+    if (!win || win.isDestroyed() || e.sender !== win.webContents || !e.senderFrame || e.senderFrame !== win.webContents.mainFrame || !isAppPage(e.senderFrame.url)) {
+      log('warn', `A call to ${channel} from a page that is not the application's was refused`, e.senderFrame?.url)
+      throw new Error('Not allowed.')
+    }
+    return fn(e, ...args)
+  })
+}
+
+/** Folders and license files the person chose in the application's own dialogs (see Grants in ipcInput.ts). */
+const grants = new Grants()
+
 app.whenReady().then(async () => {
   // Another instance holds this profile; this one is already exiting and must not read or write anything.
   if (!primary) return
@@ -406,30 +443,48 @@ app.whenReady().then(async () => {
   }, 30000)
   diskTimer.unref()
   app.once('will-quit', () => { clearInterval(diskTimer); for (const notice of nativeNotifications) notice.close() })
-  ipcMain.handle('notifications:test', () => showNotification({ runId: '', title: 'THOR UI - Test notification', body: 'Desktop notifications are working.' }))
-  ipcMain.handle('notifications:status', () => ({ supported: Notification.isSupported(), error: notificationProblem }))
+  handle('notifications:test', () => showNotification({ runId: '', title: 'THOR UI - Test notification', body: 'Desktop notifications are working.' }))
+  handle('notifications:status', () => ({ supported: Notification.isSupported(), error: notificationProblem }))
 
-  ipcMain.handle('settings:get', () => settings)
-  ipcMain.handle('settings:set', (_e, s: unknown) => {
+  handle('settings:get', () => settings)
+  handle('settings:set', (_e, s: unknown) => {
+    // The application runs the program in the THOR folder: another folder is taken only when the person chose it in the application's
+    // dialog (or the application downloaded THOR into it), not because the page named it.
+    const next = s && typeof s === 'object' ? (s as { thorDir?: unknown }).thorDir : undefined
+    if (typeof next === 'string' && next && next !== settings.thorDir && !grants.has(next) && path.resolve(next) !== path.resolve(defaultThorDir()))
+      throw new Error('Another THOR folder is only taken when it is chosen in the folder dialog.')
     saveSettings(s)
     // The CPU budget also governs scans that are already running, and a higher concurrency limit starts scans that wait.
     runs.settingsChanged()
     return settings
   })
   // THOR is not started for the license while thor-util replaces its files.
-  ipcMain.handle('thor:info', (_e, withLicenses: boolean, force?: boolean) => getThorInfo(settings.thorDir, withLicenses && !utilRunning(), !!force))
-  ipcMain.handle('thor:openFolder', () => (settings.thorDir ? shell.openPath(settings.thorDir) : undefined))
-  ipcMain.handle('dialog:folder', async (_e, title: string) => {
-    const r = await dialog.showOpenDialog(win!, { title, properties: ['openDirectory', 'createDirectory'] })
-    return r.canceled ? null : r.filePaths[0]
+  handle('thor:info', (_e, withLicenses: boolean, force?: boolean) => getThorInfo(settings.thorDir, withLicenses && !utilRunning(), !!force))
+  // A folder only: opening a file would run it.
+  handle('thor:openFolder', () => {
+    if (!settings.thorDir) return
+    try {
+      if (!fs.statSync(settings.thorDir).isDirectory()) return 'The THOR folder is not a folder.'
+    } catch {
+      return 'The THOR folder is not there.'
+    }
+    return shell.openPath(settings.thorDir)
   })
-  ipcMain.handle('dialog:lic', async () => {
+  handle('dialog:folder', async (_e, title: string) => {
+    const r = await dialog.showOpenDialog(win!, { title: checkedText(title, 200, 'a title'), properties: ['openDirectory', 'createDirectory'] })
+    return r.canceled ? null : grants.add(r.filePaths[0])
+  })
+  handle('dialog:lic', async () => {
     const r = await dialog.showOpenDialog(win!, { title: 'Select license', properties: ['openFile'], filters: [{ name: 'THOR license', extensions: ['lic'] }] })
-    return r.canceled ? null : r.filePaths[0]
+    return r.canceled ? null : grants.add(r.filePaths[0])
   })
-  ipcMain.handle('license:import', (_e, file: string) => importLicenseFile(settings.thorDir, file))
+  // Only a license file the person chose in the application's dialog is copied (not any file the page names).
+  handle('license:import', (_e, file: unknown) => {
+    if (typeof file !== 'string' || !grants.has(file)) throw new Error('Choose the license file with Import license.')
+    return importLicenseFile(settings.thorDir, file)
+  })
   // The API key is used for these calls only. It is not stored or logged.
-  ipcMain.handle('setup:lookup', async (_e, key: string) => {
+  handle('setup:lookup', async (_e, key: string) => {
     const client = { base: endpoints().portal, key: String(key).trim() }
     if (!client.key) throw new SetupError('Enter your Customer Portal API key.')
     return lookup(client, os.hostname())
@@ -449,7 +504,7 @@ app.whenReady().then(async () => {
       setupRun = undefined
     }
   }
-  ipcMain.handle('setup:install', (_e, key: string, pick: SetupPick, development: boolean) =>
+  handle('setup:install', (_e, key: string, pick: SetupPick, development: boolean) =>
     runSetup((w) =>
       install({
         portal: { base: endpoints().portal, key: String(key).trim(), signal: w.signal },
@@ -467,56 +522,57 @@ app.whenReady().then(async () => {
     )
   )
   // A license file the user already has, and no THOR folder: THOR is downloaded for that license.
-  ipcMain.handle('setup:licenseFile', (_e, file: string, development: boolean) =>
+  handle('setup:licenseFile', (_e, file: unknown, development: boolean) =>
     runSetup((w) => {
+      if (typeof file !== 'string' || !grants.has(file)) throw new SetupError('Choose the license file with the button.')
       if (!w.program) throw new SetupError('A THOR folder is already set up. Import the license into it instead.')
       return installForLicenseFile({ file: String(file), updateBase: endpoints().update, thorDir: w.thorDir, platform: process.platform, arch: process.arch, development: !!development, onProgress: w.onProgress, signal: w.signal })
     })
   )
-  ipcMain.handle('util:run', (_e, action: UtilAction, development: boolean) => {
+  handle('util:run', (_e, action: UtilAction, development: boolean) => {
     if (action !== 'update' && action !== 'upgrade') return { ok: false, output: '', error: 'Unknown action.' }
     // The program and the signatures are in use while a scan runs.
     if (runs.activeCount() > 0) return { ok: false, output: '', error: 'A scan is running. Wait until it has finished.' }
     // Scans that were queued while it ran start once it has finished.
     return runThorUtil(settings.thorDir, action, !!development, (line) => send('util:progress', line)).finally(() => runs.settingsChanged())
   })
-  ipcMain.handle('util:cancel', () => cancelUtil())
-  ipcMain.handle('setup:cancel', () => setupRun?.abort())
+  handle('util:cancel', () => cancelUtil())
+  handle('setup:cancel', () => setupRun?.abort())
   // Settings → Advanced asks while the flags are typed. THOR UI's own objections are the page's to show (it has the same function); this is THOR's.
-  ipcMain.handle('flags:check', async (_e, text: unknown): Promise<FlagCheck> => {
+  handle('flags:check', async (_e, text: unknown): Promise<FlagCheck> => {
     const { args, problems } = checkFlagsText(typeof text === 'string' ? text : '')
     if (problems.length) return { status: 'unchecked', message: problems[0] }
     if (utilRunning()) return { status: 'unchecked', message: 'thor-util is replacing files in the THOR folder. Try again when it has finished.' }
     return checkCustomFlags(settings.thorDir, args)
   })
-  ipcMain.handle('scan:validate', async (_e, d: ScanDraft) => (await prepareScan(d, settings)).issues)
-  ipcMain.handle('scan:start', async (_e, d: ScanDraft) => {
-    const { config, issues } = await prepareScan(d, settings)
+  handle('scan:validate', async (_e, d: unknown) => (await prepareScan(scanDraft(d), settings)).issues)
+  handle('scan:start', async (_e, d: unknown) => {
+    const { config, issues } = await prepareScan(scanDraft(d), settings)
     if (issues.length) return { issues }
     return { summary: runs.enqueue(config), issues: [] }
   })
-  ipcMain.handle('runs:search', (_e, query) => runs.search(query))
-  ipcMain.handle('runs:list', () => runs.list())
-  ipcMain.handle('runs:unreadable', () => runs.unreadable())
+  handle('runs:search', (_e, query: unknown) => runs.search(crossScanQuery(query)))
+  handle('runs:list', () => runs.list())
+  handle('runs:unreadable', () => runs.unreadable())
   // Only a folder from that list can be opened: the page names it, main checks it.
-  ipcMain.handle('runs:openUnreadable', (_e, dir: unknown) => (runs.unreadable().some((u) => u.dir === dir) ? shell.openPath(dir as string) : 'This folder is not available.'))
-  ipcMain.handle('run:cancel', (_e, id: string) => runs.cancel(id))
-  ipcMain.handle('run:findings', (_e, id: string, q: FindingQuery) => runs.findings(id, q))
-  ipcMain.handle('run:issues', (_e, id: string) => runs.issues(id))
-  ipcMain.handle('run:command', (_e, id: string) => runs.command(id))
-  ipcMain.handle('run:finding', (_e, id: string, seq: number) => runs.finding(id, seq))
+  handle('runs:openUnreadable', (_e, dir: unknown) => (runs.unreadable().some((u) => u.dir === dir) ? shell.openPath(dir as string) : 'This folder is not available.'))
+  handle('run:cancel', (_e, id: string) => runs.cancel(id))
+  handle('run:findings', (_e, id: unknown, q: unknown) => runs.findings(checkedText(id, 64, 'a scan'), findingQuery(q)))
+  handle('run:issues', (_e, id: string) => runs.issues(id))
+  handle('run:command', (_e, id: string) => runs.command(id))
+  handle('run:finding', (_e, id: string, seq: number) => runs.finding(id, seq))
   // What the reader decides about the findings (hide by text, mark relevant). Saved with the scan; see main/triage.ts.
-  ipcMain.handle('run:triage', (_e, id: unknown) => (typeof id === 'string' ? runs.triage(id) : undefined))
-  ipcMain.handle('run:filter:add', (_e, id: unknown, text: unknown) => (typeof id === 'string' && typeof text === 'string' ? runs.addFilter(id, text.slice(0, 5000)) : { ok: false, error: 'That is not a text.' }))
-  ipcMain.handle('run:filter:remove', (_e, id: unknown, filterId: unknown) => (typeof id === 'string' && typeof filterId === 'string' ? runs.removeFilter(id, filterId.slice(0, 80)) : undefined))
-  ipcMain.handle('run:filter:clear', (_e, id: unknown) => (typeof id === 'string' ? runs.clearFilters(id) : undefined))
-  ipcMain.handle('run:relevant', (_e, id: unknown, seq: unknown, on: unknown) => (typeof id === 'string' && typeof seq === 'number' && typeof on === 'boolean' ? runs.setRelevant(id, seq, on) : undefined))
-  ipcMain.handle('run:note', (_e, id: string, seq: number) => runs.note(id, seq))
-  ipcMain.handle('run:note:set', (_e, id: unknown, seq: unknown, key: unknown, text: unknown, expectedAt: unknown) => {
+  handle('run:triage', (_e, id: unknown) => (typeof id === 'string' ? runs.triage(id) : undefined))
+  handle('run:filter:add', (_e, id: unknown, text: unknown) => (typeof id === 'string' && typeof text === 'string' ? runs.addFilter(id, text.slice(0, 5000)) : { ok: false, error: 'That is not a text.' }))
+  handle('run:filter:remove', (_e, id: unknown, filterId: unknown) => (typeof id === 'string' && typeof filterId === 'string' ? runs.removeFilter(id, filterId.slice(0, 80)) : undefined))
+  handle('run:filter:clear', (_e, id: unknown) => (typeof id === 'string' ? runs.clearFilters(id) : undefined))
+  handle('run:relevant', (_e, id: unknown, seq: unknown, on: unknown) => (typeof id === 'string' && typeof seq === 'number' && typeof on === 'boolean' ? runs.setRelevant(id, seq, on) : undefined))
+  handle('run:note', (_e, id: string, seq: number) => runs.note(id, seq))
+  handle('run:note:set', (_e, id: unknown, seq: unknown, key: unknown, text: unknown, expectedAt: unknown) => {
     if (typeof id !== 'string' || !Number.isInteger(seq) || typeof key !== 'string' || typeof text !== 'string' || (expectedAt !== undefined && typeof expectedAt !== 'string')) throw new Error('Invalid note')
     return runs.setNote(id, seq as number, key, text, expectedAt as string | undefined)
   })
-  ipcMain.handle('run:handover', async (_e, id: string, format: string) => {
+  handle('run:handover', async (_e, id: string, format: string) => {
     if (format !== 'html' && format !== 'json') return { ok: false, error: 'Unknown export format.' }
     try {
       const data = await runs.handover(id)
@@ -524,7 +580,8 @@ app.whenReady().then(async () => {
       if (file.canceled || !file.filePath) return { ok: false, cancelled: true }
       const dest = path.resolve(file.filePath)
       const actual = path.join(real(path.dirname(dest)), path.basename(dest))
-      const under = (root: string) => { const rel = path.relative(root, actual); return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)) }
+      // Real paths on both sides, compared the way the volume compares them (see isInside): a link or another spelling is the same place.
+      const under = (root: string) => isInside(actual, real(root))
       if (data.scan.config.roots.some(r => under(path.resolve(r.path)) || under(data.scan.config.sourceBaseline?.find(s => s.path === r.path)?.identity?.realPath ?? path.resolve(r.path)))) throw new Error('Choose an export destination outside the evidence directories.')
       // Never replace a scan log, manifest, notes or another operational file.
       if (under(real(data.scan.config.outputDir)) && !/^handover[-.].*\.(html|json)$/i.test(path.basename(dest))) throw new Error('Use a filename beginning with handover- inside the scan results folder.')
@@ -535,17 +592,17 @@ app.whenReady().then(async () => {
       return { ok: true, path: dest }
     } catch (e: any) { return { ok: false, error: e.message } }
   })
-  ipcMain.handle('run:reasons', (_e, id: string, seq: number, q: { search?: string; offset: number; limit: number }) => runs.reasons(id, seq, q))
-  ipcMain.handle('run:raw', (_e, id: string, seq: number) => runs.raw(id, seq))
-  ipcMain.handle('run:diagnostics', (_e, id: string) => runs.diagnostics(id))
-  ipcMain.handle('run:progress', (_e, id: string) => runs.progressDetail(id))
-  ipcMain.handle('run:usage', (_e, id: string) => runs.usage(id))
-  ipcMain.handle('run:workers', (_e, id: string) => runs.workers(id))
-  ipcMain.handle('run:skip', (_e, id: string, taskId: string) => runs.skipElement(String(id), String(taskId).slice(0, 200)))
-  ipcMain.handle('app:copy', (_e, text: string) => clipboard.writeText(String(text)))
-  ipcMain.handle('app:capabilities', () => capabilities())
+  handle('run:reasons', (_e, id: unknown, seq: unknown, q: unknown) => runs.reasons(checkedText(id, 64, 'a scan'), int(seq, 0, Number.MAX_SAFE_INTEGER, -1), reasonsQuery(q)))
+  handle('run:raw', (_e, id: string, seq: number) => runs.raw(id, seq))
+  handle('run:diagnostics', (_e, id: string) => runs.diagnostics(id))
+  handle('run:progress', (_e, id: string) => runs.progressDetail(id))
+  handle('run:usage', (_e, id: string) => runs.usage(id))
+  handle('run:workers', (_e, id: string) => runs.workers(id))
+  handle('run:skip', (_e, id: string, taskId: string) => runs.skipElement(String(id), String(taskId).slice(0, 200)))
+  handle('app:copy', (_e, text: string) => clipboard.writeText(String(text)))
+  handle('app:capabilities', () => capabilities())
   // What support needs to know, for the page to copy: versions, where things are, what THOR UI found, and the end of its log.
-  ipcMain.handle('app:diagnostics', async () => {
+  handle('app:diagnostics', async () => {
     const thor = await getThorInfo(settings.thorDir, false).catch((e) => ({ ok: false, error: String(e?.message ?? e) }) as { ok: boolean; version?: string; error?: string })
     const list = runs.list()
     return [
@@ -561,7 +618,7 @@ app.whenReady().then(async () => {
     ].join('\n')
   })
   // Only the settings file can be shown, and it is named here, not by the page: the renderer cannot ask for another path.
-  ipcMain.handle('app:reveal', (_e, what: string) => {
+  handle('app:reveal', (_e, what: string) => {
     if (what === 'log') {
       const f = logFile()
       if (f && fs.existsSync(f)) shell.showItemInFolder(f)
@@ -573,12 +630,12 @@ app.whenReady().then(async () => {
     if (fs.existsSync(file)) shell.showItemInFolder(file)
     else return shell.openPath(path.dirname(file)) // nothing has been saved yet: the folder it will be in
   })
-  ipcMain.handle('app:freeSpace', (_e, dir: string) => freeSpace(String(dir)))
-  ipcMain.handle('run:archive', (_e, id: unknown, on: unknown): RunActionResult => (typeof id === 'string' && typeof on === 'boolean' ? runs.archive(id, on) : { ok: false, error: 'That is not a scan.' }))
-  ipcMain.handle('run:folderBytes', (_e, id: unknown) => (typeof id === 'string' ? runs.folderBytes(id) : undefined))
+  handle('app:freeSpace', (_e, dir: string) => freeSpace(String(dir)))
+  handle('run:archive', (_e, id: unknown, on: unknown): RunActionResult => (typeof id === 'string' && typeof on === 'boolean' ? runs.archive(id, on) : { ok: false, error: 'That is not a scan.' }))
+  handle('run:folderBytes', (_e, id: unknown) => (typeof id === 'string' ? runs.folderBytes(id) : undefined))
   // For good: Archive is the way to keep a scan out of the list. The page asks first and says that it cannot be undone.
-  ipcMain.handle('run:delete', (_e, id: unknown): Promise<RunActionResult> | RunActionResult => (typeof id === 'string' ? runs.remove(id) : { ok: false, error: 'That is not a scan.' }))
-  ipcMain.handle('run:open', async (_e, id: string, what: 'folder' | 'report') => {
+  handle('run:delete', (_e, id: unknown): Promise<RunActionResult> | RunActionResult => (typeof id === 'string' ? runs.remove(id) : { ok: false, error: 'That is not a scan.' }))
+  handle('run:open', async (_e, id: string, what: 'folder' | 'report') => {
     const s = runs.get(id)
     if (!s) return
     if (what === 'folder') return shell.openPath(s.config.outputDir)
@@ -592,12 +649,12 @@ app.whenReady().then(async () => {
     return { stepId: text(o.stepId), ...(Number.isInteger(o.item) ? { item: o.item as number } : {}) }
   }
   const strings = (v: unknown): Record<string, string> => Object.fromEntries(Object.entries(v && typeof v === 'object' ? v : {}).filter(([, x]) => typeof x === 'string')) as Record<string, string>
-  ipcMain.handle('workflows:list', () => {
+  handle('workflows:list', () => {
     const { entries, problems } = definitions.list(engine.list())
     return { entries, problems: [...problems, ...runProblems] }
   })
-  ipcMain.handle('workflows:get', (_e, id: unknown) => definitions.get(text(id)))
-  ipcMain.handle('workflows:save', (_e, def: unknown) => {
+  handle('workflows:get', (_e, id: unknown) => definitions.get(text(id)))
+  handle('workflows:save', (_e, def: unknown) => {
     try {
       const saved = definitions.save(def)
       return { definition: saved, issues: validateDefinition(saved, { shells }) }
@@ -605,22 +662,22 @@ app.whenReady().then(async () => {
       return { error: e?.message ?? String(e) }
     }
   })
-  ipcMain.handle('workflows:delete', (_e, id: unknown) => definitions.delete(text(id)))
-  ipcMain.handle('workflows:duplicate', (_e, id: unknown) => definitions.duplicate(text(id)))
-  ipcMain.handle('workflows:validate', (_e, def: unknown) => {
+  handle('workflows:delete', (_e, id: unknown) => definitions.delete(text(id)))
+  handle('workflows:duplicate', (_e, id: unknown) => definitions.duplicate(text(id)))
+  handle('workflows:validate', (_e, def: unknown) => {
     try {
       return validateDefinition(definitions.check(def), { shells })
     } catch (e: any) {
       return [{ message: e?.message ?? String(e), severity: 'error' }]
     }
   })
-  ipcMain.handle('workflows:shells', (_e, refresh: unknown) => {
+  handle('workflows:shells', (_e, refresh: unknown) => {
     if (refresh === true) shells = detectShells()
     return shells
   })
-  ipcMain.handle('workflows:examples', () => EXAMPLES)
-  ipcMain.handle('workflows:fromExample', (_e, key: unknown) => (EXAMPLES.some((x) => x.key === key) ? exampleDefinition(key as (typeof EXAMPLES)[number]['key'], process.platform) : undefined))
-  ipcMain.handle('workflows:import', async () => {
+  handle('workflows:examples', () => EXAMPLES)
+  handle('workflows:fromExample', (_e, key: unknown) => (EXAMPLES.some((x) => x.key === key) ? exampleDefinition(key as (typeof EXAMPLES)[number]['key'], process.platform) : undefined))
+  handle('workflows:import', async () => {
     const r = await dialog.showOpenDialog(win!, { title: 'Import a workflow', properties: ['openFile'], filters: [{ name: 'THOR UI workflow', extensions: ['json'] }] })
     if (r.canceled || !r.filePaths[0]) return { cancelled: true }
     try {
@@ -631,7 +688,7 @@ app.whenReady().then(async () => {
       return { error: e?.message ?? String(e) }
     }
   })
-  ipcMain.handle('workflows:export', async (_e, id: unknown) => {
+  handle('workflows:export', async (_e, id: unknown) => {
     const def = definitions.get(text(id))
     if (!def) return { error: 'This workflow is not available.' }
     const safe = def.name.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'workflow'
@@ -644,36 +701,36 @@ app.whenReady().then(async () => {
       return { error: `The file could not be written (${e?.code ?? e?.message}).` }
     }
   })
-  ipcMain.handle('wfrun:start', (_e, id: unknown, params: unknown, secrets: unknown) => {
+  handle('wfrun:start', (_e, id: unknown, params: unknown, secrets: unknown) => {
     const def = definitions.get(text(id))
     if (!def) return { issues: [{ message: 'This workflow is not available. Save it first.', severity: 'error' }] }
     const r = engine.start(def, (params && typeof params === 'object' ? params : {}) as Record<string, ParamValue>, strings(secrets))
     return 'run' in r ? { runId: r.run.id } : r
   })
-  ipcMain.handle('wfrun:list', () => engine.list())
-  ipcMain.handle('wfrun:get', (_e, id: unknown) => engine.get(text(id)))
-  ipcMain.handle('wfrun:pause', (_e, id: unknown) => engine.pause(text(id)))
-  ipcMain.handle('wfrun:resume', (_e, id: unknown, secrets: unknown) => engine.resume(text(id), strings(secrets)))
-  ipcMain.handle('wfrun:stop', (_e, id: unknown) => engine.stop(text(id)))
-  ipcMain.handle('wfrun:retryPlan', (_e, id: unknown, t: unknown) => engine.retryPlan(text(id), target(t)))
-  ipcMain.handle('wfrun:retry', (_e, id: unknown, t: unknown, secrets: unknown) => engine.retry(text(id), target(t), strings(secrets)))
-  ipcMain.handle('wfrun:skipItem', (_e, id: unknown, index: unknown) => engine.skipItem(text(id), Number(index)))
-  ipcMain.handle('wfrun:chooseItems', (_e, id: unknown, indexes: unknown) => engine.chooseItems(text(id), Array.isArray(indexes) ? indexes.filter((i): i is number => Number.isInteger(i)) : []))
-  ipcMain.handle('wfrun:resolve', (_e, id: unknown, t: unknown, decision: unknown) =>
+  handle('wfrun:list', () => engine.list())
+  handle('wfrun:get', (_e, id: unknown) => engine.get(text(id)))
+  handle('wfrun:pause', (_e, id: unknown) => engine.pause(text(id)))
+  handle('wfrun:resume', (_e, id: unknown, secrets: unknown) => engine.resume(text(id), strings(secrets)))
+  handle('wfrun:stop', (_e, id: unknown) => engine.stop(text(id)))
+  handle('wfrun:retryPlan', (_e, id: unknown, t: unknown) => engine.retryPlan(text(id), target(t)))
+  handle('wfrun:retry', (_e, id: unknown, t: unknown, secrets: unknown) => engine.retry(text(id), target(t), strings(secrets)))
+  handle('wfrun:skipItem', (_e, id: unknown, index: unknown) => engine.skipItem(text(id), Number(index)))
+  handle('wfrun:chooseItems', (_e, id: unknown, indexes: unknown) => engine.chooseItems(text(id), Array.isArray(indexes) ? indexes.filter((i): i is number => Number.isInteger(i)) : []))
+  handle('wfrun:resolve', (_e, id: unknown, t: unknown, decision: unknown) =>
     decision === 'run-again' || decision === 'treated-as-failed' || decision === 'treated-as-done' ? engine.resolve(text(id), target(t), decision) : { ok: false, error: 'Unknown decision.' }
   )
-  ipcMain.handle('wfrun:runAnyway', (_e, id: unknown, t: unknown) => engine.runCleanupAnyway(text(id), target(t)))
-  ipcMain.handle('wfrun:markHandled', (_e, id: unknown, t: unknown) => engine.markHandled(text(id), target(t)))
+  handle('wfrun:runAnyway', (_e, id: unknown, t: unknown) => engine.runCleanupAnyway(text(id), target(t)))
+  handle('wfrun:markHandled', (_e, id: unknown, t: unknown) => engine.markHandled(text(id), target(t)))
   // Only what the run recorded can be opened: an attempt's output file, the run folder, a work folder left in place.
-  ipcMain.handle('wfrun:openLog', (_e, id: unknown, rel: unknown) => {
+  handle('wfrun:openLog', (_e, id: unknown, rel: unknown) => {
     const file = engine.runLog(text(id), text(rel, 1000))
     return file ? shell.openPath(file) : 'This file is not available.'
   })
-  ipcMain.handle('wfrun:openFolder', (_e, id: unknown, item: unknown) => {
+  handle('wfrun:openFolder', (_e, id: unknown, item: unknown) => {
     const dir = engine.runFolderOf(text(id), Number.isInteger(item) ? (item as number) : undefined)
     if (dir) return shell.openPath(dir)
   })
-  ipcMain.handle('wfrun:revealPublished', (_e, id: unknown, file: unknown) => {
+  handle('wfrun:revealPublished', (_e, id: unknown, file: unknown) => {
     if (engine.published(text(id), text(file, 4000))) shell.showItemInFolder(text(file, 4000))
   })
 
