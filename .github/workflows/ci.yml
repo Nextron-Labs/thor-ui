@@ -17,6 +17,8 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # A full run takes under 10 minutes; a hanging end-to-end script must not hold the runner for GitHub's 6 hours.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -57,7 +59,8 @@ jobs:
           xvfb-run -a node scripts/e2e-customflags.mjs
           xvfb-run -a node scripts/e2e-app-log.mjs
       # The scan lifecycle of the real app on Windows, with the simulated scanner (Windows starts it through THORLAB_STANDIN, see
-      # src/main/standin.ts): starting, cancelling and leaving with a scan running, and THOR UI killed while THOR goes on scanning.
+      # src/main/standin.ts): starting, cancelling and leaving with a scan running, and THOR UI killed during a scan (on Windows THOR
+      # ends with it, and the scan is recorded as interrupted).
       - name: Build and exercise scans on Windows
         if: runner.os == 'Windows'
         shell: bash
