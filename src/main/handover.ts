@@ -1,3 +1,4 @@
+import { hasHidden, hiddenObjectNote, visibleJson, visibleText } from '../shared/evidenceText'
 import { formatBytes, plural } from '../shared/format'
 import { issueSentence } from '../shared/findingIssues'
 import { describeSizeLimit } from '../shared/sizelimit'
@@ -17,8 +18,16 @@ export interface Handover {
   findings: { key: string; row: FindingRow; note?: AnalystNote; record: unknown }[]
 }
 
-const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
-const json = (v: unknown) => esc(JSON.stringify(v, null, 2))
+const html = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
+/**
+ * Every text in the report is escaped for HTML, and hidden characters from the evidence (zero-width, control and reading-direction
+ * characters) are written as the marks the app shows (⟨RLO⟩), so the report reads as the evidence is stored. `escBlock` keeps line breaks
+ * and tabs, for text shown on several lines.
+ */
+const esc = (s: unknown) => html(visibleText(String(s ?? '')))
+const escBlock = (s: unknown) => html(visibleText(String(s ?? ''), { keepLayout: true }))
+/** JSON with hidden characters as JSON escapes, so it stays valid JSON and reads in the stored order. */
+const json = (v: unknown) => html(visibleJson(JSON.stringify(v, null, 2) ?? ''))
 const obj = (v: unknown): Record<string, unknown> => v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {}
 const list = (v: unknown): unknown[] => Array.isArray(v) ? v : []
 const str = (v: unknown): string => typeof v === 'string' ? v : ''
@@ -38,11 +47,10 @@ const textList = (values: string[]) => `<ul class="plain-list">${values.map(v =>
 
 function excerpt(title: string, value: unknown, meta: string[] = []): string {
   if (!present(value)) return ''
-  // Preserve binary/control characters visibly instead of letting HTML discard them.
-  const controls = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g
-  const controlNote = typeof value === 'string' && value.search(controls) >= 0 ? ['Control characters shown as \\xNN'] : []
-  const text = typeof value === 'string' ? esc(value.replace(controls, c => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`)) : json(value)
-  const caption = [...meta, ...controlNote]
+  // Control and other hidden characters are shown as marks instead of being dropped by HTML.
+  const hiddenNote = typeof value === 'string' && hasHidden(value, { keepLayout: true }) ? ['Hidden and control characters shown as marks such as ⟨NUL⟩'] : []
+  const text = typeof value === 'string' ? escBlock(value) : json(value)
+  const caption = [...meta, ...hiddenNote]
   return `<figure class="excerpt"><figcaption>${esc(title)}${caption.length ? `<span>${caption.map(esc).join(' · ')}</span>` : ''}</figcaption><pre>${text}</pre></figure>`
 }
 
@@ -101,9 +109,10 @@ function finding(f: Handover['findings'][number], index: number, scan: RunSummar
       ${row.path || row.dir ? `<p class="path mono">${esc(row.path ?? row.dir)}</p>` : ''}
       <p class="finding-message">${esc(row.message)}</p>
       ${row.relevant ? `<p class="meta">Marked relevant ${esc(date(row.relevant.at))}. THOR’s rating is unchanged.</p>` : ''}
+      ${hiddenObjectNote([row.name, row.path, row.dir]) ? `<p class="meta hidden-note">${esc(hiddenObjectNote([row.name, row.path, row.dir]))}</p>` : ''}
     </header>
     <div class="finding-body">
-      ${f.note ? `<aside class="analyst-note"><div class="note-head"><h4>Analyst note</h4><span class="meta">Updated ${esc(date(f.note.updatedAt))}</span></div><div class="note-text">${esc(f.note.text)}</div></aside>` : ''}
+      ${f.note ? `<aside class="analyst-note"><div class="note-head"><h4>Analyst note</h4><span class="meta">Updated ${esc(date(f.note.updatedAt))}</span></div><div class="note-text">${escBlock(f.note.text)}</div></aside>` : ''}
       ${d.issues.length ? `<aside class="coverage"><h4>Evidence limitations</h4><ul>${d.issues.map(i => `<li>${esc(issueSentence(i))}${i.affected ? ` <span class="mono">${esc(i.affected)}</span>` : ''}</li>`).join('')}</ul></aside>` : ''}
       ${section('Object details', objectFields ? `<dl class="facts">${objectFields}</dl>` : '')}
       ${section('Hashes', hashes.length ? `<dl class="facts hashes">${hashes.map(([k, v]) => kv(k.toUpperCase(), v, true)).join('')}</dl>` : '')}
@@ -153,7 +162,7 @@ function scanContext(h: Handover): string {
     ${c.mappings.length ? `<section class="context-block"><h3>Original-location mappings</h3><dl class="facts mappings">${c.mappings.map(m => kv(m.current, m.original, true)).join('')}</dl></section>` : ''}
     <section class="context-block"><h3>Excluded paths</h3>${c.excludePaths.length ? textList(c.excludePaths) : '<p class="meta">No path exclusions configured.</p>'}</section>
     ${c.customFlags?.length ? `<section class="context-block"><h3>Additional scan arguments</h3>${textList(c.customFlags)}</section>` : ''}
-    <section class="context-block"><h3>Scan issues (${h.issues.length + (h.issuesOmitted ?? 0)})</h3>${h.issuesOmitted ? `<p class="meta">The first ${h.issues.length} are listed; the other ${h.issuesOmitted} are in the scan's Scan issues tab and in THOR's log.</p>` : ''}${h.issues.length ? `<ol class="issues">${h.issues.map(i => `<li><div class="issue-head"><span class="tag">${esc(i.level)}</span><span class="meta">${[i.module, i.origin, date(i.time)].filter(Boolean).map(esc).join(' · ')}</span></div><p>${esc(i.message)}</p>${i.detail ? `<pre>${esc(i.detail)}</pre>` : ''}</li>`).join('')}</ol>` : '<p class="meta">No scan issues recorded.</p>'}</section>
+    <section class="context-block"><h3>Scan issues (${h.issues.length + (h.issuesOmitted ?? 0)})</h3>${h.issuesOmitted ? `<p class="meta">The first ${h.issues.length} are listed; the other ${h.issuesOmitted} are in the scan's Scan issues tab and in THOR's log.</p>` : ''}${h.issues.length ? `<ol class="issues">${h.issues.map(i => `<li><div class="issue-head"><span class="tag">${esc(i.level)}</span><span class="meta">${[i.module, i.origin, date(i.time)].filter(Boolean).map(esc).join(' · ')}</span></div><p>${esc(i.message)}</p>${i.detail ? `<pre>${escBlock(i.detail)}</pre>` : ''}</li>`).join('')}</ol>` : '<p class="meta">No scan issues recorded.</p>'}</section>
     <p class="scope-note">Exclusions, size limits, manually skipped elements and source failures can limit coverage. Recorded issues are not an exhaustive inventory of unread files. An absence of findings does not establish that the evidence is clean.</p>
     ${raw('Complete scan configuration and progress · raw JSON', s)}
   </section>`

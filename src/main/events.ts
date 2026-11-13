@@ -85,7 +85,7 @@ function matchedOf(reason: any, budget: number): string {
   const found: string[] = []
   for (const m of matched) {
     const data = m?.data?.data
-    if (typeof data === 'string' && data) found.push(data.slice(0, MATCHED_CHARS))
+    if (typeof data === 'string' && data) found.push(foldText(data.slice(0, MATCHED_CHARS)))
     if (found.length >= MATCHED_PER_REASON) break
   }
   return found.length > 0 ? `\n${found.join('\n')}`.slice(0, Math.max(0, budget)) : ''
@@ -129,22 +129,18 @@ export function classify(obj: any): ClassifiedEvent {
     const top = topReason(reasons)
     const message = String(obj.message ?? '')
     let budget = MATCHED_TOTAL
-    const searchText = foldText(
-      [
-        message,
-        subject.path ?? '',
-        subject.name,
-        subject.dir ?? '',
-        module,
-        lineOf(obj.subject),
-        ...reasons.map((r, i) => {
-          const matched = i < MATCHED_REASONS && budget > 0 ? matchedOf(r, budget) : ''
-          budget -= matched.length
-          return `${r?.signature?.rule_name ?? ''} ${String(r?.summary ?? '').slice(0, 240)}${matched}`
-        })
-      ].join('\n')
-    ).toLowerCase()
-    const hashText = foldText(hashesOf(obj.subject).join('\n')).toLowerCase()
+    // Each value is folded on its own (hidden characters become the marks the page shows); the line breaks between them stay.
+    const searchText = [
+      ...[message, subject.path ?? '', subject.name, subject.dir ?? '', module, lineOf(obj.subject)].map(foldText),
+      ...reasons.map((r, i) => {
+        const matched = i < MATCHED_REASONS && budget > 0 ? matchedOf(r, budget) : ''
+        budget -= matched.length
+        return `${foldText(String(r?.signature?.rule_name ?? ''))} ${foldText(String(r?.summary ?? '').slice(0, 240))}${matched}`
+      })
+    ]
+      .join('\n')
+      .toLowerCase()
+    const hashText = hashesOf(obj.subject).map(foldText).join('\n').toLowerCase()
     return {
       kind: 'finding',
       searchText,

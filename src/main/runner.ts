@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
 import { showFlags, thorSaid } from '../shared/customFlags'
-import { foldText } from '../shared/triage'
+import { searchTerms } from '../shared/triage'
 import { formatBytes, formatDuration } from '../shared/format'
 import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
 import { autoThreads, clampThreads, cpuCeiling, scansTogether } from '../shared/resources'
@@ -1373,7 +1373,7 @@ export class RunManager extends EventEmitter {
     if (q.runIds !== undefined && (!Array.isArray(q.runIds) || q.runIds.length === 0 || q.runIds.length > 10000 || q.runIds.some(id => typeof id !== 'string'))) throw new Error('Select at least one scan.')
     if (q.severity && !['all', 'Alert', 'Warning', 'Notice'].includes(q.severity)) throw new Error('Unknown severity.')
     const generation = ++this.searchGeneration
-    const terms = foldText(q.text).toLowerCase().split(/\s+/).filter(Boolean)
+    const terms = searchTerms(q.text)
     if (!terms.length) throw new Error('Enter search text.')
     const ids = q.runIds ? new Set(q.runIds) : undefined
     const selected = [...this.runs.values()].filter(h => (!ids || ids.has(h.summary.config.id)) && (q.includeArchived || !h.summary.archivedAt))

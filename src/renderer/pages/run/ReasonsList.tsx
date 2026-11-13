@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { formatCount } from '../../../shared/format'
 import { useAsync } from '../../lib/useAsync'
 import { Button } from '../../ui/Button'
+import { EvidenceText } from '../../ui/EvidenceText'
 import { Ic } from '../../ui/Ic'
 
 const PAGE = 20
@@ -61,31 +62,51 @@ export function ReasonsList({ runId, seq, total }: { runId: string; seq: number;
         )}
       </div>
       {r.error && <p className="status status--err">{r.error}</p>}
-      {r.data && r.data.items.length === 0 && <p className="muted">No reasons match “{search}”.</p>}
+      {r.data && r.data.items.length === 0 && (
+        <p className="muted">
+          No reasons match “<EvidenceText value={search} />”.
+        </p>
+      )}
       <div style={{ opacity: r.loading ? 0.6 : 1 }}>
         {r.data?.items.map((x) => (
           <article className="reason" key={x.index} aria-label={`Reason ${x.index + 1}`}>
             <div className="reason__head">
               <span className="meta num">#{formatCount(x.index + 1)}</span>
-              {x.ruleName && <span className="reason__rule">{x.ruleName}</span>}
+              {x.ruleName && (
+                <span className="reason__rule">
+                  <EvidenceText value={x.ruleName} />
+                </span>
+              )}
               {x.kind && <span className="badge badge--outline">{x.kind}</span>}
               {x.score !== undefined && <span className="badge num">Score {x.score}</span>}
             </div>
-            {x.summary && <div className="reason__summary">{x.summary}</div>}
-            {x.description && x.description !== x.summary && !x.summary.includes(x.description) && <div className="reason__summary">{x.description}</div>}
-            {(x.author || x.date) && <div className="meta" style={{ marginTop: 2 }}>{[x.author, x.date].filter(Boolean).join(' · ')}</div>}
+            {x.summary && (
+              <div className="reason__summary">
+                <EvidenceText value={x.summary} />
+              </div>
+            )}
+            {x.description && x.description !== x.summary && !x.summary.includes(x.description) && (
+              <div className="reason__summary">
+                <EvidenceText value={x.description} />
+              </div>
+            )}
+            {(x.author || x.date) && (
+              <div className="meta" style={{ marginTop: 2 }}>
+                <EvidenceText value={[x.author, x.date].filter(Boolean).join(' · ')} />
+              </div>
+            )}
             {x.tags.length > 0 && (
               <div className="reason__tags">
                 {x.tags.map((t) => (
                   <span key={t} className="badge badge--outline mono">
-                    {t}
+                    <EvidenceText value={t} />
                   </span>
                 ))}
               </div>
             )}
             {x.references.length > 0 && (
               <div className="meta mono" style={{ marginTop: 6, overflowWrap: 'anywhere', userSelect: 'text' }}>
-                {x.references.join('  ')}
+                <EvidenceText value={x.references.join('  ')} />
               </div>
             )}
             {x.matched.length > 0 && (
@@ -93,7 +114,7 @@ export function ReasonsList({ runId, seq, total }: { runId: string; seq: number;
                 {x.matched.map((m, i) => (
                   <code key={i} title={m.field ? `${m.field} @ ${m.offset ?? '?'}` : undefined}>
                     {m.field ? <span className="faint">{m.field}{m.offset !== undefined ? `@${m.offset}` : ''} </span> : null}
-                    {m.data}
+                    <EvidenceText value={m.data} />
                   </code>
                 ))}
                 {x.matchedTotal > x.matched.length && <span className="meta">+{formatCount(x.matchedTotal - x.matched.length)} more matches (see Raw JSON)</span>}

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { containsAll, containsPart, filterKey, foldText, lowerParts, MAX_FILTERS, parseFilterText } from '../shared/triage'
+import { containsAll, containsPart, filterKey, lowerParts, MAX_FILTERS, parseFilterText, searchTerms } from '../shared/triage'
 import type { ExclusionFilter, ExclusionFilterInfo, FindingPage, FindingQuery, FindingRow, FindingSort, MarkRef, Severity } from '../shared/types'
 
 interface Entry {
@@ -179,7 +179,7 @@ export class FindingStore {
   private sorted(q: FindingQuery, upTo: number): { key: string; list: number[] } {
     const sort = q.sort ?? 'level'
     const dir = q.dir ?? 'asc'
-    const terms = foldText(q.search ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+    const terms = searchTerms(q.search ?? '')
     const sev = q.severity && q.severity !== 'all' ? q.severity : ''
     const shape = [sev, q.module ?? '', terms.join(' '), sort, dir].join('\u0001')
     const key = `${shape}\u0001${upTo}`

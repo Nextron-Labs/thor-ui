@@ -62,10 +62,11 @@ describe('the text of a filter', () => {
   it('reads the … of a shortened path as text that was left out: both sides are parts', () => {
     expect(parseFilterText('/mnt/image/Win…s/Temp/x.exe')).toMatchObject({ ok: true, parts: ['/mnt/image/Win', 's/Temp/x.exe'] })
   })
-  it('drops what a page puts into text without anyone seeing it, and repeats', () => {
+  it('writes hidden characters as the marks the page shows, reads a no-break space as a space, and drops repeats', () => {
     const zeroWidth = String.fromCharCode(0x200b)
     const nbsp = String.fromCharCode(0xa0)
-    expect(parseFilterText(`ab${zeroWidth}cd${nbsp}ef\nABCD EF`)).toMatchObject({ ok: true, parts: ['abcd ef'] })
+    const mark = `${String.fromCharCode(0x27e8)}ZWSP${String.fromCharCode(0x27e9)}`
+    expect(parseFilterText(`ab${zeroWidth}cd${nbsp}ef\nAB${mark}CD EF\nabcd ef`)).toMatchObject({ ok: true, parts: [`ab${mark}cd ef`, 'abcd ef'] })
   })
   it('refuses a text with nothing to look for, a single character, and far too much text', () => {
     expect(parseFilterText('  \n ')).toMatchObject({ ok: false })
@@ -370,13 +371,15 @@ describe('the search text', () => {
     expect(t).toContain('rule11') // all the rules are still there
     expect(t).not.toContain('l0l0l0') // the last reason's strings did not fit
   })
-  it('holds what a person sees, not what is hidden in it: no-break spaces and zero-width characters are folded away, as in a filter', () => {
+  it('holds what a person sees: hidden characters as the marks the page shows (⟨ZWSP⟩), a no-break space as a space, as in a filter', () => {
+    const mark = (s: string) => `${String.fromCharCode(0x27e8)}${s}${String.fromCharCode(0x27e9)}`
     const name = `ab${String.fromCharCode(0x200b)}cd${String.fromCharCode(0xa0)}ef.exe`
-    expect(text(assessment('Alert', 90, `/ev/${name}`))).toContain('abcd ef.exe')
+    expect(text(assessment('Alert', 90, `/ev/${name}`))).toContain(`ab${mark('zwsp')}cd ef.exe`)
     const store = new FindingStore()
     fill(store, [assessment('Alert', 90, `/ev/${name}`), assessment('Alert', 80, '/ev/other.exe')])
-    expect(add(store, 'abcd ef.exe').newlyHidden).toBe(1) // a selection of the name as it is shown
-    expect(add(store, `ab${String.fromCharCode(0xad)}cd ef.exe`).duplicate).toBe(true) // and the same text with a soft hyphen in it is that filter
+    expect(add(store, 'abcd ef.exe').newlyHidden).toBe(0) // the name is not that: it has a character more
+    expect(add(store, `ab${mark('ZWSP')}cd ef.exe`).newlyHidden).toBe(1) // a selection of the name as it is shown
+    expect(add(store, `ab${String.fromCharCode(0x200b)}cd ef.exe`).duplicate).toBe(true) // and the text with the character itself is that filter
   })
 })
 

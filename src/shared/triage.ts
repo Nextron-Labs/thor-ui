@@ -1,3 +1,5 @@
+import { visibleText } from './evidenceText'
+
 /**
  * What an exclusion filter is made of. Used by the main process (which applies the filters to the whole scan) and by the page (which
  * checks a selection before offering it as a filter), so both read a text the same way.
@@ -11,8 +13,6 @@ export const MAX_FILTER_PARTS = 8
 export const MAX_FILTER_CHARS = 1000
 export const MAX_FILTERS = 200
 
-/** Soft hyphens and zero-width characters that a page can put into text without anyone seeing them. */
-const INVISIBLE = /[\u00ad\u200b-\u200d\u2060\ufeff]/g
 const NBSP = new RegExp(String.fromCharCode(0xa0), 'g')
 /**
  * Where a text breaks into parts that a finding must all contain: line breaks and tabs (a selection over the lines of a row, or over
@@ -21,11 +21,19 @@ const NBSP = new RegExp(String.fromCharCode(0xa0), 'g')
 const SEPARATORS = /[\r\n\t\u2028\u2029\u2026]+/
 
 /**
- * What a text is reduced to before it is looked for or looked in: what nobody can see is dropped (soft hyphens, zero-width characters,
- * which a name can hold without anyone noticing) and a no-break space is a space. Applied to what a person selects or types and to the
- * text of a finding alike, so that a selection finds the name it was taken from.
+ * What a text is reduced to before it is looked for or looked in. Hidden characters (control characters, zero-width characters and the
+ * ones that change the reading direction) become the marks the page shows in their place (⟨RLO⟩, see shared/evidenceText.ts), so what a
+ * person selects on the page or types is found in the finding it was taken from, and a no-break space is a space. Applied to one value
+ * at a time: a line break between two values is not part of either.
  */
-export const foldText = (s: string): string => s.replace(INVISIBLE, '').replace(NBSP, ' ')
+export const foldText = (s: string): string => visibleText(s).replace(NBSP, ' ')
+
+/** The words of a search, each folded and in lower case. Any white space separates words. */
+export const searchTerms = (q: string): string[] =>
+  String(q ?? '')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((t) => foldText(t).toLowerCase())
 
 export type FilterText = { ok: true; text: string; parts: string[] } | { ok: false; error: string }
 
@@ -34,9 +42,9 @@ export type FilterText = { ok: true; text: string; parts: string[] } | { ok: fal
  * the list of filters is what hides findings. Case is kept for display; matching ignores it.
  */
 export function parseFilterText(raw: string): FilterText {
-  const pieces = foldText(String(raw ?? ''))
+  const pieces = String(raw ?? '')
     .split(SEPARATORS)
-    .map((p) => p.trim())
+    .map((p) => foldText(p).trim())
     .filter(Boolean)
   const usable = pieces.filter((p) => p.length >= MIN_PART_CHARS)
   if (usable.length === 0) return { ok: false, error: pieces.length > 0 ? `Use at least ${MIN_PART_CHARS} characters.` : 'There is no text to filter out.' }

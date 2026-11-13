@@ -50,24 +50,36 @@ export function formatShortDateTime(iso: string | undefined): string {
 export const plural = (n: number, one: string, many = `${one}s`) => `${formatCount(n)} ${n === 1 ? one : many}`
 
 /**
+ * Where a sequence of `n` pieces (characters) is cut to keep at most `max` of them with a "…" in the middle: how many pieces the head
+ * keeps and where the tail starts. The tail gets most of the room and starts at a path separator when one is near, because the end of a
+ * path names the object. Null when everything fits.
+ */
+export function middleCut(n: number, max: number, isSeparator: (i: number) => boolean): { head: number; tailStart: number } | null {
+  if (!Number.isFinite(max) || n <= max) return null
+  if (max <= 1) return { head: 0, tailStart: n }
+  const room = max - 1
+  const tailBudget = Math.max(1, Math.floor(room * 0.62))
+  let tailStart = n - tailBudget
+  let sep = -1
+  for (let k = 0; k < tailBudget; k++) {
+    if (isSeparator(tailStart + k)) {
+      sep = k
+      break
+    }
+  }
+  if (sep > 0 && sep < tailBudget - 4) tailStart += sep
+  const head = Math.max(0, room - (n - tailStart))
+  // Too narrow for both ends: favour the tail, which carries the identity of the object.
+  if (head < 6) return { head: 0, tailStart: n - room }
+  return { head, tailStart }
+}
+
+/**
  * Shorten a path to at most `max` characters by replacing its middle with an ellipsis.
  * The tail (file or last folders) is kept and starts at a separator when possible, so it stays readable;
  * the head keeps the beginning, which for archive objects is the archive name.
  */
 export function truncateMiddle(s: string, max: number): string {
-  if (!Number.isFinite(max) || s.length <= max) return s
-  if (max <= 1) return '…'
-  const room = max - 1
-  const tailBudget = Math.max(1, Math.floor(room * 0.62))
-  let tailStart = s.length - tailBudget
-  const sep = s.slice(tailStart).search(/[\\/]/)
-  if (sep > 0 && sep < tailBudget - 4) tailStart += sep
-  let tail = s.slice(tailStart)
-  let head = s.slice(0, Math.max(0, room - tail.length))
-  if (head.length < 6) {
-    // Too narrow for both ends: favour the tail, which carries the identity of the object.
-    tail = s.slice(s.length - room)
-    head = ''
-  }
-  return head + '…' + tail
+  const cut = middleCut(s.length, max, (i) => s[i] === '/' || s[i] === '\\')
+  return cut ? s.slice(0, cut.head) + '…' + s.slice(cut.tailStart) : s
 }
