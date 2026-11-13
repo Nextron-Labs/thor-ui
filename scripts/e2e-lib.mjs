@@ -232,13 +232,26 @@ export function assertClean(page, where) {
 /** Cancels any scan that is still active, waits for it to end, then closes the app. The app asks before quitting with scans running, which would block. */
 export async function closeApp(app, page) {
   try {
-    await page.evaluate(async () => {
-      const active = (await window.lab.runs()).filter((r) => ['Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state))
-      await Promise.all(active.map((r) => window.lab.cancel(r.config.id)))
-    })
-    await waitFor(async () => (await page.evaluate(() => window.lab.runs())).every((r) => !['Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state)), { timeout: 40000, interval: 500, label: 'scans to end' })
+    // Queued scans are cancelled first and on every round: a running scan that ends lets a queued one start in its place.
+    await waitFor(
+      async () =>
+        (await page.evaluate(async () => {
+          const active = (await window.lab.runs()).filter((r) => ['Queued', 'Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state))
+          for (const r of active.filter((r) => r.state === 'Queued')) await window.lab.cancel(r.config.id)
+          await Promise.all(active.filter((r) => r.state === 'Starting' || r.state === 'Running').map((r) => window.lab.cancel(r.config.id)))
+          return active.length
+        })) === 0,
+      { timeout: 40000, interval: 500, label: 'scans to end' }
+    )
   } catch {
     /* closing anyway */
   }
-  await app.close()
+  // With a scan still running the app asks before it quits, and nobody answers in a test: the close is bounded, then the app is ended.
+  // (The process is taken first: once close() has been called, Playwright no longer hands it out.)
+  const proc = app.process()
+  const closed = await Promise.race([app.close().then(() => true), sleep(15000).then(() => false)])
+  if (!closed) {
+    console.log('  (the app did not close within 15 s; it is ended)')
+    proc.kill('SIGKILL')
+  }
 }
