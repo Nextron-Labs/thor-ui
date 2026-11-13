@@ -30,7 +30,7 @@ const copyApp = (dest) => {
 const profileDirs = isMac
   ? ['Application Support', 'Caches', 'Logs', 'Saved Application State', 'Preferences'].map((d) => path.join(os.homedir(), 'Library', d))
   : [path.join(os.homedir(), '.config'), path.join(os.homedir(), '.cache')]
-const traces = () => profileDirs.flatMap((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((n) => /thor.?forensic|thor.?ui|nextron-systems\.thor/i.test(n)).map((n) => path.join(d, n)) : []))
+const traces = () => profileDirs.flatMap((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((n) => /thor.?forensic|thor.?(lab.?)?ui|nextron-systems\.thor/i.test(n)).map((n) => path.join(d, n)) : []))
 const tracesBefore = new Set(traces())
 
 const standIn = (dir) => {

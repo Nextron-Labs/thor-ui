@@ -5,6 +5,7 @@ import path from 'node:path'
 import { buildArgs } from '../src/main/args'
 import { applyProgress, markStale, parseProgress, ProgressReader } from '../src/main/progress'
 import type { ProgressInfo, RunConfig } from '../src/shared/types'
+import { tempDir } from './helpers/temp'
 
 // Real records captured from THOR 11.0.0-dev.260609 (--progress-output), paths sanitised.
 const sample = fs
@@ -80,7 +81,7 @@ describe('THOR progress records', () => {
 
 describe('ProgressReader', () => {
   it('follows a file that THOR appends to: delayed creation, partial record, garbage, blank separator lines', async () => {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'progress-')), 'progress.jsonl')
+    const file = path.join(tempDir('progress-'), 'progress.jsonl')
     const seen: number[] = []
     const r = new ProgressReader(file, (d) => seen.push(d.completed))
     await r.poll() // file does not exist yet

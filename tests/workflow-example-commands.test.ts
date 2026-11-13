@@ -95,7 +95,9 @@ describe.runIf(process.platform === 'darwin')('macOS: hdiutil', () => {
   }, SLOW_MS)
 })
 
-const linuxCanMount = process.platform === 'linux' && succeeds('sudo', ['-n', 'true']) && succeeds('mkfs.ext4', ['-V']) && succeeds('sfdisk', ['--version'])
+// These attach disk images with root or administrator rights: on CI's throwaway machines, and elsewhere only when asked for.
+const privileged = !!process.env.CI || process.env.THOR_UI_PRIVILEGED_TESTS === '1'
+const linuxCanMount = privileged && process.platform === 'linux' && succeeds('sudo', ['-n', 'true']) && succeeds('mkfs.ext4', ['-V']) && succeeds('sfdisk', ['--version'])
 
 describe.runIf(linuxCanMount)('Linux: losetup and mount', () => {
   const src = () => {
@@ -121,7 +123,7 @@ describe.runIf(linuxCanMount)('Linux: losetup and mount', () => {
   }, SLOW_MS)
 })
 
-const windowsAdmin = process.platform === 'win32' && succeeds('net', ['session'])
+const windowsAdmin = privileged && process.platform === 'win32' && succeeds('net', ['session'])
 
 describe.runIf(windowsAdmin)('Windows: Mount-DiskImage', () => {
   it('mounts a VHDX read-only and lets it go', async () => {

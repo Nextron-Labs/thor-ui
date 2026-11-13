@@ -9,8 +9,16 @@ export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '
 export const HOME = os.homedir()
 export const THOR_DIR = process.env.THOR_DIR ?? path.join(HOME, 'Downloads', 'thor-osx-11.0.0')
 const earlierResults = path.join(HOME, 'Documents', 'THOR Lab Results')
-// An earlier real scan to copy, when there is one; fixture-only scripts (and CI) run without it.
-export const REAL_RUN = process.env.REAL_RUN ?? path.join(earlierResults, (fs.existsSync(earlierResults) ? fs.readdirSync(earlierResults) : []).find((d) => d.startsWith('test_')) ?? '')
+/** The developer's earlier real scans, when there are any and they can be read (a sandbox or CI cannot): fixture-only scripts run without. */
+function earlierRealRun() {
+  try {
+    return path.join(earlierResults, fs.readdirSync(earlierResults).find((d) => d.startsWith('test_')) ?? '')
+  } catch {
+    return ''
+  }
+}
+// An earlier real scan to copy (REAL_RUN names one); it is only copied, never touched. Without one, scripts run on fixtures.
+export const REAL_RUN = process.env.REAL_RUN ?? earlierRealRun()
 
 export function makeSandbox({ seedRealRun = true, settings = {} } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-e2e-'))
@@ -33,12 +41,33 @@ export function makeSandbox({ seedRealRun = true, settings = {} } = {}) {
   return { base, user, results }
 }
 
+/** The simulated scanner of the unit tests: a Node script that behaves like THOR, with the live command channel. */
+export const FAKE_THOR = path.join(root, 'tests', 'helpers', 'fake-thor.cjs')
+
+/**
+ * A THOR folder whose THOR is `script` (the simulated scanner by default), on every platform: shell wrappers under THOR's program names
+ * on macOS and Linux, and on Windows, where a script cannot be started as a program, a stand-in file that the app (started by launch()
+ * below with THORLAB_STANDIN=1) starts with its own runtime; the format is that of src/main/standin.ts. A license file keeps the
+ * first-run setup dialog away.
+ */
+export function standInThorFolder(dir, script = FAKE_THOR, { env = {} } = {}) {
+  fs.mkdirSync(dir, { recursive: true })
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(dir, 'thor64.exe'), `thor-ui-test-stand-in\n${JSON.stringify({ script, env })}\n\n`)
+  } else {
+    const exports = Object.entries(env).map(([k, v]) => `export ${k}=${JSON.stringify(v)}\n`).join('')
+    for (const n of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(dir, n), `#!/bin/sh\n${exports}exec node ${JSON.stringify(script)} "$@"\n`, { mode: 0o755 })
+  }
+  fs.writeFileSync(path.join(dir, 'thor-lab-example.lic'), 'stand-in license file')
+  return dir
+}
+
 export async function launch(sb, { hidden = true, env = {} } = {}) {
   const app = await electron.launch({
     // Match the packaged smoke test on CI runners that restrict unprivileged user namespaces.
     args: [root, ...(process.platform === 'linux' && process.env.CI ? ['--no-sandbox'] : [])],
     cwd: root,
-    env: { ...process.env, THORLAB_USER_DATA: sb.user, ...(hidden ? { THORLAB_E2E_HIDDEN: '1' } : {}), ...env }
+    env: { ...process.env, THORLAB_USER_DATA: sb.user, THORLAB_STANDIN: '1', ...(hidden ? { THORLAB_E2E_HIDDEN: '1' } : {}), ...env }
   })
   const page = await app.firstWindow()
   page.errors = []
@@ -54,6 +83,23 @@ export async function launch(sb, { hidden = true, env = {} } = {}) {
   })
   await page.waitForSelector('.shell', { timeout: 20000 })
   return { app, page }
+}
+
+/** The size of the page and its visibility, as the page sees them. */
+const pageState = (page) => page.evaluate(() => `${window.innerWidth}x${window.innerHeight}, ${document.visibilityState}`)
+
+/**
+ * On the Linux CI runner the window is shown on the virtual display (xvfb), where nobody sees it. In a test window that is never shown,
+ * the message about a filter never opened there, and a smooth scroll to the New scan banner did not arrive, while both pass in a shown
+ * window. Animation frames ran in both (checked on CI), so the cause is something else about a window that was never shown. Elsewhere
+ * nothing changes.
+ */
+export async function showOnVirtualDisplay(app, page) {
+  if (process.platform !== 'linux' || !process.env.CI) return
+  const before = await pageState(page)
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.showInactive()))
+  await new Promise((r) => setTimeout(r, 300))
+  console.log(`  (window shown on the virtual display; page before: ${before}; now: ${await pageState(page)})`)
 }
 
 export const setSize = (app, w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [w, h]).then(() => new Promise((r) => setTimeout(r, 400)))
@@ -184,13 +230,26 @@ export function assertClean(page, where) {
 /** Cancels any scan that is still active, waits for it to end, then closes the app. The app asks before quitting with scans running, which would block. */
 export async function closeApp(app, page) {
   try {
-    await page.evaluate(async () => {
-      const active = (await window.lab.runs()).filter((r) => ['Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state))
-      await Promise.all(active.map((r) => window.lab.cancel(r.config.id)))
-    })
-    await waitFor(async () => (await page.evaluate(() => window.lab.runs())).every((r) => !['Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state)), { timeout: 40000, interval: 500, label: 'scans to end' })
+    // Queued scans are cancelled first and on every round: a running scan that ends lets a queued one start in its place.
+    await waitFor(
+      async () =>
+        (await page.evaluate(async () => {
+          const active = (await window.lab.runs()).filter((r) => ['Queued', 'Starting', 'Running', 'Finalizing', 'Cancelling'].includes(r.state))
+          for (const r of active.filter((r) => r.state === 'Queued')) await window.lab.cancel(r.config.id)
+          await Promise.all(active.filter((r) => r.state === 'Starting' || r.state === 'Running').map((r) => window.lab.cancel(r.config.id)))
+          return active.length
+        })) === 0,
+      { timeout: 40000, interval: 500, label: 'scans to end' }
+    )
   } catch {
     /* closing anyway */
   }
-  await app.close()
+  // With a scan still running the app asks before it quits, and nobody answers in a test: the close is bounded, then the app is ended.
+  // (The process is taken first: once close() has been called, Playwright no longer hands it out.)
+  const proc = app.process()
+  const closed = await Promise.race([app.close().then(() => true), sleep(15000).then(() => false)])
+  if (!closed) {
+    console.log('  (the app did not close within 15 s; it is ended)')
+    proc.kill('SIGKILL')
+  }
 }

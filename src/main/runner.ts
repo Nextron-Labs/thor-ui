@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -48,7 +48,7 @@ import { checkManifest, writeManifest } from './manifest'
 import { logArgOf, processExists, thorStillRuns } from './thorProcess'
 import { JsonlTailer } from './tailer'
 import { newId, readTriage, writeTriage } from './triage'
-import { commandLineProblem, findBinary, supportsCommandPipe, supportsProgressOutput } from './thor'
+import { commandLineProblem, findBinary, startThor, supportsCommandPipe, supportsProgressOutput } from './thor'
 import { literalEnv } from './thorEnv'
 import { elementName, entriesOf, snapshotFromProgress, snapshotFromStatus } from './workers'
 import { cpuCores, formatUsageLine, loadUsage, platformSampler, sampleIntervalMs, UsageHistory, type ProcessUsage, type UsageSampler } from './usage'
@@ -765,7 +765,7 @@ export class RunManager extends EventEmitter {
       else this.persist(h)
     })
     try {
-      child = spawn(bin, args, {
+      child = startThor(bin, args, {
         cwd: thorDir,
         stdio: ['ignore', 'pipe', 'pipe'],
         // The key and certificate for the command channel go to THOR in its environment, as the ThorCommand library does.

@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -67,6 +67,23 @@ export function isLite(thorDir: string, binary?: string): boolean {
   return /lite/i.test(path.basename(binary ?? ''))
 }
 
+export type ThorLauncher = (bin: string, args: string[], options: SpawnOptions) => ChildProcess
+const directLaunch: ThorLauncher = (bin, args, options) => spawn(bin, args, options)
+let launcher: ThorLauncher = directLaunch
+
+/**
+ * Starts THOR: a scan, or a short check (version, license, flags). Every start goes through here so that tests can put a stand-in in its
+ * place on every platform: Windows cannot start a script file as a program, so a stand-in written as a script needs node to start it.
+ */
+export function startThor(bin: string, args: string[], options: SpawnOptions): ChildProcess {
+  return launcher(bin, args, options)
+}
+
+/** For tests only: replaces how THOR is started (see tests/helpers/standin-thor.ts). Without an argument, THOR is started directly again. */
+export function setThorLauncher(next?: ThorLauncher) {
+  launcher = next ?? directLaunch
+}
+
 /** Short-lived helper runs (version, license check). Stopped when the app quits so none is left behind. */
 const helpers = new Set<ChildProcess>()
 export function killHelpers() {
@@ -76,7 +93,7 @@ export function killHelpers() {
 function capture(bin: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
     let out = ''
-    const c = spawn(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+    const c = startThor(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }) as ChildProcess & { stdout: NodeJS.ReadableStream; stderr: NodeJS.ReadableStream }
     helpers.add(c)
     c.once('close', () => helpers.delete(c))
     const t = setTimeout(() => c.kill(), timeoutMs)

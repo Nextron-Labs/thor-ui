@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { RunManager } from '../src/main/runner'
 import type { RunConfig, Settings } from '../src/shared/types'
+import { standInThor } from './helpers/standin-thor'
+import { tempDir } from './helpers/temp'
 
 // SIMULATED scanner (tests/helpers/fake-thor.cjs, POSIX only) standing for the FIRST version of the command channel, which the
 // application recognises by the variable names inside the executable (here: a marker comment in the wrapper script): THOR dials in
@@ -12,8 +14,8 @@ const FAKE = path.join(__dirname, 'helpers', 'fake-thor.cjs')
 
 const managers: RunManager[] = []
 function setup(over: Partial<Settings> = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-listen-'))
-  for (const name of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(dir, name), `#!/bin/sh\n# ENVPASS_KEY ENVPASS_CERT: the first version of the command channel\nexec node ${JSON.stringify(FAKE)} "$@"\n`, { mode: 0o755 })
+  const dir = tempDir('fake-thor-listen-')
+  standInThor(dir, FAKE, { text: 'ENVPASS_KEY ENVPASS_CERT: the first version of the command channel' })
   const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false, ...over }
   const mgr = new RunManager(() => settings, { cores: 8 })
   managers.push(mgr)
@@ -49,7 +51,7 @@ afterEach(async () => {
   delete process.env.FAKE_TASKS
 })
 
-describe.skipIf(process.platform === 'win32')('RunManager with the first version of the command channel (simulated scanner)', () => {
+describe('RunManager with the first version of the command channel (simulated scanner)', () => {
   it('listens on the socket itself, which THOR dials, and sets the CPU limit over it', async () => {
     process.env.FAKE_MS = '4000'
     const { dir, mgr } = setup({ threadBudget: 4 })

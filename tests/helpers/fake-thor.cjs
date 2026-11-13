@@ -14,6 +14,10 @@ const path = require('node:path')
 const { startFakeThorCommand, startFakeThorServer } = require('./fake-command-server.cjs')
 
 const args = process.argv.slice(2)
+// The license check runs in a folder of its own (thorlab-probe-*) and ends at once, whatever FAKE_MS says about the scan.
+if (args.some((a) => a.includes('thorlab-probe-'))) process.env.FAKE_MS = '50'
+// FAKE_CALLS: a file that gets one line per start, with the arguments (tests count how often THOR was asked).
+if (process.env.FAKE_CALLS) require('node:fs').appendFileSync(process.env.FAKE_CALLS, args.join(' ') + '\n')
 const has = (f) => args.includes(f)
 const val = (f) => (args.includes(f) ? args[args.indexOf(f) + 1] : undefined)
 

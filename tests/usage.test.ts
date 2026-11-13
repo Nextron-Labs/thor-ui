@@ -19,6 +19,7 @@ import {
   UsageHistory
 } from '../src/main/usage'
 import type { UsagePoint } from '../src/shared/types'
+import { tempDir } from './helpers/temp'
 
 describe('reading process tables', () => {
   it('reads the CPU time formats of ps (macOS lets the minutes pass 59) and PowerShell', () => {
@@ -111,14 +112,14 @@ describe('usage history', () => {
   })
 
   it('loads the samples of a scan from its file, including after an interrupted write', () => {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'usage-')), 'usage.jsonl')
+    const file = path.join(tempDir('usage-'), 'usage.jsonl')
     fs.writeFileSync(file, [formatUsageLine({ t: 1, mem: 10 }), formatUsageLine({ t: 2, mem: 20, cpu: 1.5 }), '{"t":3,"m":3'].join('\n'))
     expect(loadUsage(file).map((p) => p.mem)).toEqual([10, 20])
     expect(loadUsage(path.join(path.dirname(file), 'missing.jsonl'))).toEqual([])
   })
 })
 
-describe.skipIf(process.platform === 'win32')('measuring real processes', () => {
+describe('measuring real processes', () => {
   it('measures this process: CPU time grows with work, memory is plausible', async () => {
     const sample = platformSampler()
     const a = (await sample([process.pid])).get(process.pid)!
@@ -130,7 +131,8 @@ describe.skipIf(process.platform === 'win32')('measuring real processes', () => 
     expect(b.cpuSeconds).toBeGreaterThan(a.cpuSeconds)
   })
 
-  it('includes the processes a scan starts and reports a process that is gone as absent', async () => {
+  // A shell and its children: POSIX only.
+  it.skipIf(process.platform === 'win32')('includes the processes a scan starts and reports a process that is gone as absent', async () => {
     // Its own process group, so the cleanup ends exactly the processes this test started.
     const child = spawn('sh', ['-c', 'sleep 5 & sleep 5'], { stdio: 'ignore', detached: true })
     try {

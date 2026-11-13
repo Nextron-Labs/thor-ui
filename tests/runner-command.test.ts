@@ -5,6 +5,8 @@ import path from 'node:path'
 import { RunManager } from '../src/main/runner'
 import type { UsageSampler } from '../src/main/usage'
 import type { RunConfig, Settings } from '../src/shared/types'
+import { standInThor } from './helpers/standin-thor'
+import { tempDir } from './helpers/temp'
 
 // SIMULATED scanner (tests/helpers/fake-thor.cjs, POSIX only): it plays THOR's side of the command channel and records every command
 // it receives. These scans run against the second version of the channel (THOR listens, the application dials in), which is what the
@@ -14,8 +16,8 @@ const FAKE = path.join(__dirname, 'helpers', 'fake-thor.cjs')
 
 const managers: RunManager[] = []
 function setup(over: Partial<Settings> = {}, opts: ConstructorParameters<typeof RunManager>[1] = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-cmd-'))
-  for (const name of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(dir, name), `#!/bin/sh\nexec node ${JSON.stringify(FAKE)} "$@"\n`, { mode: 0o755 })
+  const dir = tempDir('fake-thor-cmd-')
+  standInThor(dir, FAKE)
   const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false, ...over }
   const mgr = new RunManager(() => settings, { cores: 8, ...opts })
   managers.push(mgr)
@@ -54,7 +56,7 @@ afterEach(async () => {
   delete process.env.FAKE_TASKS
 })
 
-describe.skipIf(process.platform === 'win32')('RunManager with the live command channel (simulated scanner)', () => {
+describe('RunManager with the live command channel (simulated scanner)', () => {
   it('starts THOR with the CPU limit its budget stands for and the pipe to call back on, then confirms the limit over the channel', async () => {
     process.env.FAKE_MS = '4000'
     const { dir, mgr } = setup({ threadBudget: 4 }) // 4 of 8 cores
@@ -65,7 +67,9 @@ describe.skipIf(process.platform === 'win32')('RunManager with the live command 
     expect(after(a, '--threads')).toBe('4')
     const pipe = after(a, '--command-pipe')
     expect(pipe).toBe(mgr.get('a')!.launch!.commandPipe)
-    expect(path.basename(pipe)).toMatch(/\.sock$/)
+    // A Unix socket in a private folder, a named pipe on Windows.
+    if (process.platform === 'win32') expect(pipe).toMatch(/^\\\\\.\\pipe\\thorlab-/)
+    else expect(path.basename(pipe)).toMatch(/\.sock$/)
     expect(mgr.command('a')).toContain(`--command-pipe ${pipe}`)
     expect(mgr.command('a')).toContain('--cpu-limit 50')
     await until(() => calls(dir, 'a').some((c) => c.method === 'SetCPULimit'))
@@ -167,11 +171,12 @@ describe.skipIf(process.platform === 'win32')('RunManager with the live command 
     mgr.enqueue(cfg(dir, 'a'))
     await until(() => fs.existsSync(path.join(dir, 'a', 'args.json')))
     const pipe = mgr.get('a')!.launch!.commandPipe!
-    // THOR makes the socket in the private folder (this fake never does); the folder is there while the scan runs
-    expect(fs.existsSync(path.dirname(pipe))).toBe(true)
+    // THOR makes the socket in the private folder (this fake never does); the folder is there while the scan runs. Windows: a named pipe, no folder.
+    const posix = process.platform !== 'win32'
+    if (posix) expect(fs.existsSync(path.dirname(pipe))).toBe(true)
     await until(() => mgr.get('a')!.state.startsWith('Completed'))
     expect(mgr.get('a')!.resources!.control).toBe('none')
-    expect(fs.existsSync(path.dirname(pipe))).toBe(false)
+    if (posix) expect(fs.existsSync(path.dirname(pipe))).toBe(false)
   })
 
   it('does not lose the scan when THOR ends the connection by exiting (Stop over the channel)', async () => {
@@ -186,7 +191,7 @@ describe.skipIf(process.platform === 'win32')('RunManager with the live command 
   })
 })
 
-describe.skipIf(process.platform === 'win32')('CPU and memory of a scan (simulated scanner, scripted measurements)', () => {
+describe('CPU and memory of a scan (simulated scanner, scripted measurements)', () => {
   // A scripted sampler: 2 cores' worth of CPU per second, and memory that climbs to a peak and falls back.
   const mem = [100, 400, 900, 600, 300]
   function scripted(): UsageSampler {
@@ -258,7 +263,7 @@ describe.skipIf(process.platform === 'win32')('CPU and memory of a scan (simulat
   })
 })
 
-describe.skipIf(process.platform === 'win32')('Skipping an element a worker is stuck on (simulated scanner)', () => {
+describe('Skipping an element a worker is stuck on (simulated scanner)', () => {
   const file = (p: string, extra: object = {}) => ({ type: 'file', path: p, exists: 'yes', ...extra })
   const now = Math.floor(Date.now() / 1000)
   // Two workers: one on an archive entry that has been running for 20 minutes (stuck), one on a fresh file.

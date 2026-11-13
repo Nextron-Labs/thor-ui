@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { RunManager } from '../src/main/runner'
 import type { RunConfig, RunState, Settings } from '../src/shared/types'
+import { standInThorFromSource } from './helpers/standin-thor'
 
 const temps: string[] = []
 afterEach(() => {
@@ -125,12 +126,12 @@ describe('deleting a scan', () => {
 })
 
 // SIMULATED scanner (posix only): a script that answers --version and otherwise waits, so a scan stays queued or running for the test.
-describe.skipIf(process.platform === 'win32')('a scan that has not ended', () => {
+describe('a scan that has not ended', () => {
   it('can be neither archived nor deleted', async () => {
     const thorDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thor-archive-bin-'))
     temps.push(thorDir)
-    const script = '#!/bin/sh\nfor a in "$@"; do [ "$a" = "--version" ] && { echo "THOR 11.0.0-fake"; exit 0; }; done\nsleep 3\n'
-    for (const n of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(thorDir, n), script, { mode: 0o755 })
+    // A THOR that answers its version and otherwise takes three seconds.
+    standInThorFromSource(thorDir, "if (process.argv.includes('--version')) { console.log('THOR 11.0.0-fake'); process.exit(0) }\nsetTimeout(() => {}, 3000)\n")
     const settings: Settings = { thorDir, resultsDir: thorDir, maxConcurrent: 1, threadBudget: 1, auditTrail: false }
     const manager = new RunManager(() => settings, { command: false })
     const cfg = (id: string): RunConfig => ({ id, sourceHostname: 'H', evidenceLabel: 'H', roots: [{ path: thorDir }], mappings: [], targetOs: 'auto', threads: 1, excludePaths: [], auditTrail: false, outputDir: path.join(thorDir, id), createdAt: new Date().toISOString() })

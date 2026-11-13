@@ -5,11 +5,13 @@ import path from 'node:path'
 import { Writable } from 'node:stream'
 import { RunManager } from '../src/main/runner'
 import type { RunConfig, Settings } from '../src/shared/types'
+import { standInThor } from './helpers/standin-thor'
 
 const dirs: string[] = []
 const managers: RunManager[] = []
+// Generous: several megabytes go through the pipes of a stand-in started by node, which takes longer on a busy Windows runner.
 const until = async (f: () => boolean) => {
-  const deadline = Date.now() + 4000
+  const deadline = Date.now() + 15000
   while (!f()) {
     if (Date.now() > deadline) throw new Error('scan did not finish')
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -33,9 +35,7 @@ function write() {
   process.stdout.write(chunk, () => process.stderr.write(chunk, write));
 }
 write();`)
-  for (const binary of ['thor-macosx', 'thor-linux-64']) {
-    fs.writeFileSync(path.join(dir, binary), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`, { mode: 0o755 })
-  }
+  standInThor(dir, script)
   const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 1, threadBudget: 1, auditTrail: false }
   const manager = new RunManager(() => settings, { command: false, sampler: async () => new Map() })
   managers.push(manager)
@@ -52,7 +52,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
 })
 
-describe.skipIf(process.platform === 'win32')('process output failures', () => {
+describe('process output failures', () => {
   it('records an open failure, drains both pipes and releases the queue slot', async () => {
     const { dir, manager, config } = fixture()
     fs.mkdirSync(path.join(dir, 'bad', 'process-output.txt'), { recursive: true })
@@ -93,7 +93,7 @@ describe.skipIf(process.platform === 'win32')('process output failures', () => {
       }) as fs.WriteStream
     })
     manager.enqueue(config('flush'))
-    await until(() => manager.get('flush')?.state === 'Completed')
+    // Completed, and Completed with issues once the late flush error has arrived (the first can be too short to be seen).
     await until(() => manager.get('flush')?.state === 'Completed with issues')
     const restored = new RunManager(() => ({ thorDir: dir, resultsDir: dir, maxConcurrent: 1, threadBudget: 1, auditTrail: false }))
     await restored.restore([path.join(dir, 'flush')])

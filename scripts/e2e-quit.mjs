@@ -6,22 +6,15 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { launch, makeSandbox, sleep, waitFor } from './e2e-lib.mjs'
+import { launch, makeSandbox, sleep, standInThorFolder, waitFor } from './e2e-lib.mjs'
 
 const check = (cond, what) => {
   if (!cond) throw new Error(`FAILED: ${what}`)
   console.log(`  ok  ${what}`)
 }
 
-const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tests', 'helpers', 'fake-thor.cjs')
 const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: '', threadBudget: 2, maxConcurrent: 1 } })
-const fakeDir = path.join(sb.base, 'simthor')
-fs.mkdirSync(fakeDir)
-// The license check runs in a folder of its own (thorlab-probe-*) and ends at once; the scan runs for a minute unless it is stopped.
-const wrapper = `#!/bin/sh\ncase "$*" in\n  *thorlab-probe-*) FAKE_MS=50 exec node ${JSON.stringify(fake)} "$@" ;;\nesac\nexec node ${JSON.stringify(fake)} "$@"\n`
-for (const n of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(fakeDir, n), wrapper, { mode: 0o755 })
-fs.writeFileSync(path.join(fakeDir, 'thor-lab-example.lic'), 'stand-in license file') // without one the first-run setup dialog opens
+const fakeDir = standInThorFolder(path.join(sb.base, 'simthor'))
 fs.writeFileSync(path.join(sb.user, 'settings.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(sb.user, 'settings.json'), 'utf8')), thorDir: fakeDir }))
 const evidence = path.join(sb.base, 'evidence')
 fs.mkdirSync(evidence)
@@ -79,7 +72,8 @@ try {
   const out = path.join(sb.results, fs.readdirSync(sb.results).find((d) => d.startsWith('WKS-QUIT_')))
   const manifest = JSON.parse(fs.readFileSync(path.join(out, 'run.json'), 'utf8'))
   check(manifest.state === 'Cancelled', `the scan is recorded as Cancelled (${manifest.state})`)
-  check(fs.readFileSync(path.join(out, 'thor.jsonl'), 'utf8').includes('"SignalHandler"'), 'THOR was told to stop (it logged the signal)')
+  // SIGINT on macOS and Linux, Stop over the command channel on Windows (which has no such signal for a child process).
+  check(/"SignalHandler"|Stop requested via command pipe/.test(fs.readFileSync(path.join(out, 'thor.jsonl'), 'utf8')), 'THOR was told to stop (it logged the signal or the Stop)')
   ok = true
 } catch (e) {
   console.error(e.message)

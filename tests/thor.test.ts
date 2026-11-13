@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { findBinary, findThorUtil, getThorInfo, importLicenseFile, isLite, knownLicense, licenseProbe, parseManifest, probeLicenses } from '../src/main/thor'
+import { standInThor, win } from './helpers/standin-thor'
 
 // docs/manifest.yml of the THOR 11.0.0-rc.1 packages for macOS (the Lite one says `lite: true`).
 const LITE_MANIFEST = `version: 11.0.0-rc.1
@@ -74,11 +75,14 @@ describe('thor-util', () => {
 const dirs: string[] = []
 const FAKE = path.join(__dirname, 'helpers', 'fake-license-thor.cjs')
 
+/** The Windows name of a program in the tests below (findBinary looks for the names of the platform it runs on). */
+const onThisPlatform = (name: string) => (win ? ({ 'thor-macosx': 'thor64.exe', 'thor-lite-macosx': 'thor-lite64.exe', 'thor-lite-linux-64': 'thor-lite64.exe' }[name] ?? name) : name)
+
 /** A THOR folder whose executable is the license simulation, with a license file and optionally a manifest. */
 function folder(opts: { exe?: string; manifest?: string; license?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-lic-'))
   dirs.push(dir)
-  fs.writeFileSync(path.join(dir, opts.exe ?? 'thor-macosx'), `#!/bin/sh\nexec node ${JSON.stringify(FAKE)} "$@"\n`, { mode: 0o755 })
+  standInThor(dir, FAKE, { names: [onThisPlatform(opts.exe ?? 'thor-macosx')] })
   if (opts.manifest) {
     fs.mkdirSync(path.join(dir, 'docs'))
     fs.writeFileSync(path.join(dir, 'docs', 'manifest.yml'), opts.manifest)
@@ -106,6 +110,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
 })
 
+// The names of THOR on macOS and Linux; findBinary looks for those of the platform it runs on.
 describe.skipIf(process.platform === 'win32')('finding THOR', () => {
   it('finds the executable named in the manifest, and the Lite names without one', () => {
     const lite = folder({ exe: 'thor-lite-macosx', manifest: LITE_MANIFEST })
@@ -135,7 +140,7 @@ describe.skipIf(process.platform === 'win32')('finding THOR', () => {
   })
 })
 
-describe.skipIf(process.platform === 'win32')('asking THOR what the license covers', () => {
+describe('asking THOR what the license covers', () => {
   it.each([
     ['startup-error', /Signature database could not be opened/],
     ['error-finish', /Signature database could not be opened/],
@@ -231,7 +236,7 @@ describe.skipIf(process.platform === 'win32')('asking THOR what the license cove
   })
 })
 
-describe.skipIf(process.platform === 'win32')('the license answer is kept', () => {
+describe('the license answer is kept', () => {
   it('asks THOR once per executable and set of license files', async () => {
     license('lite')
     const dir = folder()
@@ -272,7 +277,7 @@ describe.skipIf(process.platform === 'win32')('the license answer is kept', () =
   })
 })
 
-describe.skipIf(process.platform === 'win32')('information about the THOR folder', () => {
+describe('information about the THOR folder', () => {
   it('reports the edition, the mode and what the license covers', async () => {
     license('lite')
     const dir = folder({ exe: 'thor-lite-macosx', manifest: LITE_MANIFEST })

@@ -5,6 +5,7 @@ import path from 'node:path'
 import { RunManager } from '../src/main/runner'
 import { checkCustomFlags, commandLineProblem } from '../src/main/thor'
 import type { RunConfig, Settings } from '../src/shared/types'
+import { standInThor, win } from './helpers/standin-thor'
 
 // What THOR prints when it does not accept its flags, as THOR 11.0.0-rc.2 printed it (shortened: the real output lists every flag first).
 const USAGE_ERROR = `
@@ -48,16 +49,14 @@ describe('what THOR says about flags it does not accept', () => {
 
 const FAKE = path.join(__dirname, 'helpers', 'fake-thor.cjs')
 const dirs: string[] = []
+const PROGRAM = win ? 'thor64.exe' : 'thor-macosx'
 const callsFile = () => path.join(os.tmpdir(), `fake-flags-calls-${process.pid}.log`)
 
 /** A THOR folder whose program is the stand-in; every start is noted in a file, so that the tests can count how often THOR was asked. */
 function folder(opts: { executable?: boolean; noProgram?: boolean } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-flags-'))
   dirs.push(dir)
-  if (!opts.noProgram) {
-    const script = `#!/bin/sh\necho "$@" >> ${JSON.stringify(callsFile())}\nexec node ${JSON.stringify(FAKE)} "$@"\n`
-    fs.writeFileSync(path.join(dir, 'thor-macosx'), script, { mode: opts.executable === false ? 0o644 : 0o755 })
-  }
+  if (!opts.noProgram) standInThor(dir, FAKE, { names: [PROGRAM], env: { FAKE_CALLS: callsFile() }, mode: opts.executable === false ? 0o644 : 0o755 })
   return dir
 }
 const calls = () => {
@@ -74,7 +73,7 @@ afterEach(() => {
   for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true })
 })
 
-describe.skipIf(process.platform === 'win32')('asking THOR whether it accepts custom flags', () => {
+describe('asking THOR whether it accepts custom flags', () => {
   it('has THOR read them with --version in front, and says they are fine when it prints its version', async () => {
     const dir = folder()
     expect(await checkCustomFlags(dir, ['--low-priority', '--timeout', '24'])).toEqual({ status: 'ok' })
@@ -113,7 +112,7 @@ describe.skipIf(process.platform === 'win32')('asking THOR whether it accepts cu
     expect(calls()).toHaveLength(2)
     // thor-util upgrade replaces the program: the answer about the old one says nothing about it.
     const later = new Date(Date.now() + 60_000)
-    fs.utimesSync(path.join(dir, 'thor-macosx'), later, later)
+    fs.utimesSync(path.join(dir, PROGRAM), later, later)
     await checkCustomFlags(dir, ['--low-priority'])
     expect(calls()).toHaveLength(3)
   })
@@ -124,7 +123,7 @@ describe.skipIf(process.platform === 'win32')('asking THOR whether it accepts cu
     expect((await checkCustomFlags(dir, ['--new-in-thor-12'])).status).toBe('rejected')
     delete process.env.FAKE_BAD_FLAGS // the upgraded program knows the flag
     const later = new Date(Date.now() + 60_000)
-    fs.utimesSync(path.join(dir, 'thor-macosx'), later, later)
+    fs.utimesSync(path.join(dir, PROGRAM), later, later)
     expect((await checkCustomFlags(dir, ['--new-in-thor-12'])).status).toBe('ok')
   })
 
@@ -133,7 +132,8 @@ describe.skipIf(process.platform === 'win32')('asking THOR whether it accepts cu
     expect(calls()).toEqual([])
   })
 
-  it('says it could not ask when THOR cannot be started, and asks again next time', async () => {
+  // A program file without the execute permission: Windows has no such permission.
+  it.skipIf(win)('says it could not ask when THOR cannot be started, and asks again next time', async () => {
     const dir = folder({ executable: false })
     const first = await checkCustomFlags(dir, ['--low-priority'])
     expect(first.status).toBe('unchecked')
@@ -148,7 +148,7 @@ const managers: RunManager[] = []
 function runner(over: Partial<Settings> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-run-flags-'))
   dirs.push(dir)
-  for (const name of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(dir, name), `#!/bin/sh\nexec node ${JSON.stringify(FAKE)} "$@"\n`, { mode: 0o755 })
+  standInThor(dir, FAKE)
   const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false, ...over }
   const mgr = new RunManager(() => settings, { cores: 8, command: false })
   managers.push(mgr)
@@ -175,7 +175,7 @@ afterEach(async () => {
   }
 })
 
-describe.skipIf(process.platform === 'win32')('a scan with custom flags (simulated scanner)', () => {
+describe('a scan with custom flags (simulated scanner)', () => {
   it('starts THOR with the flags at the end of its command line, and shows them in the command', async () => {
     process.env.FAKE_MS = '300'
     const { dir, mgr } = runner()
@@ -183,7 +183,8 @@ describe.skipIf(process.platform === 'win32')('a scan with custom flags (simulat
     await finished(mgr, 'a')
     const given = argsOf(dir, 'a')
     expect(given.slice(-4)).toEqual(['--silent', '--low-priority', '--stats-csv', '/tmp/a b/stats.csv'])
-    expect(mgr.command('a')).toMatch(/--silent --low-priority --stats-csv '\/tmp\/a b\/stats\.csv'$/)
+    // Quoted for a shell on macOS and Linux, for a Windows command line on Windows.
+    expect(mgr.command('a')).toMatch(win ? /--silent --low-priority --stats-csv "\/tmp\/a b\/stats\.csv"$/ : /--silent --low-priority --stats-csv '\/tmp\/a b\/stats\.csv'$/)
     expect(mgr.get('a')!.state).toBe('Completed')
   })
 

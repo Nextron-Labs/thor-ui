@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { APP_TOKEN, appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, isTranslocated, toStoredPath, unwritableMessage } from '../src/main/paths'
+import { tempDir } from './helpers/temp'
 
 describe('where "beside the app" is', () => {
   it('Windows portable exe: the launcher reports the real folder (the exe itself runs from a temp folder)', () => {
@@ -33,13 +34,13 @@ describe('where "beside the app" is', () => {
 
 describe('writable check', () => {
   it('creates the folder and reports success', () => {
-    const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'portable-')), 'ThorLabData')
+    const dir = path.join(tempDir('portable-'), 'ThorLabData')
     expect(ensureWritableDir(dir)).toEqual({ ok: true })
     expect(fs.existsSync(dir)).toBe(true)
     expect(fs.readdirSync(dir)).toEqual([]) // the probe file is removed again
   })
   it('reports a clear failure for a location that cannot be written', () => {
-    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'portable-')), 'afile')
+    const file = path.join(tempDir('portable-'), 'afile')
     fs.writeFileSync(file, 'x')
     const r = ensureWritableDir(path.join(file, 'ThorLabData')) // a folder below a file cannot exist
     expect(r.ok).toBe(false)
@@ -81,7 +82,7 @@ describe('paths saved relative to the application folder', () => {
 
 describe('free disk space', () => {
   it('reports the space where a folder is, also for a results folder that does not exist yet', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'free-'))
+    const dir = tempDir('free-')
     const here = await freeSpace(dir)
     expect(here).toBeGreaterThan(0)
     const later = await freeSpace(path.join(dir, 'THOR Lab Results', 'not', 'yet'))

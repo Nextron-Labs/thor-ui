@@ -4,6 +4,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { RunManager } from '../src/main/runner'
 import type { RunConfig, Settings } from '../src/shared/types'
+import { standInThor } from './helpers/standin-thor'
+import { tempDir } from './helpers/temp'
 
 // SIMULATED scanner (tests/helpers/fake-thor.cjs, POSIX only): it writes the findings it is given one after the other while the scan runs.
 // What is checked is what this application does with decisions about findings while a scan is still reporting them.
@@ -11,8 +13,8 @@ const FAKE = path.join(__dirname, 'helpers', 'fake-thor.cjs')
 
 const managers: RunManager[] = []
 function setup() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-triage-'))
-  for (const name of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(dir, name), `#!/bin/sh\nexec node ${JSON.stringify(FAKE)} "$@"\n`, { mode: 0o755 })
+  const dir = tempDir('fake-thor-triage-')
+  standInThor(dir, FAKE)
   const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false }
   const mgr = new RunManager(() => settings, { cores: 8, command: false })
   managers.push(mgr)
@@ -48,7 +50,7 @@ afterEach(async () => {
   for (const k of ['FAKE_MS', 'FAKE_FINDINGS', 'FAKE_FINDING_MS']) delete process.env[k]
 })
 
-describe.skipIf(process.platform === 'win32')('decisions about the findings of a scan that is still running (simulated scanner)', () => {
+describe('decisions about the findings of a scan that is still running (simulated scanner)', () => {
   it('hides the findings that arrive after the filter was set, keeps a mark on the finding it was set on, and saves both with the scan', async () => {
     process.env.FAKE_FINDINGS = JSON.stringify(Array.from({ length: 16 }, (_, i) => finding(i, i % 2 === 0 ? 'Vendor' : 'Other')))
     process.env.FAKE_FINDING_MS = '120'
