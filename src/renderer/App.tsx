@@ -1,7 +1,9 @@
-import { Plus } from 'lucide-react'
+import { LoaderCircle, Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { BetaBadge, WORKFLOWS_BETA } from './ui/Badges'
+import { formatCount } from '../shared/format'
 import { Banner } from './ui/Banner'
+import { Ic } from './ui/Ic'
 import { Button, LinkButton } from './ui/Button'
 import { ErrorBoundary } from './ui/ErrorBoundary'
 import { SetupDialog } from './ui/SetupDialog'
@@ -20,7 +22,7 @@ import { WorkflowsPage } from './pages/WorkflowsPage'
 function Shell() {
   const route = useRoute()
   useEffect(() => window.lab.onOpenRun(id => navigate({ name: 'run', id, tab: 'findings' })), [])
-  const { loaded, loadError, retryLoad, settingsProblem, dismissSettingsProblem, runs, settings, scanner } = useLab()
+  const { loaded, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner } = useLab()
   const main = useRef<HTMLElement>(null)
   // Decided once, when the app has loaded, and then only closed by the person: importing a license must not make it vanish before
   // they have seen whether THOR accepted it.
@@ -61,7 +63,7 @@ function Shell() {
   // Settings has the same controls, so the dialog is not shown over it.
   const showSetup = setup === 'open' && route.name !== 'settings'
   return (
-    <div className={`shell ${settingsProblem ? 'shell--notice' : ''}`}>
+    <div className={`shell ${settingsProblem ? 'shell--notice' : ''}`} aria-busy={restoring || undefined}>
       <button className="skip" onClick={() => main.current?.focus()}>
         Skip to content
       </button>
@@ -105,6 +107,16 @@ function Shell() {
         </div>
       )}
       <main className={`main ${route.name === 'run' || route.name === 'workflow' ? 'main--fill' : ''}`} id="main" tabIndex={-1} ref={main}>
+        {restoring ? (
+          <div className="page restoring" role="status">
+            <Ic as={LoaderCircle} className="spinner" size={20} />
+            <span>
+              Loading earlier scans
+              {restoreProgress && restoreProgress.total > 0 ? ` (${formatCount(restoreProgress.done)} of ${formatCount(restoreProgress.total)})` : ''}…
+            </span>
+            <span className="muted">Each scan’s log is read again; running scans go on meanwhile.</span>
+          </div>
+        ) : (
         <ErrorBoundary resetKey={JSON.stringify(route)} label="This page">
           {route.name === 'scans' && <ScansPage workflowRun={route.workflowRun} />}
           {route.name === 'workflows' && <WorkflowsPage />}
@@ -115,6 +127,7 @@ function Shell() {
           {route.name === 'settings' && <SettingsPage />}
           {route.name === 'run' && <RunPage key={route.id} id={route.id} tab={route.tab} finding={route.finding} findingKey={route.findingKey} />}
         </ErrorBoundary>
+        )}
       </main>
       {showSetup && <SetupDialog onClose={() => setSetup('closed')} />}
     </div>

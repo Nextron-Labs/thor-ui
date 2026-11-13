@@ -123,6 +123,8 @@ const capabilities = (): Capabilities => ({
   electron: process.versions.electron,
   platform: `${process.platform} ${process.arch}`,
   settingsProblem: settingsState.problem,
+  restoring,
+  restoreProgress,
   logFile: logFile()
 })
 
@@ -190,6 +192,9 @@ const real = (p: string) => {
 }
 
 let win: BrowserWindow | null = null
+/** The scans and workflow runs of the results folder are still being read (see restoreAll), and how far that has got. */
+let restoring = true
+let restoreProgress = { done: 0, total: 0 }
 let runs: RunManager
 let workflows: WorkflowEngine | undefined
 
@@ -330,7 +335,7 @@ async function createWindow() {
   else await win.loadFile(path.join(__dirname, '../renderer/index.html'), splash ? { query: { splash: '1' } } : undefined)
 }
 
-function restoreRuns() {
+function restoreRuns(onProgress?: (done: number, total: number) => void) {
   const dirs: string[] = []
   try {
     for (const d of fs.readdirSync(settings.resultsDir)) {
@@ -340,7 +345,7 @@ function restoreRuns() {
   } catch {
     /* results dir not created yet */
   }
-  return runs.restore(dirs)
+  return runs.restore(dirs, onProgress)
 }
 
 /** The page this application loads: its own file, or in development the dev server that ELECTRON_RENDERER_URL names. */
@@ -402,35 +407,52 @@ app.whenReady().then(async () => {
   // While thor-util replaces files in the THOR folder, queued scans wait (the check before a scan is created says so as well).
   runs = new RunManager(() => settings, { command: process.env.THORLAB_NO_COMMAND !== '1', folderBusy: utilRunning })
   runs.on('update', (s) => send('runs:update', s))
-  try {
-    await restoreRuns()
-  } catch (e: any) {
-    // Every scan folder is checked on its own (see RunManager.restore); this is for what nobody expected. The window opens regardless.
-    log('error', 'Earlier scans could not be listed', e)
-    dialog.showErrorBox('Earlier scans could not be listed', String(e?.message ?? e))
-  }
-  const unreadable = runs.unreadable()
-  log(unreadable.length ? 'warn' : 'info', `Listed ${plural(runs.list().length, 'scan')} from ${settings.resultsDir}${unreadable.length ? `; ${plural(unreadable.length, 'scan folder')} could not be listed` : ''}`, unreadable.length ? unreadable : undefined)
-  if (settingsState.problem) log('warn', `settings.json: ${settingsState.problem}`)
-  // Each change of a scan's state goes into the log from here on (the scan's own folder has the details).
-  const states = new Map(runs.list().map((r) => [r.config.id, r.state as string]))
-  runs.on('update', (s) => {
-    if (states.get(s.config.id) === s.state) return
-    states.set(s.config.id, s.state)
-    log(s.state === 'Failed' ? 'warn' : 'info', `Scan ${s.config.id} ${s.state}${s.issueErrors ? ` (${plural(s.issueErrors, 'error issue')})` : ''}`, s.state === 'Queued' ? { folder: s.config.outputDir } : undefined)
-  })
-  // Workflows after the scans: a scan step that was running is reconciled with what became of its scan.
+  // Workflows after the scans: a scan step that was running is reconciled with what became of its scan (see restoreAll below).
   const workflowStore = new WorkflowStore(path.join(app.getPath('userData'), 'workflows'), () => path.join(settings.resultsDir, 'workflow-runs'))
   let shells = detectShells()
   const engine = new WorkflowEngine({ store: workflowStore, scans: runManagerScans(runs, (draft, origin) => prepareScan(draft, settings, { origin })), shells: () => shells })
   workflows = engine
-  const runProblems = engine.restore()
+  let runProblems: ReturnType<WorkflowEngine['restore']> = []
   const definitions = new DefinitionService(workflowStore)
   engine.on('update', (entry) => send('workflows:update', entry))
   if (process.platform === 'win32') app.setAppUserModelId('com.nextron-systems.thor-ui')
   const notifications = new NotificationTracker(() => settings.notifications, n => { void showNotification(n) })
-  notifications.seed(runs.list())
-  runs.on('update', s => notifications.update(s))
+
+  /**
+   * The scans and workflow runs of the results folder, read after the window is there: every log is read again, which takes long for a
+   * lab with a history, and a start that shows nothing for that long invites a second one. The page shows how far it has got.
+   */
+  const restoreAll = async () => {
+    try {
+      await restoreRuns((done, total) => {
+        restoreProgress = { done, total }
+        send('app:restoreProgress', restoreProgress)
+      })
+    } catch (e: any) {
+      // Every scan folder is checked on its own (see RunManager.restore); this is for what nobody expected.
+      log('error', 'Earlier scans could not be listed', e)
+      dialog.showErrorBox('Earlier scans could not be listed', String(e?.message ?? e))
+    }
+    const unreadable = runs.unreadable()
+    log(unreadable.length ? 'warn' : 'info', `Listed ${plural(runs.list().length, 'scan')} from ${settings.resultsDir}${unreadable.length ? `; ${plural(unreadable.length, 'scan folder')} could not be listed` : ''}`, unreadable.length ? unreadable : undefined)
+    if (settingsState.problem) log('warn', `settings.json: ${settingsState.problem}`)
+    // Each change of a scan's state goes into the log from here on (the scan's own folder has the details).
+    const states = new Map(runs.list().map((r) => [r.config.id, r.state as string]))
+    runs.on('update', (s) => {
+      if (states.get(s.config.id) === s.state) return
+      states.set(s.config.id, s.state)
+      log(s.state === 'Failed' ? 'warn' : 'info', `Scan ${s.config.id} ${s.state}${s.issueErrors ? ` (${plural(s.issueErrors, 'error issue')})` : ''}`, s.state === 'Queued' ? { folder: s.config.outputDir } : undefined)
+    })
+    try {
+      runProblems = engine.restore()
+    } catch (e: any) {
+      log('error', 'Earlier workflow runs could not be listed', e)
+    }
+    notifications.seed(runs.list())
+    runs.on('update', (s) => notifications.update(s))
+    restoring = false
+    send('app:restored')
+  }
   let checkingDisk = false
   const diskTimer = setInterval(async () => {
     if (checkingDisk || !notificationSettings(settings.notifications).enabled) return
@@ -736,6 +758,7 @@ app.whenReady().then(async () => {
   })
 
   await createWindow()
+  void restoreAll()
   if (smoke) app.exit((await runSmokeTest(win!, smoke, { dataDir: portable?.dataDir })) ? 0 : 1)
 })
 

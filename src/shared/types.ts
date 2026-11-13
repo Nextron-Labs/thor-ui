@@ -745,6 +745,9 @@ export interface Capabilities {
   settingsProblem?: string
   /** The application's own log (main/appLog.ts), when it could be created. */
   logFile?: string
+  /** The scans and workflow runs of the results folder are still being read after the start, and how many scan folders of how many. */
+  restoring?: boolean
+  restoreProgress?: { done: number; total: number }
 }
 
 /** What the New scan form submits. */

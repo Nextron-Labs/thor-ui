@@ -108,6 +108,9 @@ export interface LabApi {
   reveal(what: 'settings' | 'log'): Promise<void>
   /** Versions, folders, what was found, and the end of the application's log: for support. */
   appDiagnostics(): Promise<string>
+  /** How far the reading of the results folder after the start has got; and that it has finished (see Capabilities.restoring). */
+  onRestoreProgress(cb: (p: { done: number; total: number }) => void): () => void
+  onRestored(cb: () => void): () => void
   /** Free space in bytes where a folder is (or would be created); undefined when it cannot be determined. */
   freeSpace(dir: string): Promise<number | undefined>
   onUpdate(cb: (s: RunSummary) => void): () => void
