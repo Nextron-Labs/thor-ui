@@ -159,9 +159,11 @@ try {
   await sleep(500)
   await page.getByRole('button', { name: 'Sort by Score' }).click()
   await sleep(500)
+  // The name from the row: the details say "Loading…" until the record is read, which takes a while on a slow runner.
+  const open = (await rows(page).nth(3).locator('.l1.name').innerText()).trim()
+  const title = async () => ((await page.locator('.dpanel__title').count()) ? (await page.locator('.dpanel__title').innerText()).trim() : '')
   await rows(page).nth(3).click()
-  await page.locator('.dpanel').waitFor()
-  const open = (await page.locator('.dpanel__title').innerText()).trim()
+  await waitFor(async () => (await title()) === open, { timeout: 15000, interval: 200, label: `the details of ${open}` })
   await go(page, '#/scans')
   await sleep(500)
   await go(page, `#/scans/${done.id}`)
@@ -170,7 +172,8 @@ try {
   check((await page.locator('.fbar').getByRole('button', { name: /^Warnings/ }).getAttribute('aria-pressed')) === 'true', 'the level is as it was')
   check((await page.getByRole('searchbox', { name: 'Search findings' }).inputValue()) === 'doc', 'the search is as it was')
   check((await page.getByRole('columnheader', { name: /Score/ }).getAttribute('aria-sort')) !== 'none', 'the sort is as it was')
-  check((await page.locator('.dpanel__title').innerText()).trim() === open, `the finding that was open is open (${open})`)
+  const reopened = await waitFor(async () => ((await title()) === open ? open : ''), { timeout: 15000, interval: 200, label: 'the details' }).catch(() => title())
+  check(reopened === open, `the finding that was open is open (${open}${reopened === open ? '' : `; the details show ${reopened || 'nothing'}`})`)
   await page.getByRole('button', { name: 'Reset view' }).click()
   await page.keyboard.press('Escape')
   await sleep(400)
@@ -182,8 +185,11 @@ try {
   await sleep(400)
   await go(page, `#/scans/${done.id}`)
   await page.waitForSelector('.frow:not(.frow--loading)')
-  await sleep(800)
-  const back = await firstInView(page)
+  // The place is restored once the list has said where the finding is (an answer from the main process): slow on a 2-core runner.
+  const back = await waitFor(async () => {
+    const b = await firstInView(page)
+    return b.name === left.name && Math.abs(b.scrollTop - left.scrollTop) <= 2 ? b : null
+  }, { timeout: 8000, interval: 200, label: 'the place' }).catch(() => firstInView(page))
   check(back.name === left.name && Math.abs(back.scrollTop - left.scrollTop) <= 2, `the list is scrolled to where it was (${left.name} at ${left.scrollTop} px → ${back.name} at ${back.scrollTop} px)`)
   await setSize(app, 1500, 900)
 
@@ -209,8 +215,11 @@ try {
   await sleep(1500) // more arrive, several sort in above the rows in view
   const before2 = await firstInView(page)
   await page.getByRole('button', { name: 'Show new findings' }).click()
-  await sleep(1200)
-  const after = await firstInView(page)
+  await sleep(300)
+  const after = await waitFor(async () => {
+    const a = await firstInView(page)
+    return a.name === before2.name && Math.abs(a.offset - before2.offset) <= 2 ? a : null
+  }, { timeout: 8000, interval: 200, label: 'the place after Show new findings' }).catch(() => firstInView(page))
   check(after.scrollTop > 1000, `the list is not thrown back to the top (scrolled ${before2.scrollTop} before, ${after.scrollTop} after)`)
   check(after.name === before2.name && Math.abs(after.offset - before2.offset) <= 2, `the first row in view is the same finding, where it was (${before2.name} → ${after.name})`)
   void before
@@ -220,8 +229,11 @@ try {
   await sleep(4000)
   check((await page.locator('.fnew .banner', { hasText: 'that arrived since it was set' }).count()) === 1, 'and it stays')
   await page.locator('.fnew .banner', { hasText: 'that arrived since it was set' }).getByRole('button', { name: 'Review' }).click()
-  await sleep(600)
-  check((await names(page)).every((n) => n.startsWith('late')), 'Review lists what the filter hides')
+  const reviewed = await waitFor(async () => {
+    const n = await names(page)
+    return n.length > 0 && n.every((x) => x.startsWith('late')) ? n : null
+  }, { timeout: 8000, interval: 200, label: 'the hidden findings' }).catch(() => names(page))
+  check(reviewed.length > 0 && reviewed.every((n) => n.startsWith('late')), `Review lists what the filter hides (${reviewed.slice(0, 3).join(', ')})`)
   await page.evaluate((id) => window.lab.cancel(id), liveId)
 
   console.log('the menus of the workflow editor (L-81)')
