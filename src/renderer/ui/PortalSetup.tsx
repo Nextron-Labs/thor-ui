@@ -11,6 +11,8 @@ import { Ic } from './Ic'
 import { ActivityBar } from './Progress'
 
 export const phaseText = (p: SetupProgress | undefined) => {
+  if (p?.phase === 'check') return 'Checking that the update server can be reached…'
+  if (p?.phase === 'issue') return 'Issuing a license on your contract… This takes a moment and cannot be cancelled: once the portal has the request, the license is issued.'
   if (!p || p.phase === 'license') return 'Getting the license from the Customer Portal…'
   if (p.phase === 'download') return `Downloading THOR… ${p.done !== undefined ? formatBytes(p.done) : ''}${p.total ? ` of ${formatBytes(p.total)}` : ''}`
   return 'Unpacking THOR…'
@@ -95,16 +97,21 @@ const dateOf = (iso: string, utc = false) => {
   return Number.isNaN(d.getTime()) ? iso : new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', ...(utc ? { timeZone: 'UTC' } : {}) }).format(d)
 }
 
-/** What the Customer Portal did about the license, when it was fetched in this session: it already existed, or a new one was issued. */
+/**
+ * What the Customer Portal did about the license, when it was fetched in this session: a new one was issued, one issued earlier in this
+ * session was fetched again (its first download of THOR failed), or one already existed. With the file it was saved as.
+ */
 export function LicenseOriginNote() {
   const { lastSetup, settings } = useLab()
   const l = lastSetup?.license
   if (!l || lastSetup?.thorDir !== settings.thorDir) return null
-  if (!l.reused) return <p className="meta">A new license was issued for this workstation on your contract and downloaded from the Customer Portal.</p>
+  const saved = lastSetup.licenseFile ? ` It is saved as ${lastSetup.licenseFile.split(/[\\/]/).pop()}.` : ''
+  if (!l.reused) return <p className="meta">A new license was issued for this workstation on your contract and downloaded from the Customer Portal.{saved}</p>
+  if (l.issuedHere) return <p className="meta">This is the license issued on your contract earlier in this session, when THOR could not be downloaded. It was downloaded again; no further license was used.{saved}</p>
   const when = [l.issued && `issued ${dateOf(l.issued)}`, l.expires && `valid until ${dateOf(l.expires, true)}`].filter(Boolean).join(', ')
   return (
     <p className="meta">
-      The Customer Portal already had a license for this workstation{when ? ` (${when})` : ''}. It was downloaded; no license of your contract was used.
+      The Customer Portal already had a license for this workstation{when ? ` (${when})` : ''}. It was downloaded; no license of your contract was used.{saved}
     </p>
   )
 }
@@ -126,14 +133,16 @@ export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; o
 
   const install = async (pick: SetupPick, lookup: PortalLookup) => {
     setError(undefined)
-    setProgress(undefined)
+    // Issuing starts with the check of the update server (when THOR is downloaded too), then the license; neither waits for a first message.
+    setProgress('contractId' in pick ? { phase: needsProgram ? 'check' : 'issue' } : undefined)
     setFound(lookup)
     setPhase('installing')
     try {
       await lab.portalInstall(key, pick, 'licenseId' in pick ? lookup.license : undefined)
       setKey('')
     } catch (e) {
-      setError(/abort/i.test(cleanError(e)) ? 'Cancelled.' : cleanError(e))
+      // The main process says "Cancelled." when the person cancelled; anything else is shown as it is (audit L-67).
+      setError(cleanError(e))
     }
     setFound(undefined)
     setPhase('key')
@@ -166,16 +175,24 @@ export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; o
     <div className="portalsetup">
       {phase === 'installing' ? (
         <>
-          {found?.license && (
-            <p>
-              A Forensic Lab license for <strong>{found.hostname}</strong> was already issued{found.license.issued ? ` on ${dateOf(found.license.issued)}` : ''}
-              {found.license.expires ? ` and is valid until ${dateOf(found.license.expires, true)}` : ''}. Downloading it; no license of your contract is used.
-            </p>
-          )}
+          {found?.license &&
+            (found.license.issuedHere ? (
+              <p>
+                The license issued for <strong>{found.hostname}</strong> earlier in this session is downloaded again; no further license of your contract is used.
+              </p>
+            ) : (
+              <p>
+                A Forensic Lab license for <strong>{found.hostname}</strong> was already issued{found.license.issued ? ` on ${dateOf(found.license.issued)}` : ''}
+                {found.license.expires ? ` and is valid until ${dateOf(found.license.expires, true)}` : ''}. Downloading it; no license of your contract is used.
+              </p>
+            ))}
           <SetupProgressView progress={progress} />
-          <Button size="sm" onClick={() => window.lab.setupCancel()}>
-            Cancel
-          </Button>
+          {/* The issue call is not cancelled half way: the portal may have issued the license when the answer is dropped (audit M-20). */}
+          {progress?.phase !== 'issue' && (
+            <Button size="sm" onClick={() => window.lab.setupCancel()}>
+              Cancel
+            </Button>
+          )}
         </>
       ) : phase === 'choose' && found ? (
         <>
@@ -235,6 +252,11 @@ export function PortalSetup({ needsProgram, onBusy }: { needsProgram: boolean; o
             <Button icon={KeyRound} loading={phase === 'looking'} disabled={!key.trim() || busy} onClick={look}>
               Get {what}
             </Button>
+            {phase === 'looking' && (
+              <Button size="sm" variant="ghost" onClick={() => window.lab.setupCancel()}>
+                Cancel
+              </Button>
+            )}
           </div>
           <p className="meta">
             From My Settings › API Key in the portal. It is used for these requests only and is not saved. A license that was already issued for this workstation is downloaded; otherwise you choose a contract to issue one on.

@@ -53,6 +53,7 @@ jobs:
           xvfb-run -a node scripts/e2e-settings-folder.mjs
           xvfb-run -a node scripts/e2e-setup.mjs
           xvfb-run -a node scripts/e2e-splash.mjs
+          xvfb-run -a node scripts/e2e-first-start.mjs
           xvfb-run -a node scripts/e2e-triage.mjs
           xvfb-run -a node scripts/e2e-excludes.mjs
           xvfb-run -a node scripts/e2e-activity.mjs

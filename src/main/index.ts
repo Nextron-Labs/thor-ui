@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, screen, session, shell, utilityProcess, type ContextMenuParams, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, screen, session, shell, utilityProcess, type ContextMenuParams, type IpcMainInvokeEvent } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -22,11 +22,12 @@ import { RunManager } from './runner'
 import { prepareScan } from './scanPrepare'
 import { sourceProbe, utilityProbeProcess } from './sourceHealth'
 import { runSmokeTest, smokeFile, writeSmokeFailure } from './smoke'
-import { lookup, PORTAL_URL, SetupError } from './portal'
-import { install, installForLicenseFile } from './setup'
+import { setHttpFetch } from './http'
+import { checkedKey, lookup, PORTAL_URL, SetupError } from './portal'
+import { cleanStaging, install, installForLicenseFile, IssuedLicenseKept } from './setup'
 import { splashEnabled } from './splash'
 import { defaultWindowSize, WINDOW_MIN } from './windowSize'
-import { checkCustomFlags, findBinary, getThorInfo, importLicenseFile, killHelpers, setThorLauncher } from './thor'
+import { checkCustomFlags, getThorInfo, importLicenseFile, killHelpers, setThorLauncher } from './thor'
 import { standInLauncher } from './standin'
 import { UPDATE_URL } from './update'
 import { cancelUtil, runThorUtil, utilRunning } from './util'
@@ -433,6 +434,8 @@ app.whenReady().then(async () => {
     return app.quit()
   }
   installAppMenu({ platform: process.platform, development: devHooks })
+  // The Customer Portal and the update server through Chromium's network stack: the system's proxy and certificates (audit L-30).
+  setHttpFetch(net.fetch as unknown as typeof fetch)
   // The page asks for no permission (camera, notifications, clipboard, location ...): every request is refused.
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false))
   session.defaultSession.setPermissionCheckHandler(() => false)
@@ -442,6 +445,8 @@ app.whenReady().then(async () => {
     return utilityProbeProcess(child)
   })
   loadSettings()
+  // A setup that did not end (the application was closed or crashed during a download) leaves a staging folder next to the THOR folder.
+  setImmediate(() => cleanStaging(path.dirname(defaultThorDir())))
   // THORLAB_NO_COMMAND=1 runs scans without the live command channel (the CPU limit is then fixed when a scan starts).
   // While thor-util replaces files in the THOR folder, queued scans wait (the check before a scan is created says so as well).
   runs = new RunManager(() => settings, { command: process.env.THORLAB_NO_COMMAND !== '1', folderBusy: utilRunning })
@@ -544,44 +549,71 @@ app.whenReady().then(async () => {
     if (typeof file !== 'string' || !grants.has(file)) throw new Error('Choose the license file with Import license.')
     return importLicenseFile(settings.thorDir, file)
   })
+  // Licenses issued on a contract in this session: when one of them is found again (a download that failed is tried again), the page
+  // says that it is the license issued a moment ago, not one that "already existed" (audit M-20).
+  const issuedHere = new Set<string>()
+  /** Cancel: a request the person cancelled says so, whatever error the cancelled request ended with (audit L-67). */
+  const cancelled = (e: unknown, signal: AbortSignal) => (signal.aborted && !(e instanceof IssuedLicenseKept) ? new SetupError('Cancelled.') : e)
+  let lookupRun: AbortController | undefined
   // The API key is used for these calls only. It is not stored or logged.
-  handle('setup:lookup', async (_e, key: string) => {
-    const client = { base: endpoints().portal, key: String(key).trim() }
-    if (!client.key) throw new SetupError('Enter your Customer Portal API key.')
-    return lookup(client, os.hostname())
+  handle('setup:lookup', async (_e, key: unknown) => {
+    const abort = (lookupRun = new AbortController())
+    try {
+      const r = await lookup({ base: endpoints().portal, key: checkedKey(key), signal: abort.signal }, os.hostname())
+      return r.license && issuedHere.has(r.license.id) ? { ...r, license: { ...r.license, issuedHere: true } } : r
+    } catch (e) {
+      throw cancelled(e, abort.signal)
+    } finally {
+      if (lookupRun === abort) lookupRun = undefined
+    }
   })
   let setupRun: AbortController | undefined
-  /** One download at a time. Without a working THOR in the folder, THOR is downloaded to the default folder; otherwise only the license is added. */
+  /**
+   * One download at a time. When THOR in the folder does not start (no folder, no program, or one that fails: a lost execute bit, the
+   * wrong system, a quarantined file), THOR is downloaded to the default folder; otherwise only the license is added. The page decides by
+   * the same answer (ThorInfo.ok), so it never offers "license and THOR" while only a license is fetched (audit M-21).
+   */
   const runSetup = async (work: (w: { thorDir: string; program: boolean; signal: AbortSignal; onProgress: (p: SetupProgress) => void }) => Promise<SetupResult>) => {
     if (setupRun) throw new SetupError('A download is already running.')
     if (utilRunning()) throw new SetupError('thor-util is replacing files in the THOR folder. Try again when it has finished.')
     const abort = (setupRun = new AbortController())
-    const program = !(settings.thorDir && findBinary(settings.thorDir))
     try {
+      const program = !(settings.thorDir && (await getThorInfo(settings.thorDir, false)).ok)
+      abort.signal.throwIfAborted()
       const r = await work({ thorDir: program ? defaultThorDir() : settings.thorDir, program, signal: abort.signal, onProgress: (p) => send('setup:progress', p) })
       if (program) saveSettings({ ...settings, thorDir: r.thorDir })
       return r
+    } catch (e) {
+      throw cancelled(e, abort.signal)
     } finally {
       setupRun = undefined
     }
   }
-  handle('setup:install', (_e, key: string, pick: SetupPick, development: boolean) =>
-    runSetup((w) =>
-      install({
-        portal: { base: endpoints().portal, key: String(key).trim(), signal: w.signal },
-        updateBase: endpoints().update,
-        thorDir: w.thorDir,
-        program: w.program,
-        pick,
-        hostname: os.hostname(),
-        platform: process.platform,
-        arch: process.arch,
-        development: !!development,
-        onProgress: w.onProgress,
-        signal: w.signal
-      })
-    )
-  )
+  handle('setup:install', async (_e, key: unknown, pick: SetupPick, development: boolean) => {
+    const apiKey = checkedKey(key)
+    try {
+      const r = await runSetup((w) =>
+        install({
+          portal: { base: endpoints().portal, key: apiKey, signal: w.signal },
+          updateBase: endpoints().update,
+          thorDir: w.thorDir,
+          program: w.program,
+          pick,
+          hostname: os.hostname(),
+          platform: process.platform,
+          arch: process.arch,
+          development: !!development,
+          onProgress: w.onProgress,
+          signal: w.signal
+        })
+      )
+      if (r.license && !r.license.reused) issuedHere.add(r.license.id)
+      return r.license && issuedHere.has(r.license.id) ? { ...r, license: { ...r.license, issuedHere: true } } : r
+    } catch (e) {
+      if (e instanceof IssuedLicenseKept) issuedHere.add(e.licenseId)
+      throw e
+    }
+  })
   // A license file the user already has, and no THOR folder: THOR is downloaded for that license.
   handle('setup:licenseFile', (_e, file: unknown, development: boolean) =>
     runSetup((w) => {
@@ -598,7 +630,10 @@ app.whenReady().then(async () => {
     return runThorUtil(settings.thorDir, action, !!development, (line) => send('util:progress', line)).finally(() => runs.settingsChanged())
   })
   handle('util:cancel', () => cancelUtil())
-  handle('setup:cancel', () => setupRun?.abort())
+  handle('setup:cancel', () => {
+    setupRun?.abort()
+    lookupRun?.abort()
+  })
   // Settings → Advanced asks while the flags are typed. THOR UI's own objections are the page's to show (it has the same function); this is THOR's.
   handle('flags:check', async (_e, text: unknown): Promise<FlagCheck> => {
     const { args, problems } = checkFlagsText(typeof text === 'string' ? text : '')

@@ -12,11 +12,12 @@ const fileName = (p: string) => p.split(/[\\/]/).pop() ?? p
 /**
  * A license file comes first. Without a THOR folder, THOR can be downloaded for that license: the update server hands out the
  * edition the license is valid for. A THOR folder that already exists can be used instead (it may hold its own configuration and
- * rules); the license is then copied into it.
+ * rules); the license is then copied into it. The chosen file is kept in the store, which does the copy: this part of the page is gone
+ * as soon as the THOR folder works (audit L-49).
  */
 export function LicenseFirst({ onBusy }: { onBusy?: (busy: boolean) => void }) {
   const lab = useLab()
-  const [file, setFile] = useState<string>()
+  const file = lab.pendingLicense?.file
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<SetupProgress>()
   const [error, setError] = useState<string>()
@@ -24,22 +25,10 @@ export function LicenseFirst({ onBusy }: { onBusy?: (busy: boolean) => void }) {
   useReportBusy(busy, onBusy)
   useEffect(() => window.lab.onSetupProgress(setProgress), [])
 
-  // The user chose a THOR folder after choosing the license: put the license there.
-  const folderReady = !!lab.scanner?.ok
-  useEffect(() => {
-    if (!file || !folderReady) return
-    window.lab
-      .importLicense(file)
-      .then(() => lab.ensureLicense(true))
-      .catch((e) => setError(cleanError(e)))
-      .finally(() => setFile(undefined))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [file, folderReady])
-
   const choose = async () => {
     setError(undefined)
     const f = await window.lab.pickLicense()
-    if (f) setFile(f)
+    if (f) lab.setPendingLicense(f)
   }
   const download = async () => {
     if (!file) return
@@ -48,9 +37,9 @@ export function LicenseFirst({ onBusy }: { onBusy?: (busy: boolean) => void }) {
     setBusy(true)
     try {
       await lab.downloadForLicense(file)
-      setFile(undefined)
     } catch (e) {
-      setError(/abort/i.test(cleanError(e)) ? 'Cancelled.' : cleanError(e))
+      // The main process says "Cancelled." when the person cancelled; anything else is shown as it is (audit L-67).
+      setError(cleanError(e))
     } finally {
       setBusy(false)
     }

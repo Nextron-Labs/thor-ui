@@ -716,7 +716,14 @@ export interface ContractChoice {
 export interface PortalLookup {
   hostname: string
   /** A usable Forensic Lab license that was already issued for this host name: downloading it uses no contract capacity. */
-  license?: { id: string; /** When it was issued (ISO time). */ issued?: string; /** When it ends (ISO time). */ expires?: string; contract?: string }
+  license?: {
+    id: string
+    /** When it was issued (ISO time). */ issued?: string
+    /** When it ends (ISO time). */ expires?: string
+    contract?: string
+    /** It was issued on a contract in this session (a download that failed is being tried again). */
+    issuedHere?: boolean
+  }
   /** Where a new license could be issued (empty when `license` exists, or when no contract qualifies). */
   contracts: ContractChoice[]
   /** Why no existing license was used, when licenses were found that cannot be (expired, disabled, not a Forensic Lab license, …). */
@@ -727,7 +734,8 @@ export interface PortalLookup {
 export type SetupPick = { licenseId: string } | { contractId: string }
 
 export interface SetupProgress {
-  phase: 'license' | 'download' | 'extract'
+  /** check: whether the update server can be reached, before a license is issued; issue: a license is being issued (not cancellable). */
+  phase: 'check' | 'issue' | 'license' | 'download' | 'extract'
   done?: number
   total?: number
 }
@@ -750,6 +758,8 @@ export interface PortalLicenseInfo {
   id: string
   /** It had been issued before: nothing was used up on the contract. */
   reused: boolean
+  /** Issued on the contract in this session (by this setup, or by an earlier one whose download failed). */
+  issuedHere?: boolean
   issued?: string
   expires?: string
 }

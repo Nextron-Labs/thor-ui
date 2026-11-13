@@ -21,8 +21,28 @@ export interface UtilState {
   result?: { tone: 'success' | 'warning' | 'error'; text: string; output: string }
 }
 
+/**
+ * The Set up THOR dialog: not decided yet (before the first load), opened by the application at the first start (`auto`: not over
+ * Settings, which has the same controls), opened by the person with "Set up THOR…" (`asked`: anywhere), or closed.
+ */
+export type SetupDialogState = 'unknown' | 'auto' | 'asked' | 'closed'
+
+/** A license file chosen before a THOR folder (setup, step 2), waiting to be copied into the THOR folder chosen after it (audit L-49). */
+export interface PendingLicense {
+  file: string
+  /** What happened when it was copied: shown in the license step. */
+  result?: { tone: 'success' | 'error'; text: string }
+}
+
 export interface LabStore {
   loaded: boolean
+  setupDialog: SetupDialogState
+  setSetupDialog(s: SetupDialogState): void
+  /** Opens the Set up THOR dialog (the "Set up THOR…" buttons, audit M-23). */
+  openSetup(): void
+  pendingLicense?: PendingLicense
+  /** Remembers the license file chosen in setup; it is copied into the THOR folder as soon as one works. */
+  setPendingLicense(file: string | undefined): void
   /** The first round of questions to the main process failed: why, for the error screen that offers to try again. */
   loadError?: string
   retryLoad(): void
@@ -122,6 +142,12 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const [lastSetup, setLastSetup] = useState<SetupResult | null>(null)
   const [util, setUtil] = useState<UtilState>({ lines: [] })
   const checking = useRef(false)
+  // A forced check asked for while another runs: run once more afterwards, so its answer is about what is there now (audit L-67).
+  const recheck = useRef(false)
+  const [setupDialog, setSetupDialog] = useState<SetupDialogState>('unknown')
+  const openSetup = useCallback(() => setSetupDialog('asked'), [])
+  const [pendingLicense, setPending] = useState<PendingLicense>()
+  const setPendingLicense = useCallback((file: string | undefined) => setPending(file ? { file } : undefined), [])
   // Counts the THOR folders that were saved: THOR is asked about the folder that is saved when the question is asked, so an answer
   // that arrives after another folder was saved is about the old one.
   const folderChanges = useRef(0)
@@ -142,7 +168,10 @@ export function LabProvider({ children }: { children: ReactNode }) {
 
   const ensureLicense = useCallback(
     async (force = false) => {
-      if (checking.current) return
+      if (checking.current) {
+        if (force) recheck.current = true
+        return
+      }
       if (!force && license.status !== 'unknown') return
       checking.current = true
       const asked = folderChanges.current
@@ -168,7 +197,10 @@ export function LabProvider({ children }: { children: ReactNode }) {
         checking.current = false
       }
       // Another folder was saved while THOR was being asked: that answer is about the old folder, and the new one has not been asked yet.
-      if (stale) await ensureLicenseRef.current(true)
+      // Or a check was asked for meanwhile (a license was imported): the answer may be from before the new file.
+      const again = stale || recheck.current
+      recheck.current = false
+      if (again) await ensureLicenseRef.current(true)
     },
     [license.status]
   )
@@ -272,7 +304,36 @@ export function LabProvider({ children }: { children: ReactNode }) {
     [afterSetup, developmentRelease]
   )
 
-  const downloadForLicense = useCallback(async (file: string) => afterSetup(await window.lab.setupLicenseFile(file, developmentRelease)), [afterSetup, developmentRelease])
+  const downloadForLicense = useCallback(
+    async (file: string) => {
+      const r = await afterSetup(await window.lab.setupLicenseFile(file, developmentRelease))
+      setPending(undefined)
+      return r
+    },
+    [afterSetup, developmentRelease]
+  )
+
+  // The license file chosen first goes into the THOR folder that was chosen after it, once THOR in that folder starts. The part of the
+  // page where it was chosen is gone by then (it is shown only while there is no working folder), so the store does it.
+  const copying = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    const p = pendingLicense
+    if (!p || p.result || !scanner?.ok || copying.current === p.file) return
+    copying.current = p.file
+    const name = p.file.split(/[\\/]/).pop() ?? p.file
+    window.lab
+      .importLicense(p.file)
+      .then(
+        () => {
+          setPending({ file: p.file, result: { tone: 'success', text: `${name} was copied into the THOR folder.` } })
+          return ensureLicense(true)
+        },
+        (e) => setPending({ file: p.file, result: { tone: 'error', text: `${name} could not be copied into the THOR folder: ${cleanError(e)}` } })
+      )
+      .finally(() => {
+        copying.current = undefined
+      })
+  }, [pendingLicense, scanner?.ok, ensureLicense])
 
   useEffect(() => window.lab.onUtilProgress((line) => setUtil((u) => (u.busy ? { ...u, lines: [...u.lines.slice(-29), line] } : u))), [])
 
@@ -303,8 +364,8 @@ export function LabProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo<LabStore>(
-    () => ({ loaded, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, setDevelopmentRelease, lastSetup, util, runUtil }),
-    [loaded, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, lastSetup, util, runUtil]
+    () => ({ loaded, setupDialog, setSetupDialog, openSetup, pendingLicense, setPendingLicense, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, setDevelopmentRelease, lastSetup, util, runUtil }),
+    [loaded, setupDialog, openSetup, pendingLicense, setPendingLicense, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, lastSetup, util, runUtil]
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
