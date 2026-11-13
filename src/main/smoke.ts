@@ -1,4 +1,4 @@
-import { app, type BrowserWindow } from 'electron'
+import { app, Menu, type BrowserWindow, type MenuItem } from 'electron'
 import fs from 'node:fs'
 import { sourceProbe, sourceAvailable } from './sourceHealth'
 
@@ -52,7 +52,20 @@ export async function runSmokeTest(win: BrowserWindow, file: string, ctx: SmokeC
   const source = await sourceProbe.check(app.getPath('userData'))
   info.sourceProbe = source.status
   info.sourceProbeDetail = source.detail
+  // What a packaged build must not offer (see appMenu.ts and the devHooks in index.ts): where the page came from, where its profile is,
+  // the menu's roles, and whether the developer tools can be opened.
+  const roles: string[] = []
+  const walk = (items: MenuItem[]) => {
+    for (const i of items) {
+      if (i.role) roles.push(String(i.role).toLowerCase())
+      if (i.submenu) walk(i.submenu.items)
+    }
+  }
+  walk(Menu.getApplicationMenu()?.items ?? [])
+  win.webContents.openDevTools()
+  await new Promise((r) => setTimeout(r, 500))
+  const hardening = { pageUrl: win.webContents.getURL().split('?')[0], userData: app.getPath('userData'), menuRoles: roles, devToolsOpened: win.webContents.isDevToolsOpened() }
   const ok = sourceAvailable(source) && !!info.shell && !!info.bridge && !!info.ipc && !ctx.portableError && errors.length === 0
-  fs.writeFileSync(file, JSON.stringify({ ok, ...base(), dataDir: ctx.dataDir, portableError: ctx.portableError, ...info, errors }, null, 2))
+  fs.writeFileSync(file, JSON.stringify({ ok, ...base(), dataDir: ctx.dataDir, portableError: ctx.portableError, ...info, ...hardening, errors }, null, 2))
   return ok
 }

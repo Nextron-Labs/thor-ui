@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, screen, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, screen, session, shell, utilityProcess } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -11,6 +11,7 @@ import { isOpenableLink } from '../shared/links'
 import type { Capabilities, FindingQuery, FlagCheck, RunActionResult, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { initLog, log, logFile, logTail } from './appLog'
+import { installAppMenu } from './appMenu'
 import { createQuitGuard } from './quitGuard'
 import { normaliseSettings, readSettings, SETTING_LABELS, SETTINGS_VERSION, type SettingsFileState, writeSettings } from './settingsFile'
 import { handoverHtml } from './handover'
@@ -48,7 +49,12 @@ const smoke = smokeFile(process.argv)
  */
 let portable: { root: string; dataDir: string } | undefined
 let portableProblem: string | undefined
-if (process.env.THORLAB_USER_DATA) {
+/**
+ * Test harness hooks are read by development builds only: a packaged build must not let an environment variable load another page with
+ * the bridge to the main process (ELECTRON_RENDERER_URL), move its settings and profile (THORLAB_USER_DATA) or hide its window.
+ */
+const devHooks = !app.isPackaged
+if (devHooks && process.env.THORLAB_USER_DATA) {
   // Test harness hook (never set in normal use): isolate settings and results.
   app.setPath('userData', process.env.THORLAB_USER_DATA)
   app.setPath('logs', path.join(process.env.THORLAB_USER_DATA, 'logs'))
@@ -272,7 +278,7 @@ async function createWindow() {
     ...defaultWindowSize(screen.getPrimaryDisplay().workAreaSize),
     minWidth: WINDOW_MIN.width,
     minHeight: WINDOW_MIN.height,
-    show: !process.env.THORLAB_E2E_HIDDEN && !smoke,
+    show: !(devHooks && process.env.THORLAB_E2E_HIDDEN) && !smoke,
     backgroundColor: '#080F14',
     title: 'THOR UI',
     icon: windowIcon(),
@@ -280,7 +286,11 @@ async function createWindow() {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      // No developer tools in a packaged build: they reach the page's bridge to the main process.
+      devTools: devHooks,
+      // The dictionary would be downloaded from Google's servers on Windows and Linux: no request leaves a lab for that.
+      spellcheck: false
     }
   })
   // A link opens in the person's browser only when it is one this application offers (shared/links.ts); a page never gets a window of its own.
@@ -311,8 +321,8 @@ async function createWindow() {
     else app.quit()
   })
   // The page shows the logo at the start when its address says so (ui/Splash.tsx).
-  const splash = splashEnabled(process.env, !!smoke)
-  if (process.env.ELECTRON_RENDERER_URL) await win.loadURL(splash ? `${process.env.ELECTRON_RENDERER_URL}?splash=1` : process.env.ELECTRON_RENDERER_URL)
+  const splash = splashEnabled(devHooks ? process.env : { ...process.env, THORLAB_E2E_HIDDEN: undefined }, !!smoke)
+  if (devHooks && process.env.ELECTRON_RENDERER_URL) await win.loadURL(splash ? `${process.env.ELECTRON_RENDERER_URL}?splash=1` : process.env.ELECTRON_RENDERER_URL)
   else await win.loadFile(path.join(__dirname, '../renderer/index.html'), splash ? { query: { splash: '1' } } : undefined)
 }
 
@@ -341,6 +351,10 @@ app.whenReady().then(async () => {
     dialog.showErrorBox('THOR UI cannot start', portableProblem)
     return app.quit()
   }
+  installAppMenu({ platform: process.platform, development: devHooks })
+  // The page asks for no permission (camera, notifications, clipboard, location ...): every request is refused.
+  session.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false))
+  session.defaultSession.setPermissionCheckHandler(() => false)
   // Utility processes work with the release's runAsNode fuse disabled.
   sourceProbe.setLauncher((root) => {
     const child = utilityProcess.fork(path.join(__dirname, 'source-probe.js'), [root], { stdio: ['ignore', 'pipe', 'ignore'], serviceName: 'Evidence source check' })
