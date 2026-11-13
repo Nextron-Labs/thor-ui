@@ -212,6 +212,8 @@ try {
   check((await panel.innerText()).includes(`${FIXTURE.vendor} findings hidden by 1 filter`), 'the panel says how many findings are hidden')
   await snap(page, '04-filters-open')
   await chips.first().getByRole('button', { name: /^Remove the filter/ }).click()
+  // The pointer goes to the message, as it does to reach Undo: there it stays while the list is checked (by itself it goes after 2 s).
+  await banner.hover()
   await settled(page, 500)
   check((await count(page)) === `${FIXTURE.total} findings` && (await hiddenCount(page)) === 0, 'removing the filter lists every finding again')
   check((await banner.innerText()).includes('Removed the filter'), 'and says so')
@@ -268,6 +270,7 @@ try {
   check((await hiddenCount(page)) === 2 && (await dialog.count()) === 0, 'and the filters stay when the answer is no')
   await panel.getByRole('button', { name: 'Remove all' }).click()
   await dialog.getByRole('button', { name: 'Remove all' }).click()
+  await banner.hover() // it stays while the list is checked (see above)
   await settled(page, 500)
   check((await hiddenCount(page)) === 0 && (await count(page)) === `${FIXTURE.total} findings`, 'Remove all lists everything again')
   await banner.getByRole('button', { name: 'Undo' }).click()
@@ -283,9 +286,9 @@ try {
   await waitFor(async () => (await ringing.count()) === 0, { timeout: 3500, interval: 100, label: 'the bell to stop' })
   await page.mouse.move(4, 4) // away from where the message appears
   await input.fill('Windows\\Temp')
-  const t0 = Date.now()
   await input.press('Enter')
   await banner.waitFor()
+  const t0 = Date.now() // from when it is there: applying the filter takes its own time on a slow computer
   check((await banner.innerText()).includes('Hid 10 findings'), 'a message says what the filter did')
   await sleep(350) // it folds open
   const place = await page.evaluate(() => {
