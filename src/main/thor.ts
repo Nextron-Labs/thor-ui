@@ -87,23 +87,57 @@ export function setThorLauncher(next?: ThorLauncher) {
 /** Short-lived helper runs (version, license check). Stopped when the app quits so none is left behind. */
 const helpers = new Set<ChildProcess>()
 export function killHelpers() {
-  for (const c of helpers) c.kill()
+  for (const c of helpers) c.kill('SIGKILL')
+  if (privateDir) {
+    try {
+      fs.rmSync(privateDir, { recursive: true, force: true })
+    } catch {
+      /* left for the system */
+    }
+  }
 }
 
-function capture(bin: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number | null; out: string }> {
+/** How long a short THOR run may take before it is stopped, and how long it then has to end before it is killed. Tests shorten them. */
+export const HELPER_TIMEOUTS = { flags: 20_000, probe: 120_000, kill: 3000 }
+
+/** A folder of this application's own for names handed to THOR: in the shared temporary folder another user could put a file of the same name first. */
+let privateDir: string | undefined
+const privatePath = (name: string) => path.join((privateDir ??= fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-'))), name)
+
+/**
+ * Runs THOR for a short answer. On a timeout THOR is asked to stop and, when it does not within 3 s, killed; the answer comes when THOR has
+ * exited (and its output has been read, at most 1 s later: a process THOR started could keep the output open), so a THOR that ignores the
+ * request never holds up whatever waits for it. `timedOut` says that it was stopped.
+ */
+function capture(bin: string, args: string[], cwd: string, timeoutMs: number): Promise<{ code: number | null; out: string; timedOut?: boolean }> {
   return new Promise((resolve) => {
     let out = ''
-    const c = startThor(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] }) as ChildProcess & { stdout: NodeJS.ReadableStream; stderr: NodeJS.ReadableStream }
+    let timedOut = false
+    let settled = false
+    let hard: NodeJS.Timeout | undefined
+    const done = (code: number | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(t)
+      clearTimeout(hard)
+      resolve({ code, out, ...(timedOut ? { timedOut } : {}) })
+    }
+    const c = startThor(bin, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }) as ChildProcess & { stdout: NodeJS.ReadableStream; stderr: NodeJS.ReadableStream }
     helpers.add(c)
     c.once('close', () => helpers.delete(c))
-    const t = setTimeout(() => c.kill(), timeoutMs)
+    const t = setTimeout(() => {
+      timedOut = true
+      c.kill()
+      hard = setTimeout(() => c.kill('SIGKILL'), HELPER_TIMEOUTS.kill)
+    }, timeoutMs)
     c.stdout.on('data', (d) => (out += d))
     c.stderr.on('data', (d) => (out += d))
-    c.on('error', (e) => resolve({ code: null, out: String(e) }))
-    c.on('close', (code) => {
-      clearTimeout(t)
-      resolve({ code, out })
+    c.on('error', (e) => {
+      out += String(e)
+      done(null)
     })
+    c.on('exit', (code) => setTimeout(() => done(code), 1000))
+    c.on('close', (code) => done(code))
   })
 }
 
@@ -155,7 +189,7 @@ async function probeRun(bin: string, thorDir: string, args: string[], extra: str
       bin,
       [...args.map(fill), '--path', empty, '--threads', '1', '--json', json, '--no-html', '--no-csv', '--silent', '--output-directory', tmp, ...extra.map(fill)],
       thorDir,
-      120_000
+      HELPER_TIMEOUTS.probe
     )
     const licenses: LicenseInfo[] = []
     const messages: { level: string; message: string }[] = []
@@ -197,7 +231,12 @@ async function probeRun(bin: string, thorDir: string, args: string[], extra: str
     }
     return { ok: run.code === 0 && logged && finished && !busy && !messages.some((m) => m.level === 'Error'), busy, licenseError, licenses, messages, unavailable }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true })
+    // A folder THOR still holds (Windows) must not turn the answer into an error.
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 })
+    } catch {
+      /* left for the system */
+    }
   }
 }
 
@@ -338,7 +377,7 @@ export async function getThorInfo(thorDir: string, withLicenses: boolean, force 
   // A folder whose THOR does not start (a bad build, a missing file) is the one that needs an upgrade most.
   const utilAvailable = thorDir ? !!findThorUtil(thorDir) : false
   if (!bin) return { ok: false, error: thorDir ? 'No THOR executable found in the selected folder' : 'No THOR folder has been chosen yet', licenses: [], licenseFiles, download, utilAvailable, workstationHostname }
-  const v = await capture(bin, ['--version'], thorDir, 20_000)
+  const v = await capture(bin, ['--version'], thorDir, HELPER_TIMEOUTS.flags)
   if (v.code !== 0) return { ok: false, binary: bin, error: `THOR did not start: ${v.out.split('\n')[0]}`, licenses: [], licenseFiles, download, utilAvailable, workstationHostname }
   // Without licenses=true THOR is not started for the license: the answer of an earlier check is attached when there is one.
   const probe = withLicenses ? await licenseProbe(thorDir, force) : knownLicense(thorDir)
@@ -389,18 +428,23 @@ function supportsFlag(bin: string, cwd: string, flag: string, value: string): Pr
   }
   let known = flagSupport.get(key)
   if (!known) {
-    known = capture(bin, [flag, value, '--version'], cwd, 20_000).then((r) => r.code === 0 && /^THOR\s+\S+/m.test(r.out))
+    const asked = capture(bin, [flag, value, '--version'], cwd, HELPER_TIMEOUTS.flags)
+    known = asked.then((r) => r.code === 0 && /^THOR\s+\S+/m.test(r.out))
     flagSupport.set(key, known)
+    // A THOR that did not answer in time (or could not be started) has said nothing about the flag: asked again next time.
+    void asked.then((r) => {
+      if ((r.timedOut || r.code === null) && flagSupport.get(key) === known) flagSupport.delete(key)
+    })
   }
   return known
 }
 
 /** `--progress-output`: the JSON progress stream. */
-export const supportsProgressOutput = (bin: string, cwd: string) => supportsFlag(bin, cwd, '--progress-output', path.join(os.tmpdir(), 'thorlab-progress-probe'))
+export const supportsProgressOutput = (bin: string, cwd: string) => supportsFlag(bin, cwd, '--progress-output', privatePath('progress-probe'))
 
 /** `--command-pipe`: the live command channel (ThorCommand). The value is only checked for being understood, never connected to. */
 export const supportsCommandPipe = (bin: string, cwd: string) =>
-  supportsFlag(bin, cwd, '--command-pipe', process.platform === 'win32' ? '\\\\.\\pipe\\thorlab-probe' : path.join(os.tmpdir(), 'thorlab-command-probe'))
+  supportsFlag(bin, cwd, '--command-pipe', process.platform === 'win32' ? `\\\\.\\pipe\\thorlab-probe-${process.pid}-${Date.now().toString(36)}` : privatePath('command-probe'))
 
 /**
  * What THOR says when it does not accept the flags it was started with. It prints its list of flags and then names the problem: "Problem:
@@ -438,8 +482,9 @@ export function checkCustomFlags(thorDir: string, args: string[]): Promise<FlagC
   const key = [bin, modified, ...args].join('\0')
   const known = flagChecks.get(key)
   if (known) return known
-  const asked = capture(bin, ['--version', ...args], thorDir, 20_000).then((r): FlagCheck => {
+  const asked = capture(bin, ['--version', ...args], thorDir, HELPER_TIMEOUTS.flags).then((r): FlagCheck => {
     if (r.code === 0 && /^THOR\s+\S+/m.test(r.out)) return { status: 'ok' }
+    if (r.timedOut) return { status: 'unchecked', message: `THOR did not answer within ${Math.round(HELPER_TIMEOUTS.flags / 1000)} seconds. Try again.` }
     if (r.code === null) return { status: 'unchecked', message: `THOR could not be started to read the flags: ${r.out.trim().split('\n')[0].slice(0, 200)}` }
     const problem = commandLineProblem(r.out)
     return {

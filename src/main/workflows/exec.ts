@@ -108,34 +108,50 @@ const isAlive = (pid: number, group: boolean) => {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-/** A process and everything below it on Windows, from Win32_Process (best effort: empty when it cannot be read within a few seconds). */
-function windowsTree(root: number): Promise<number[]> {
+/**
+ * Windows programs by their full path: a bare name is looked for in the current folder first, which may be an evidence or download folder
+ * with a planted taskkill.exe in it.
+ */
+const system32 = () => path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
+const TASKKILL = () => path.join(system32(), 'taskkill.exe')
+const POWERSHELL = () => path.join(system32(), 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+
+/** Every process on Windows with its parent and creation time, from Win32_Process (best effort: empty when it cannot be read within a few seconds). */
+function windowsProcesses(): Promise<{ pid: number; parent: number; created: string }[]> {
   return new Promise((resolve) => {
     execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'],
+      POWERSHELL(),
+      ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.ToFileTimeUtc())" }'],
       { windowsHide: true, timeout: 5000, maxBuffer: 4 * 1024 * 1024 },
       (err, out) => {
         if (err) return resolve([])
-        const children = new Map<number, number[]>()
+        const all: { pid: number; parent: number; created: string }[] = []
         for (const line of String(out).split(/\r?\n/)) {
-          const [p, parent] = line.trim().split(/\s+/).map(Number)
-          if (!p || Number.isNaN(parent)) continue
-          children.set(parent, [...(children.get(parent) ?? []), p])
+          const [p, parent, created] = line.trim().split(/\s+/)
+          if (!Number(p) || Number.isNaN(Number(parent))) continue
+          all.push({ pid: Number(p), parent: Number(parent), created: created ?? '' })
         }
-        const all: number[] = []
-        const walk = (p: number) => {
-          for (const c of children.get(p) ?? []) {
-            if (all.includes(c) || c === root) continue
-            all.push(c)
-            walk(c)
-          }
-        }
-        walk(root)
         resolve(all)
       }
     )
   })
+}
+
+/** A process and everything below it on Windows, each with its creation time (to tell it from a later process that got the same id). */
+async function windowsTree(root: number): Promise<{ pid: number; created: string }[]> {
+  const all = await windowsProcesses()
+  const children = new Map<number, typeof all>()
+  for (const p of all) children.set(p.parent, [...(children.get(p.parent) ?? []), p])
+  const tree: { pid: number; created: string }[] = []
+  const walk = (pid: number) => {
+    for (const c of children.get(pid) ?? []) {
+      if (c.pid === root || tree.some((t) => t.pid === c.pid)) continue
+      tree.push({ pid: c.pid, created: c.created })
+      walk(c.pid)
+    }
+  }
+  walk(root)
+  return tree
 }
 
 /**
@@ -149,17 +165,20 @@ export async function killTree(child: ChildProcess, graceMs = 10_000, platform: 
   const exited = () => child.exitCode !== null || child.signalCode !== null
   if (platform === 'win32') {
     const taskkill = (force: boolean) =>
-      new Promise<void>((resolve) => execFile('taskkill', ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], { windowsHide: true }, () => resolve()))
+      new Promise<void>((resolve) => execFile(TASKKILL(), ['/PID', String(pid), '/T', ...(force ? ['/F'] : [])], { windowsHide: true }, () => resolve()))
     // The processes it started, listed before anything ends: afterwards the parent links are gone.
     const tree = await windowsTree(pid)
-    const survivors = () => tree.filter((p) => isAlive(p, false))
+    const survivors = () => tree.filter((p) => isAlive(p.pid, false))
     await taskkill(false)
     for (let t = 0; t < graceMs && (!exited() || survivors().length); t += 200) await sleep(200)
     if (exited() && !survivors().length) return 'exited'
     await taskkill(true)
+    // Ended by number only when the process with that number is still the one listed: after the grace time the number may belong to another.
+    const now = await windowsProcesses()
     for (const p of survivors()) {
+      if (!now.some((q) => q.pid === p.pid && q.created === p.created)) continue
       try {
-        process.kill(p)
+        process.kill(p.pid)
       } catch {
         /* gone, or not ours to end */
       }
