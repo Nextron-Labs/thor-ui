@@ -330,7 +330,7 @@ A scan that is queued or running has neither: cancel it first. The app deletes o
 | Workflow runs, `workflow-runs/` | in the results folder, beside the scans | in the results folder, beside the scans |
 | The application's log, `app.log` | `ThorLabData/logs/` | Electron's log folder for the app: `~/Library/Logs/thor-lab-ui` (macOS), `~/.config/thor-lab-ui/logs` (Linux), `%APPDATA%\thor-lab-ui\logs` (Windows) |
 
-On every start the app lists the scans it finds in the results folder (each scan folder has a `run.json`), which is why earlier scans appear again. The results folder can be changed in Settings.
+On every start the app lists the scans it finds in the results folder (each scan folder has a `run.json`), which is why earlier scans appear again. The window opens first and says *Loading earlier scans (n of N)* while every scan's log is read again (with a long history that takes a while); the scans and workflow runs are listed when that is done. The results folder can be changed in Settings.
 
 **The application's log.** `app.log` records what THOR UI did and what went wrong: its start, the scans it listed (and the folders it could not), each change of a scan's state, and errors no part of it handled. It holds no API key, no license and nothing of the evidence; each scan keeps THOR's own output in its folder. It grows to 2 MB and keeps two older files (`app.1.log`, `app.2.log`). **Settings → About** shows where it is, opens its folder (*Show the log*), and *Copy diagnostics* copies what a question to support needs: the versions, the folders, how many scans were found, and the end of the log. An error in the main process that nothing handled is written there and shown once; when the page of the window crashes, THOR UI asks whether to reload it (scans go on either way).
 
@@ -411,6 +411,8 @@ THOR UI killed during a scan: `scripts/e2e-crash-mid-scan.mjs` (a scan is starte
 The application's log and crashes: `scripts/e2e-app-log.mjs` (the start and the listed scans are in `logs/app.log`, an error nothing handles is written there and shown once, a crashed page of the window is offered a reload and comes back, Copy diagnostics has the versions, the scans and the end of the log; no THOR needed; it runs on CI).
 
 What the page may ask: `scripts/e2e-ipc-boundary.mjs` (a THOR folder or license file the page names is refused and one chosen in the app's dialog is taken, a scan with arguments of the wrong kind is refused and nothing is created, paging out of bounds is clamped; no THOR needed; it runs on CI).
+
+The window before the earlier scans: `scripts/e2e-window-first.mjs` (30 scans of 4,000 findings: the window says it is loading them, then lists all of them; no THOR needed; it runs on CI). The end-to-end scripts wait for that loading to finish (`launch()` in `scripts/e2e-lib.mjs`).
 
 Leaving while scans run: `scripts/e2e-quit.mjs` (closing the window and Quit both ask first; Keep open keeps the window and the scan, Cancel scans and exit stops THOR and then leaves; a stand-in scanner, no real THOR needed).
 

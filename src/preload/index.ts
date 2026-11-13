@@ -55,6 +55,16 @@ contextBridge.exposeInMainWorld('lab', {
   capabilities: () => call('app:capabilities'),
   reveal: (what: 'settings' | 'log') => call('app:reveal', what),
   appDiagnostics: () => call('app:diagnostics'),
+  onRestoreProgress: (cb: (p: { done: number; total: number }) => void) => {
+    const h = (_e: unknown, p: { done: number; total: number }) => cb(p)
+    ipcRenderer.on('app:restoreProgress', h)
+    return () => ipcRenderer.removeListener('app:restoreProgress', h)
+  },
+  onRestored: (cb: () => void) => {
+    const h = () => cb()
+    ipcRenderer.on('app:restored', h)
+    return () => ipcRenderer.removeListener('app:restored', h)
+  },
   freeSpace: (dir: string) => call('app:freeSpace', dir),
   open: (id: string, what: 'folder' | 'report') => call('run:open', id, what),
   archive: (id: string, on: boolean) => call('run:archive', id, on),

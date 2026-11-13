@@ -26,6 +26,9 @@ export interface LabStore {
   /** The first round of questions to the main process failed: why, for the error screen that offers to try again. */
   loadError?: string
   retryLoad(): void
+  /** The scans and workflow runs of the results folder are still being read after the start, and how far that has got. */
+  restoring: boolean
+  restoreProgress?: { done: number; total: number }
   /** What was wrong with settings.json at the start; cleared by a successful save or by the person. */
   settingsProblem?: string
   dismissSettingsProblem(): void
@@ -94,6 +97,22 @@ export function LabProvider({ children }: { children: ReactNode }) {
   const [loadError, setLoadError] = useState<string>()
   const [loadAttempt, setLoadAttempt] = useState(0)
   const [settingsProblem, setSettingsProblem] = useState<string>()
+  const [restoring, setRestoring] = useState(true)
+  const [restoreProgress, setRestoreProgress] = useState<{ done: number; total: number }>()
+  // The end of the reading can come before the answer to the first question: then that answer's "still reading" is out of date.
+  const restoredSeen = useRef(false)
+  useEffect(() => {
+    const offProgress = window.lab.onRestoreProgress(setRestoreProgress)
+    const offDone = window.lab.onRestored(() => {
+      restoredSeen.current = true
+      setRestoring(false)
+      void window.lab.runs().then(setRuns, () => undefined)
+    })
+    return () => {
+      offProgress()
+      offDone()
+    }
+  }, [])
   const [runs, setRuns] = useState<RunSummary[]>([])
   const [settings, setSettings] = useState<Settings>(EMPTY_SETTINGS)
   const [scanner, setScanner] = useState<ThorInfo | null>(null)
@@ -166,6 +185,10 @@ export function LabProvider({ children }: { children: ReactNode }) {
         setRuns(r)
         setCapabilities(c)
         setSettingsProblem(c.settingsProblem)
+        if (!restoredSeen.current) {
+          setRestoring(!!c.restoring)
+          setRestoreProgress(c.restoreProgress)
+        }
         if (s.thorDir) await refreshScanner()
         if (gone) return
         setLoadError(undefined)
@@ -280,8 +303,8 @@ export function LabProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo<LabStore>(
-    () => ({ loaded, loadError, retryLoad, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, setDevelopmentRelease, lastSetup, util, runUtil }),
-    [loaded, loadError, retryLoad, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, lastSetup, util, runUtil]
+    () => ({ loaded, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, setDevelopmentRelease, lastSetup, util, runUtil }),
+    [loaded, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, lastSetup, util, runUtil]
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

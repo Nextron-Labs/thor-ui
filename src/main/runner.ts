@@ -209,8 +209,11 @@ export class RunManager extends EventEmitter {
    * program or was written by a newer version is listed as unreadable (see unreadable()) and never written to. A record is written back
    * only when its state changed; everything else here is derived from the folder again at every start.
    */
-  async restore(dirs: string[]) {
+  async restore(dirs: string[], onProgress?: (done: number, total: number) => void) {
+    let done = 0
     for (const d of dirs) {
+      if (done > 0) onProgress?.(done, dirs.length)
+      done++
       let text: string
       try {
         text = fs.readFileSync(path.join(d, 'run.json'), 'utf8')
@@ -305,6 +308,7 @@ export class RunManager extends EventEmitter {
         else this.unreadableScans.push({ dir: d, reason: `it could not be loaded (${e?.message ?? e})` })
       }
     }
+    onProgress?.(dirs.length, dirs.length)
   }
 
   /**

@@ -101,6 +101,8 @@ export async function launch(sb, { hidden = true, env = {} } = {}) {
     page.errors.push(e.message)
   })
   await page.waitForSelector('.shell', { timeout: 20000 })
+  // The window is there before the earlier scans are read (src/main/index.ts restoreAll): wait for them, so a script sees every scan.
+  await page.waitForSelector('.shell:not([aria-busy])', { timeout: 120000 })
   return { app, page }
 }
 
