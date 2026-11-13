@@ -30,7 +30,10 @@ const report = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-smoke-')
 const args = [`--smoke-test=${report}`, ...(process.platform === 'linux' && process.env.CI ? ['--no-sandbox'] : [])]
 
 console.log(`Launching ${exe}`)
-const child = spawn(exe, args, { stdio: 'inherit' })
+// Test hooks that a packaged build must ignore: another page with the bridge to the main process, another profile, a hidden window.
+const decoyProfile = fs.mkdtempSync(path.join(os.tmpdir(), 'thorlab-smoke-decoy-'))
+const env = { ...process.env, ELECTRON_RENDERER_URL: 'http://127.0.0.1:9/decoy', THORLAB_USER_DATA: decoyProfile, THORLAB_E2E_HIDDEN: '1' }
+const child = spawn(exe, args, { stdio: 'inherit', env })
 const timer = setTimeout(() => {
   console.error('Timed out after 90 s')
   child.kill('SIGKILL')
@@ -46,7 +49,14 @@ child.on('exit', (code, signal) => {
     process.exit(1)
   }
   console.log(JSON.stringify(r, null, 2))
-  if (!r.ok || code !== 0) {
+  const hardening = [
+    [r.pageUrl?.startsWith('file:'), `the page comes from the application, not from ELECTRON_RENDERER_URL (${r.pageUrl})`],
+    [r.userData && !r.userData.startsWith(decoyProfile), `the profile is not moved by THORLAB_USER_DATA (${r.userData})`],
+    [Array.isArray(r.menuRoles) && !r.menuRoles.some((x) => ['reload', 'forcereload', 'toggledevtools'].includes(x)), `the menu has no Reload or developer tools (${r.menuRoles})`],
+    [r.devToolsOpened === false, 'the developer tools cannot be opened']
+  ]
+  for (const [pass, what] of hardening) console.log(`${pass ? 'ok  ' : 'FAIL'} ${what}`)
+  if (!r.ok || code !== 0 || (r.packaged && hardening.some(([pass]) => !pass))) {
     console.error('Smoke test FAILED')
     process.exit(1)
   }
