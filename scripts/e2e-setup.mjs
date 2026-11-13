@@ -2,7 +2,7 @@
 // stand-ins (the app is pointed at them with THORLAB_PORTAL_URL / THORLAB_UPDATE_URL, honoured by unpackaged builds only) and the
 // downloaded THOR is a shell script, so nothing leaves this machine and no contract is used.
 // Two flows: an API key (license from the portal, then THOR), and a license file the user already has (THOR for that license).
-// The stand-in update server only has THOR Lite, and only in the development release (as with the real one, THOR 11 is not in
+// The stand-in update server only has THOR Lite (for the system it runs on), and only in the development release (as with the real one, THOR 11 is not in
 // the tech preview yet): the flows tick "Development release", and one flow leaves it off and must fail without asking development.
 // Usage: node scripts/e2e-setup.mjs [screenshot-dir]
 import crypto from 'node:crypto'
@@ -18,6 +18,9 @@ const KEY = 'e2e-api-key'
 const LIC = Buffer.from('-----BEGIN stand-in license-----\n')
 const MD5 = crypto.createHash('md5').update(LIC).digest('hex')
 const future = Math.floor(Date.now() / 1000) + 86400 * 90
+// The update server's product name and title for this computer's system (src/main/update.ts), as the app asks for it.
+const OS_NAME = process.platform === 'darwin' ? 'macos' : process.arch === 'arm64' ? 'linux-arm' : 'linux'
+const PRETTY = process.platform === 'darwin' ? 'THOR Lite for MacOS' : 'THOR Lite for Linux'
 
 const thor = `#!/bin/sh
 for a in "$@"; do if [ "$a" = "--version" ]; then echo "THOR 11.0.0-rc.1"; echo "Build standin (2026-01-01 00:00:00) (darwin, arm64)"; exit 0; fi; done
@@ -45,7 +48,7 @@ exit 1`
 const buildZip = (script) =>
   new Promise((resolve) => {
     const z = new yazl.ZipFile()
-    for (const n of ['thor-macosx', 'thor-linux-64']) z.addBuffer(Buffer.from(script), `thor/${n}`, { mode: 0o100755 })
+    for (const n of ['thor-macosx', 'thor-linux-64', 'thor-linux-arm64']) z.addBuffer(Buffer.from(script), `thor/${n}`, { mode: 0o100755 })
     z.addBuffer(Buffer.from('sig'), 'thor/signatures/a.sig')
     const parts = []
     z.outputStream.on('data', (c) => parts.push(c)).on('end', () => resolve(Buffer.concat(parts)))
@@ -80,9 +83,9 @@ function handle(req, res, body) {
     // This license is only valid for THOR Lite, and THOR 11 is only in the development release.
     const asked = `${url.searchParams.get('product')}|${url.searchParams.get('channel')}`
     askedList.push(asked)
-    if (asked !== 'thor-lite-macos|development') return res.writeHead(401).end('{"message":"License not valid for this product"}')
+    if (asked !== `thor-lite-${OS_NAME}|development`) return res.writeHead(401).end('{"message":"License not valid for this product"}')
     // Slow enough for the progress bar to be seen.
-    res.writeHead(200, { 'x-version': '11.0.0-rc.1', 'x-pretty-name': 'THOR Lite for MacOS', 'content-length': String(zip.length) })
+    res.writeHead(200, { 'x-version': '11.0.0-rc.1', 'x-pretty-name': PRETTY, 'content-length': String(zip.length) })
     res.write(zip.subarray(0, 100))
     return setTimeout(() => res.end(zip.subarray(100)), 1200)
   }
@@ -101,6 +104,7 @@ const checkFolder = (sb) => {
 }
 
 async function flow(name, drive, { ready = true, verify, licenseNote } = {}) {
+  askedList.length = 0 // what an earlier flow asked (one that failed before reading it) is not this flow's
   const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: '' } })
   const { app, page } = await launch(sb, { env: { THORLAB_PORTAL_URL: `${base}/portal`, THORLAB_UPDATE_URL: base } })
   console.log(`--- ${name}`)
@@ -119,7 +123,7 @@ async function flow(name, drive, { ready = true, verify, licenseNote } = {}) {
     await snap(ready ? 'ready' : 'crashed')
     const step1 = (await page.locator('.setupstep').first().innerText()).replace(/\s+/g, ' ')
     console.log('step 1     :', step1)
-    if (!step1.includes('Downloaded THOR Lite for MacOS 11.0.0-rc.1 (development release)')) throw new Error('the download is not shown')
+    if (!step1.includes(`Downloaded ${PRETTY} 11.0.0-rc.1 (development release)`)) throw new Error('the download is not shown')
     if (!step1.includes(path.join(sb.user, 'THOR'))) throw new Error('the location is not shown')
     if (!ready && !step1.includes('did not start: SIGSEGV')) throw new Error('the failure is not shown')
     if (licenseNote) {
