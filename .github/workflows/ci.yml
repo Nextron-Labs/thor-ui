@@ -55,6 +55,7 @@ jobs:
           xvfb-run -a node scripts/e2e-excludes.mjs
           xvfb-run -a node scripts/e2e-activity.mjs
           xvfb-run -a node scripts/e2e-customflags.mjs
+          xvfb-run -a node scripts/e2e-app-log.mjs
       # The scan lifecycle of the real app on Windows, with the simulated scanner (Windows starts it through THORLAB_STANDIN, see
       # src/main/standin.ts): starting, cancelling and leaving with a scan running, and THOR UI killed while THOR goes on scanning.
       - name: Build and exercise scans on Windows

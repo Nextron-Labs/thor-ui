@@ -743,6 +743,8 @@ export interface Capabilities {
   platform: string
   /** What was wrong with settings.json when the app started and what was done about it (a damaged file set aside, fields replaced). */
   settingsProblem?: string
+  /** The application's own log (main/appLog.ts), when it could be created. */
+  logFile?: string
 }
 
 /** What the New scan form submits. */

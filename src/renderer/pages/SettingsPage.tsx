@@ -1,6 +1,6 @@
 import { notificationSettings } from '../../shared/notifications'
 import { NotificationOptions } from './settings/NotificationOptions'
-import { CircleAlert, CircleArrowUp, CircleCheck, ChevronDown, ChevronRight, ExternalLink, FolderOpen, LoaderCircle, RefreshCw, RotateCcw, Upload } from 'lucide-react'
+import { CircleAlert, CircleArrowUp, CircleCheck, ChevronDown, ChevronRight, ClipboardCopy, ExternalLink, FolderOpen, LoaderCircle, RefreshCw, RotateCcw, Upload } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { LicenseCapabilities, Settings, UtilAction } from '../../shared/types'
 import { cleanError } from '../lib/hooks'
@@ -164,6 +164,31 @@ function LicenseCovers({ caps }: { caps: LicenseCapabilities }) {
         {row('Audit trail', caps.auditTrail)}
       </dl>
     </div>
+  )
+}
+
+/** Copies what support needs (see app:diagnostics in main/index.ts) and says that it did. */
+function DiagnosticsButton() {
+  const [state, setState] = useState<'idle' | 'busy' | 'done' | 'error'>('idle')
+  const copy = async () => {
+    setState('busy')
+    try {
+      await window.lab.copy(await window.lab.appDiagnostics())
+      setState('done')
+    } catch {
+      setState('error')
+    }
+  }
+  return (
+    <>
+      <Button size="sm" icon={state === 'done' ? CircleCheck : ClipboardCopy} loading={state === 'busy'} onClick={() => void copy()}>
+        {state === 'done' ? 'Copied' : 'Copy diagnostics'}
+      </Button>
+      <span className="sr-only" role="status">
+        {state === 'done' ? 'Diagnostics copied to the clipboard' : state === 'error' ? 'The diagnostics could not be copied' : ''}
+      </span>
+      {state === 'error' && <span className="status status--err">The diagnostics could not be copied.</span>}
+    </>
   )
 }
 
@@ -516,7 +541,24 @@ export function SettingsPage() {
           <dd>
             Electron {capabilities.electron} · {capabilities.platform}
           </dd>
+          {capabilities.logFile && (
+            <>
+              <dt>Log</dt>
+              <dd>
+                <BreakablePath className="mono" value={capabilities.logFile} />
+              </dd>
+            </>
+          )}
         </dl>
+        <p className="muted">What THOR UI did and the errors it ran into are in its log; each scan keeps THOR’s own output in its folder. For a question to support, copy the diagnostics: versions, folders, what was found, and the end of the log. No license, key or evidence content is in it.</p>
+        <div className="input-row">
+          <DiagnosticsButton />
+          {capabilities.logFile && (
+            <Button variant="ghost" size="sm" icon={FolderOpen} onClick={() => void window.lab.reveal('log')}>
+              Show the log
+            </Button>
+          )}
+        </div>
       </Section>
 
       {(dirty || saved || saveError) && (

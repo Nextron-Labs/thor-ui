@@ -328,8 +328,11 @@ A scan that is queued or running has neither: cancel it first. The app deletes o
 | Results of the scans | `ThorLabData/results/` | `~/Documents/THOR Lab Results` |
 | Saved workflows, `workflows/` | `ThorLabData/workflows/` | the user-data folder above |
 | Workflow runs, `workflow-runs/` | in the results folder, beside the scans | in the results folder, beside the scans |
+| The application's log, `app.log` | `ThorLabData/logs/` | Electron's log folder for the app: `~/Library/Logs/thor-lab-ui` (macOS), `~/.config/thor-lab-ui/logs` (Linux), `%APPDATA%\thor-lab-ui\logs` (Windows) |
 
 On every start the app lists the scans it finds in the results folder (each scan folder has a `run.json`), which is why earlier scans appear again. The results folder can be changed in Settings.
+
+**The application's log.** `app.log` records what THOR UI did and what went wrong: its start, the scans it listed (and the folders it could not), each change of a scan's state, and errors no part of it handled. It holds no API key, no license and nothing of the evidence; each scan keeps THOR's own output in its folder. It grows to 2 MB and keeps two older files (`app.1.log`, `app.2.log`). **Settings → About** shows where it is, opens its folder (*Show the log*), and *Copy diagnostics* copies what a question to support needs: the versions, the folders, how many scans were found, and the end of the log. An error in the main process that nothing handled is written there and shown once; when the page of the window crashes, THOR UI asks whether to reload it (scans go on either way).
 
 **One window per settings folder.** Starting the app a second time while it runs (a second double-click, another `npm start` of a checkout that shares the settings folder) shows the window that is already open and starts nothing else: a second copy would treat the first one's running scans as interrupted and both would overwrite each other's settings, decisions and notes. Two copies with *different* settings folders (two portable folders, or `THORLAB_USER_DATA`) can still run side by side; give each its own results folder.
 
@@ -404,6 +407,8 @@ Scan folders that cannot be listed: `scripts/e2e-results-folder.mjs` (a record c
 A scan whose log is gone: `scripts/e2e-missing-log.mjs` (the log of a finished scan with findings is deleted: its counts are kept, it is marked partial with an error issue, the scan page names the missing log and does not call it clean, and `run.json` is not rewritten; no THOR needed; it runs on CI).
 
 THOR UI killed during a scan: `scripts/e2e-crash-mid-scan.mjs` (a scan is started, the application's main process is killed, THOR keeps scanning; at the next start the scan is Running and followed, the scan page says so, it cannot be deleted, and Cancel stops THOR and records Cancelled; a stand-in scanner, no real THOR needed; it runs on CI).
+
+The application's log and crashes: `scripts/e2e-app-log.mjs` (the start and the listed scans are in `logs/app.log`, an error nothing handles is written there and shown once, a crashed page of the window is offered a reload and comes back, Copy diagnostics has the versions, the scans and the end of the log; no THOR needed; it runs on CI).
 
 Leaving while scans run: `scripts/e2e-quit.mjs` (closing the window and Quit both ask first; Keep open keeps the window and the scan, Cancel scans and exit stops THOR and then leaves; a stand-in scanner, no real THOR needed).
 

@@ -10,6 +10,7 @@ import { plural } from '../shared/format'
 import { isOpenableLink } from '../shared/links'
 import type { Capabilities, FindingQuery, FlagCheck, RunActionResult, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
+import { initLog, log, logFile, logTail } from './appLog'
 import { createQuitGuard } from './quitGuard'
 import { normaliseSettings, readSettings, SETTING_LABELS, SETTINGS_VERSION, type SettingsFileState, writeSettings } from './settingsFile'
 import { handoverHtml } from './handover'
@@ -50,6 +51,7 @@ let portableProblem: string | undefined
 if (process.env.THORLAB_USER_DATA) {
   // Test harness hook (never set in normal use): isolate settings and results.
   app.setPath('userData', process.env.THORLAB_USER_DATA)
+  app.setPath('logs', path.join(process.env.THORLAB_USER_DATA, 'logs'))
 } else if (app.isPackaged) {
   const dataDir = dataDirFor(launch)
   const writable = ensureWritableDir(dataDir)
@@ -72,6 +74,26 @@ if (process.env.THORLAB_USER_DATA) {
  */
 const primary = app.requestSingleInstanceLock()
 if (!primary) app.exit(0)
+else {
+  // The application's own log (see appLog.ts), and what reaches no handler of its own goes there instead of disappearing.
+  try {
+    initLog(app.getPath('logs'))
+  } catch {
+    /* no log rather than no application */
+  }
+  log('info', `THOR UI ${app.getVersion()} starts (Electron ${process.versions.electron}, ${process.platform} ${process.arch}${app.isPackaged ? (portable ? ', portable' : '') : ', development build'})`, { userData: app.getPath('userData') })
+  let errorShown = false
+  process.on('uncaughtException', (e) => {
+    log('error', 'Uncaught exception in the main process', e)
+    if (errorShown || !app.isReady()) return
+    errorShown = true
+    dialog.showErrorBox('THOR UI ran into an error', `It keeps running, but something may not work as expected. The details are in the log${logFile() ? `: ${logFile()}` : '.'}\n\n${String(e?.message ?? e).slice(0, 500)}`)
+  })
+  process.on('unhandledRejection', (r) => log('error', 'Unhandled promise rejection in the main process', r))
+  app.on('child-process-gone', (_e, d) => {
+    if (d.reason !== 'clean-exit') log('warn', `A helper process of the application ended: ${d.type}${d.name ? ` (${d.name})` : ''}, ${d.reason}, exit code ${d.exitCode}`)
+  })
+}
 app.on('second-instance', () => {
   if (!win || win.isDestroyed()) return // still starting: the window appears when it is ready
   if (win.isMinimized()) win.restore()
@@ -91,7 +113,8 @@ const capabilities = (): Capabilities => ({
   appVersion: app.getVersion(),
   electron: process.versions.electron,
   platform: `${process.platform} ${process.arch}`,
-  settingsProblem: settingsState.problem
+  settingsProblem: settingsState.problem,
+  logFile: logFile()
 })
 
 /** Tests point the portal and the update server at stand-ins. A packaged build never lets an environment variable redirect an API key. */
@@ -272,6 +295,21 @@ async function createWindow() {
   win.on('closed', () => {
     win = null
   })
+  // The page of the window crashed or was killed: say so and offer to load it again, instead of leaving an empty window.
+  win.webContents.on('render-process-gone', async (_e, d) => {
+    log('error', `The window's page stopped: ${d.reason}, exit code ${d.exitCode}`)
+    if (d.reason === 'clean-exit' || !win || win.isDestroyed()) return
+    const r = await dialog.showMessageBox(win, {
+      type: 'error',
+      message: 'The THOR UI window stopped working.',
+      detail: `Scans go on. Reload the window to see them again.${logFile() ? ` The log is ${logFile()}.` : ''}`,
+      buttons: ['Reload', 'Quit'],
+      defaultId: 0,
+      cancelId: 0
+    })
+    if (r.response === 0 && win && !win.isDestroyed()) win.webContents.reload()
+    else app.quit()
+  })
   // The page shows the logo at the start when its address says so (ui/Splash.tsx).
   const splash = splashEnabled(process.env, !!smoke)
   if (process.env.ELECTRON_RENDERER_URL) await win.loadURL(splash ? `${process.env.ELECTRON_RENDERER_URL}?splash=1` : process.env.ELECTRON_RENDERER_URL)
@@ -317,8 +355,19 @@ app.whenReady().then(async () => {
     await restoreRuns()
   } catch (e: any) {
     // Every scan folder is checked on its own (see RunManager.restore); this is for what nobody expected. The window opens regardless.
+    log('error', 'Earlier scans could not be listed', e)
     dialog.showErrorBox('Earlier scans could not be listed', String(e?.message ?? e))
   }
+  const unreadable = runs.unreadable()
+  log(unreadable.length ? 'warn' : 'info', `Listed ${plural(runs.list().length, 'scan')} from ${settings.resultsDir}${unreadable.length ? `; ${plural(unreadable.length, 'scan folder')} could not be listed` : ''}`, unreadable.length ? unreadable : undefined)
+  if (settingsState.problem) log('warn', `settings.json: ${settingsState.problem}`)
+  // Each change of a scan's state goes into the log from here on (the scan's own folder has the details).
+  const states = new Map(runs.list().map((r) => [r.config.id, r.state as string]))
+  runs.on('update', (s) => {
+    if (states.get(s.config.id) === s.state) return
+    states.set(s.config.id, s.state)
+    log(s.state === 'Failed' ? 'warn' : 'info', `Scan ${s.config.id} ${s.state}${s.issueErrors ? ` (${plural(s.issueErrors, 'error issue')})` : ''}`, s.state === 'Queued' ? { folder: s.config.outputDir } : undefined)
+  })
   // Workflows after the scans: a scan step that was running is reconciled with what became of its scan.
   const workflowStore = new WorkflowStore(path.join(app.getPath('userData'), 'workflows'), () => path.join(settings.resultsDir, 'workflow-runs'))
   let shells = detectShells()
@@ -481,8 +530,30 @@ app.whenReady().then(async () => {
   ipcMain.handle('run:skip', (_e, id: string, taskId: string) => runs.skipElement(String(id), String(taskId).slice(0, 200)))
   ipcMain.handle('app:copy', (_e, text: string) => clipboard.writeText(String(text)))
   ipcMain.handle('app:capabilities', () => capabilities())
+  // What support needs to know, for the page to copy: versions, where things are, what THOR UI found, and the end of its log.
+  ipcMain.handle('app:diagnostics', async () => {
+    const thor = await getThorInfo(settings.thorDir, false).catch((e) => ({ ok: false, error: String(e?.message ?? e) }) as { ok: boolean; version?: string; error?: string })
+    const list = runs.list()
+    return [
+      `THOR UI ${app.getVersion()} · Electron ${process.versions.electron} · ${process.platform} ${process.arch} · ${os.release()}${portable ? ' · portable' : ''}`,
+      `Settings: ${settingsFile()}`,
+      `THOR folder: ${settings.thorDir || '(none)'} · ${thor.ok ? `THOR ${thor.version ?? ''}` : `not usable: ${thor.error ?? 'unknown'}`}`,
+      `Results folder: ${settings.resultsDir}`,
+      `Scans: ${list.length} listed, ${runs.activeCount()} running, ${list.filter((r) => r.state === 'Queued').length} queued, ${runs.unreadable().length} could not be listed`,
+      `Log: ${logFile() ?? '(none)'}`,
+      '',
+      '--- the end of the log ---',
+      logTail(200)
+    ].join('\n')
+  })
   // Only the settings file can be shown, and it is named here, not by the page: the renderer cannot ask for another path.
   ipcMain.handle('app:reveal', (_e, what: string) => {
+    if (what === 'log') {
+      const f = logFile()
+      if (f && fs.existsSync(f)) shell.showItemInFolder(f)
+      else if (f) return shell.openPath(path.dirname(f))
+      return
+    }
     if (what !== 'settings') return
     const file = settingsFile()
     if (fs.existsSync(file)) shell.showItemInFolder(file)
