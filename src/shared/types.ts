@@ -483,6 +483,12 @@ export interface LaunchInfo {
   env?: Record<string, string>
 }
 
+/** A scan folder whose run.json could not be used when the app started: listed with the reason, never written to. */
+export interface UnreadableScan {
+  dir: string
+  reason: string
+}
+
 export interface RunSummary {
   /** Last checks, retained after the scan; not a guarantee of file readability or evidence integrity. */
   sourceHealth?: SourceHealth[]

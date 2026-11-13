@@ -16,6 +16,7 @@ import type {
   RunActionResult,
   RunDiagnostics,
   RunSummary,
+  UnreadableScan,
   ScanDraft,
   Settings,
   SetupPick,
@@ -64,6 +65,10 @@ export interface LabApi {
   start(d: ScanDraft): Promise<{ summary?: RunSummary; issues: ValidationIssue[] }>
   searchRuns(query: CrossScanQuery): Promise<CrossScanResult>
   runs(): Promise<RunSummary[]>
+  /** Scan folders whose run.json could not be used at the start, with the reason. */
+  unreadableRuns(): Promise<UnreadableScan[]>
+  /** Opens one of those folders; resolves to an error text when it could not be opened. */
+  openUnreadableRun(dir: string): Promise<string>
   cancel(id: string): Promise<void>
   findings(id: string, q: FindingQuery): Promise<FindingPage>
   finding(id: string, seq: number): Promise<FindingDetail>

@@ -25,6 +25,7 @@ import type {
   RunResources,
   RunState,
   RunSummary,
+  UnreadableScan,
   Settings,
   SkipResult,
   SourceHealth,
@@ -43,6 +44,7 @@ import { compareSource, sourceAvailable, sourceProbe } from './sourceHealth'
 import { NotesStore } from './notes'
 import type { Handover } from './handover'
 import { localPathFor } from './localpath'
+import { checkManifest, writeManifest } from './manifest'
 import { JsonlTailer } from './tailer'
 import { newId, readTriage, writeTriage } from './triage'
 import { commandLineProblem, findBinary, supportsCommandPipe, supportsProgressOutput } from './thor'
@@ -101,6 +103,8 @@ interface Handle {
   triageLocked?: boolean
   sourceCheck?: Promise<boolean>
   notes?: NotesStore
+  /** Why run.json could not be written the last time (reported once as a scan issue, until a write succeeds again). */
+  persistError?: string
 }
 
 export interface RunManagerOptions {
@@ -117,6 +121,8 @@ export interface RunManagerOptions {
 
 export class RunManager extends EventEmitter {
   private runs = new Map<string, Handle>()
+  /** Scan folders found at the start whose run.json could not be used, with the reason. They are listed, never written to. */
+  private unreadableScans: UnreadableScan[] = []
   private queue: string[] = []
   private records = new RecordCache()
 
@@ -150,6 +156,11 @@ export class RunManager extends EventEmitter {
     return this.runs.get(id)?.summary
   }
 
+  /** Scan folders whose run.json could not be used at the start, so the page can say so instead of leaving them out without a word. */
+  unreadable(): UnreadableScan[] {
+    return this.unreadableScans.map((u) => ({ ...u }))
+  }
+
   command(id: string): string | undefined {
     const h = this.runs.get(id)
     if (!h) return
@@ -164,15 +175,40 @@ export class RunManager extends EventEmitter {
     return [...this.runs.values()].filter((h) => ACTIVE.includes(h.summary.state)).length
   }
 
-  /** Reload persisted runs; anything that was active when the app closed is Interrupted. */
+  /**
+   * Reload persisted runs; anything that was active when the app closed is Interrupted. A run.json that is damaged, belongs to another
+   * program or was written by a newer version is listed as unreadable (see unreadable()) and never written to. A record is written back
+   * only when its state changed; everything else here is derived from the folder again at every start.
+   */
   async restore(dirs: string[]) {
     for (const d of dirs) {
+      let text: string
       try {
-        const { extraIssues = [], ...s }: RunSummary & { extraIssues?: IssueRow[] } = JSON.parse(fs.readFileSync(path.join(d, 'run.json'), 'utf8'))
+        text = fs.readFileSync(path.join(d, 'run.json'), 'utf8')
+      } catch (e: any) {
+        this.unreadableScans.push({ dir: d, reason: `its run.json cannot be read (${e?.code ?? e?.message ?? e})` })
+        continue
+      }
+      const checked = checkManifest(text)
+      if (!checked.ok) {
+        this.unreadableScans.push({ dir: d, reason: checked.reason })
+        continue
+      }
+      const listed = this.runs.get(checked.run.config.id)
+      if (listed) {
+        // A copy of a scan folder in the same results folder: both stay on disk, the first one found is listed.
+        this.unreadableScans.push({ dir: d, reason: `it has the same scan id (${checked.run.config.id}) as ${path.basename(listed.summary.config.outputDir)}, which is listed. A copy of a scan folder is not listed twice; move one of them to another results folder` })
+        continue
+      }
+      let registered = false
+      try {
+        const { extraIssues = [], ...s } = checked.run
+        const stateBefore = s.state
         // The results folder may have moved (a lab drive with a new letter or mount point): trust where the manifest was found.
         s.config.outputDir = d
         s.jsonPath = runPaths(s.config).jsonl
-        if (s.reportPath) s.reportPath = fs.existsSync(runPaths(s.config).html) ? runPaths(s.config).html : undefined
+        // Also for a scan that THOR finished while the app was closed: the report is there, so the link is.
+        s.reportPath = fs.existsSync(runPaths(s.config).html) ? runPaths(s.config).html : undefined
         // Counts and log-derived issues are rebuilt from the persisted log; only process/launcher issues are stored.
         s.counts = { Alert: 0, Warning: 0, Notice: 0 }
         s.issueCount = 0
@@ -201,6 +237,7 @@ export class RunManager extends EventEmitter {
           if (peak > 0) s.resources = { ...(s.resources ?? { control: 'none' }), peakMemoryMiB: peak }
         }
         const h = this.newHandle(s)
+        registered = true
         h.cancelRequested = s.state === 'Cancelled'
         for (const i of extraIssues) this.addIssue(h, i)
         // The reader's decisions come first, so that every finding meets them as the log is read.
@@ -218,9 +255,11 @@ export class RunManager extends EventEmitter {
           await new ProgressReader(progressFile, (d) => applyProgress(h.summary.progress, d)).poll().catch(() => undefined)
           h.summary.progress.stale = true
         }
-        this.persist(h)
-      } catch {
-        /* skip unreadable manifests */
+        if (s.state !== stateBefore) this.persist(h)
+      } catch (e: any) {
+        const h = registered ? this.runs.get(checked.run.config.id) : undefined
+        if (h) this.addIssue(h, { origin: 'launcher', level: 'Error', message: `The scan could not be loaded completely: ${e?.message ?? e}`, time: new Date().toISOString() })
+        else this.unreadableScans.push({ dir: d, reason: `it could not be loaded (${e?.message ?? e})` })
       }
     }
   }
@@ -237,6 +276,8 @@ export class RunManager extends EventEmitter {
 
   enqueue(cfg: RunConfig): RunSummary {
     buildArgs(cfg) // throws on invalid scope before anything is created
+    // Ids are random; one that is taken (a one in four billion coincidence) would hide the other scan.
+    if (this.runs.has(cfg.id)) throw new Error('A scan with the same id exists already. Start the scan again.')
     try {
       fs.mkdirSync(cfg.outputDir, { recursive: true })
     } catch (e: any) {
@@ -391,18 +432,31 @@ export class RunManager extends EventEmitter {
     this.emit('update', h.summary)
   }
 
-  /** Writes run.json. Returns why it could not be written; most callers carry on regardless (the output folder may be gone). */
+  /**
+   * Writes run.json (in full under another name, then moved into place: see manifest.ts). Returns why it could not be written. Most callers
+   * carry on regardless; the first failure is recorded as a scan issue, so a full or read-only results folder does not go unnoticed.
+   */
   private persist(h: Handle): string | undefined {
     try {
       // The memory trail is for small charts while the scan is shown; the samples themselves are in usage.jsonl. The size of the folder is
       // measured at every start, and would make the manifest change whenever anything else in the folder does.
       const resources = h.summary.resources ? { ...h.summary.resources, trail: undefined } : undefined
-      fs.writeFileSync(
-        path.join(h.summary.config.outputDir, 'run.json'),
-        JSON.stringify({ ...h.summary, resources, diskBytes: undefined, extraIssues: h.issues.filter(isOwnIssue) }, null, 2)
-      )
+      writeManifest(path.join(h.summary.config.outputDir, 'run.json'), { ...h.summary, resources, diskBytes: undefined, extraIssues: h.issues.filter(isOwnIssue) })
+      h.persistError = undefined
     } catch (e: any) {
-      return e?.code ?? e?.message ?? String(e)
+      const why = e?.code ?? e?.message ?? String(e)
+      if (h.persistError !== why && fs.existsSync(h.summary.config.outputDir)) {
+        h.persistError = why
+        this.addIssue(h, {
+          origin: 'launcher',
+          level: 'Error',
+          module: 'Results folder',
+          message: `This scan's run.json could not be written (${why})`,
+          detail: `What the record of this scan says now (its state, the archive mark, its issues) may be lost when the application is restarted. Check the free space and the permissions of the results folder: ${h.summary.config.outputDir}`,
+          time: new Date().toISOString()
+        })
+      }
+      return why
     }
   }
 

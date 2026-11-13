@@ -2100,3 +2100,29 @@
   width: auto;
   max-width: 280px;
 }
+
+/* Scan folders whose run.json could not be used (Scans page). */
+.unreadable-notice {
+  margin-bottom: var(--s-4);
+}
+.unreadable-scans {
+  margin: var(--s-2) 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: var(--s-1);
+}
+.unreadable-scans li {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: var(--s-4);
+  padding: var(--s-2) 0;
+  border-top: 1px solid var(--line);
+}
+.unreadable-scans__text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

@@ -1,4 +1,4 @@
-import { Ban, CircleAlert, CircleCheck, CircleX, Clock, Info, LoaderCircle, ShieldAlert, TriangleAlert, Unplug, type LucideIcon } from 'lucide-react'
+import { Ban, CircleAlert, CircleCheck, CircleHelp, CircleX, Clock, Info, LoaderCircle, ShieldAlert, TriangleAlert, Unplug, type LucideIcon } from 'lucide-react'
 import type { RunState, Severity } from '../../shared/types'
 import { formatCount } from '../../shared/format'
 import { Ic } from './Ic'
@@ -46,7 +46,8 @@ const STATE: Record<RunState, { tone: string; icon: LucideIcon; spin?: boolean }
 
 /** Execution state of a scan (separate from findings and from scan issues). */
 export function StateBadge({ state }: { state: RunState }) {
-  const s = STATE[state]
+  // A state this version does not know (a record of a newer version) is shown as it is, not as a crash of the whole page.
+  const s = STATE[state] ?? { tone: '', icon: CircleHelp }
   return (
     <span className={`badge ${s.tone ? `badge--${s.tone}` : ''}`}>
       <Ic as={s.icon} size={14} className={s.spin ? 'spinner' : ''} />
