@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { showFlags, thorSaid } from '../shared/customFlags'
 import { foldText } from '../shared/triage'
-import { formatDuration } from '../shared/format'
+import { formatBytes, formatDuration } from '../shared/format'
 import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
 import { autoThreads, clampThreads, cpuCeiling, scansTogether } from '../shared/resources'
 import { toLevels } from '../shared/workers'
@@ -53,6 +53,9 @@ import { elementName, entriesOf, snapshotFromProgress, snapshotFromStatus } from
 import { cpuCores, formatUsageLine, loadUsage, platformSampler, sampleIntervalMs, UsageHistory, type ProcessUsage, type UsageSampler } from './usage'
 
 const ACTIVE: RunState[] = ['Starting', 'Running', 'Finalizing', 'Cancelling']
+/** The start of a record for a scan issue, copied: a slice would keep the whole line in memory with it. */
+const excerpt = (raw: string) => Buffer.from(raw.slice(0, 500), 'utf8').toString('utf8')
+const totalOf = (c?: Partial<Record<'Alert' | 'Warning' | 'Notice', number>>) => (c?.Alert ?? 0) + (c?.Warning ?? 0) + (c?.Notice ?? 0)
 /** Issues this application recorded itself (not read from THOR's log), which have to be stored with the run. */
 const isOwnIssue = (i: IssueRow) => i.origin === 'process' || i.origin === 'launcher' || i.origin === 'user'
 
@@ -105,6 +108,8 @@ interface Handle {
   notes?: NotesStore
   /** Why run.json could not be written the last time (reported once as a scan issue, until a write succeeds again). */
   persistError?: string
+  /** Levels of findings this version does not know, each reported once (see events.ts). */
+  unknownLevels?: Set<string>
 }
 
 export interface RunManagerOptions {
@@ -209,6 +214,8 @@ export class RunManager extends EventEmitter {
         s.jsonPath = runPaths(s.config).jsonl
         // Also for a scan that THOR finished while the app was closed: the report is there, so the link is.
         s.reportPath = fs.existsSync(runPaths(s.config).html) ? runPaths(s.config).html : undefined
+        // What the record says the log held, for when the log is gone or cut (see checkRestoredLog).
+        const recorded = { counts: s.counts, infoAssessments: s.infoAssessments, logBytes: s.logBytes, state: s.state }
         // Counts and log-derived issues are rebuilt from the persisted log; only process/launcher issues are stored.
         s.counts = { Alert: 0, Warning: 0, Notice: 0 }
         s.issueCount = 0
@@ -242,7 +249,13 @@ export class RunManager extends EventEmitter {
         for (const i of extraIssues) this.addIssue(h, i)
         // The reader's decisions come first, so that every finding meets them as the log is read.
         this.loadTriage(h)
-        await this.replay(h)
+        let readError: string | undefined
+        try {
+          await this.replay(h)
+        } catch (e: any) {
+          readError = e?.code ?? e?.message ?? String(e)
+        }
+        this.checkRestoredLog(h, recorded, readError)
         // THOR keeps running when the app is killed or crashes. If its own completion message is in the log, it finished the scan by itself.
         if (wasActive && h.sawFinished) {
           s.partial = !!s.sourceCoverageUncertain
@@ -258,10 +271,59 @@ export class RunManager extends EventEmitter {
         if (s.state !== stateBefore) this.persist(h)
       } catch (e: any) {
         const h = registered ? this.runs.get(checked.run.config.id) : undefined
-        if (h) this.addIssue(h, { origin: 'launcher', level: 'Error', message: `The scan could not be loaded completely: ${e?.message ?? e}`, time: new Date().toISOString() })
+        // 'parser': derived again at every start, so it is not stored with the scan.
+        if (h) this.addIssue(h, { origin: 'parser', level: 'Error', message: `The scan could not be loaded completely: ${e?.message ?? e}`, time: new Date().toISOString() })
         else this.unreadableScans.push({ dir: d, reason: `it could not be loaded (${e?.message ?? e})` })
       }
     }
+  }
+
+  /**
+   * After the log of a scan from an earlier session has been read: a log that is missing, cannot be read or is shorter than when the
+   * record was last written must not make the scan look clean. The scan gets an Error issue that says so and is marked partial, and the
+   * counts its record holds are kept (they are the last that is known; zeros would be a false all clear). A log that ends in the middle of
+   * a record (THOR stopped while it wrote) is reported as well.
+   */
+  private checkRestoredLog(h: Handle, recorded: { counts?: RunSummary['counts']; infoAssessments?: number; logBytes?: number; state: RunState }, readError?: string) {
+    const s = h.summary
+    let size: number | undefined
+    try {
+      size = fs.statSync(s.jsonPath).size
+    } catch {
+      /* missing */
+    }
+    // THOR writes a log whenever it scans; a scan that completed, had findings or whose record counted log bytes had one.
+    const expected = (recorded.logBytes ?? 0) > 0 || totalOf(recorded.counts) > 0 || (recorded.infoAssessments ?? 0) > 0 || recorded.state.startsWith('Completed')
+    const problem = readError
+      ? `THOR's log of this scan cannot be read (${readError})`
+      : size === undefined
+        ? expected
+          ? "THOR's log of this scan is missing"
+          : undefined
+        : recorded.logBytes && size < recorded.logBytes
+          ? `THOR's log of this scan is shorter than when the scan was last recorded (${formatBytes(size)} of ${formatBytes(recorded.logBytes)})`
+          : undefined
+    const now = new Date().toISOString()
+    if (!problem) {
+      const rest = h.tailer?.partial ?? ''
+      if (rest.trim()) this.addIssue(h, { origin: 'parser', level: 'Warning', message: 'Log ends with an incomplete record', detail: excerpt(rest), time: now })
+      return
+    }
+    const known = recorded.counts && totalOf(recorded.counts) > totalOf(s.counts) ? recorded.counts : undefined
+    if (known) {
+      s.counts = { Alert: known.Alert ?? 0, Warning: known.Warning ?? 0, Notice: known.Notice ?? 0 }
+      s.infoAssessments = Math.max(s.infoAssessments, recorded.infoAssessments ?? 0)
+    }
+    s.partial = true
+    const counted = known ? `When the scan was last recorded it had ${known.Alert ?? 0} Alerts, ${known.Warning ?? 0} Warnings and ${known.Notice ?? 0} Notices; those numbers are shown, but findings that are not in the log cannot be listed. ` : ''
+    this.addIssue(h, {
+      origin: 'parser',
+      level: 'Error',
+      module: 'Results folder',
+      message: problem,
+      detail: `${counted}Do not take this scan as clean. If the results folder was moved or copied, copy thor.jsonl again from the original; a virus scanner may also have quarantined it. ${s.jsonPath}`,
+      time: now
+    })
   }
 
   private newHandle(summary: RunSummary): Handle {
@@ -329,10 +391,17 @@ export class RunManager extends EventEmitter {
 
   private makeTailer(h: Handle) {
     h.tailer = new JsonlTailer(h.summary.jsonPath, {
-      onRecord: (obj, raw, offset, length) => this.onRecord(h, obj, raw, offset, length),
-      onMalformed: (raw, off) =>
-        this.addIssue(h, { origin: 'parser', level: 'Warning', message: `Malformed JSON record at byte ${off}`, detail: raw.slice(0, 500), time: new Date().toISOString() }),
+      onRecord: (obj, raw, offset, length) => {
+        try {
+          this.onRecord(h, obj, raw, offset, length)
+        } catch (e: any) {
+          // One record that cannot be handled must not stop the reading of every record after it.
+          this.addIssue(h, { origin: 'parser', level: 'Warning', message: `A record at byte ${offset} could not be processed: ${e?.message ?? e}`, detail: excerpt(raw), time: new Date().toISOString() })
+        }
+      },
+      onMalformed: (raw, off) => this.addIssue(h, { origin: 'parser', level: 'Warning', message: `Malformed JSON record at byte ${off}`, detail: excerpt(raw), time: new Date().toISOString() }),
       onReset: () => {
+        h.summary.logBytes = 0
         // The log was replaced or truncated: drop what was derived from the old content so nothing is counted twice.
         h.store.clear()
         this.records.clear()
@@ -350,6 +419,17 @@ export class RunManager extends EventEmitter {
     const ev = classify(obj)
     const s = h.summary
     if (ev.kind === 'finding') {
+      if (ev.unknownLevel && !h.unknownLevels?.has(ev.unknownLevel)) {
+        ;(h.unknownLevels ??= new Set()).add(ev.unknownLevel)
+        this.addIssue(h, {
+          origin: 'parser',
+          level: 'Warning',
+          module: ev.row.module,
+          message: `Findings with a level this version does not know ("${ev.unknownLevel.slice(0, 40)}") are listed as Alerts`,
+          detail: 'THOR reported findings at a level that this version of THOR UI does not know (a newer THOR?). They are shown as Alerts so that they are not overlooked; the record in Raw JSON has the level THOR gave.',
+          time: ev.row.time || new Date().toISOString()
+        })
+      }
       h.store.add(ev.row, ev.searchText, offset, length, recordKey(raw), ev.hashText)
       s.counts[ev.row.severity]++
       if (isScanModule(ev.row.module) && !s.progress.reporting) s.progress.phase = ev.row.module
@@ -441,6 +521,8 @@ export class RunManager extends EventEmitter {
       // The memory trail is for small charts while the scan is shown; the samples themselves are in usage.jsonl. The size of the folder is
       // measured at every start, and would make the manifest change whenever anything else in the folder does.
       const resources = h.summary.resources ? { ...h.summary.resources, trail: undefined } : undefined
+      const read = h.tailer?.bytesRead ?? 0
+      if (read > (h.summary.logBytes ?? 0)) h.summary.logBytes = read
       writeManifest(path.join(h.summary.config.outputDir, 'run.json'), { ...h.summary, resources, diskBytes: undefined, extraIssues: h.issues.filter(isOwnIssue) })
       h.persistError = undefined
     } catch (e: any) {
@@ -987,13 +1069,18 @@ export class RunManager extends EventEmitter {
     if (h.summary.state === 'Queued') {
       this.queue = this.queue.filter((q) => q !== id)
       h.summary.endedAt = new Date().toISOString()
-      return this.setState(h, 'Cancelled')
+      this.setState(h, 'Cancelled')
+      // A scan that waited behind this one may be able to start now.
+      return this.pump()
     }
     if (h.summary.state === 'Starting' && !h.child) {
       h.cancelRequested = true // honoured as soon as the start sequence reaches the point of launching THOR
       return
     }
     if (!h.child || !['Starting', 'Running'].includes(h.summary.state)) return
+    // THOR has already exited and the scan is being finished (its output is read for up to 3 s): there is nothing left to cancel, and a
+    // scan that ended by itself must not be recorded as cancelled.
+    if (h.child.exitCode !== null || h.child.signalCode !== null) return
     h.cancelRequested = true
     this.setState(h, 'Cancelling')
     // SIGINT is THOR's graceful path on unix (it finalises the log). Windows has no equivalent for child processes, so there THOR

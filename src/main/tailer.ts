@@ -1,5 +1,4 @@
 import fs from 'node:fs'
-import { StringDecoder } from 'node:string_decoder'
 
 export interface TailHandlers {
   /** `offset` and `length` locate the record (without its line ending) in the file, in bytes. */
@@ -10,10 +9,18 @@ export interface TailHandlers {
   onReset?(): void
 }
 
+/** A line longer than this is not kept in memory: it is reported as malformed and skipped (THOR's records are far smaller). */
+export const MAX_LINE_BYTES = 64 * 1024 * 1024
+/** How much of a skipped line is kept for the report. */
+const EXCERPT_BYTES = 500
+
 /**
- * Incremental JSON Lines reader. Tracks a byte offset, buffers a partial last line and
- * incomplete UTF-8 sequences, tolerates a not-yet-existing file, and detects truncation/replacement.
- * Call poll() on fs.watch hints and on a timer; poll() is idempotent.
+ * Incremental JSON Lines reader. Tracks a byte offset, buffers a partial last line, tolerates a not-yet-existing file, and detects
+ * truncation/replacement. Call poll() on fs.watch hints and on a timer; poll() is idempotent.
+ *
+ * Lines are split on the newline byte before anything is decoded (UTF-8 never uses that byte inside a character), so the offset of every
+ * record is exact even after a byte that is not valid UTF-8, a character split across two reads costs nothing, and a long line is searched
+ * once, not again with every read. A UTF-8 byte order mark at the start of the file is skipped.
  *
  * A poll() that arrives while a read is in progress does not return early: that read may have looked at the file before what the
  * caller wants read was written (on Linux a file watcher fires on every write, so this is the normal case at the end of a scan).
@@ -21,9 +28,13 @@ export interface TailHandlers {
  */
 export class JsonlTailer {
   private offset = 0
-  private pending = ''
-  private pendingStart = 0
-  private decoder = new StringDecoder('utf8')
+  /** The bytes of the line that has not ended yet, as read (copies: the read buffer is reused). */
+  private parts: Buffer[] = []
+  private partsLen = 0
+  /** File offset of the first byte of that line. */
+  private lineStart = 0
+  /** That line passed MAX_LINE_BYTES: only its start is kept, for the report. */
+  private overlong = false
   private ino: number | undefined
   private running?: Promise<void>
   private again = false
@@ -41,7 +52,7 @@ export class JsonlTailer {
 
   /** Unterminated trailing data, if any (surfaced as an issue after the writer has exited). */
   get partial(): string {
-    return this.pending
+    return this.partsLen ? Buffer.concat(this.parts).toString('utf8') : ''
   }
 
   poll(): Promise<void> {
@@ -83,7 +94,7 @@ export class JsonlTailer {
         if (bytesRead === 0) break
         const chunkStart = this.offset
         this.offset += bytesRead
-        this.consume(this.decoder.write(buf.subarray(0, bytesRead)), chunkStart)
+        this.consume(buf.subarray(0, bytesRead), chunkStart)
       }
     } finally {
       await fh.close()
@@ -92,30 +103,66 @@ export class JsonlTailer {
 
   private reset() {
     this.offset = 0
-    this.pending = ''
-    this.pendingStart = 0
-    this.decoder = new StringDecoder('utf8')
+    this.parts = []
+    this.partsLen = 0
+    this.lineStart = 0
+    this.overlong = false
     this.resets++
     this.h.onReset?.()
   }
 
-  private consume(text: string, _chunkStart: number) {
-    this.pending += text
-    let nl: number
-    while ((nl = this.pending.indexOf('\n')) >= 0) {
-      const line = this.pending.slice(0, nl).replace(/\r$/, '')
-      const lineOffset = this.pendingStart
-      this.pendingStart += Buffer.byteLength(this.pending.slice(0, nl + 1))
-      this.pending = this.pending.slice(nl + 1)
-      if (!line.trim()) continue
-      let obj: unknown
-      try {
-        obj = JSON.parse(line)
-      } catch {
-        this.h.onMalformed(line, lineOffset)
-        continue
+  private consume(chunk: Buffer, chunkStart: number) {
+    let pos = 0
+    while (pos < chunk.length) {
+      const nl = chunk.indexOf(0x0a, pos)
+      if (nl < 0) {
+        this.hold(chunk.subarray(pos))
+        return
       }
-      this.h.onRecord(obj, line, lineOffset, Buffer.byteLength(line))
+      const piece = chunk.subarray(pos, nl)
+      const offset = this.lineStart
+      const overlong = this.overlong
+      const line = this.partsLen ? Buffer.concat([...this.parts, ...(overlong ? [] : [piece])]) : piece
+      this.parts = []
+      this.partsLen = 0
+      this.overlong = false
+      this.lineStart = chunkStart + nl + 1
+      pos = nl + 1
+      if (overlong) this.h.onMalformed(`${line.toString('utf8')}… (a line of more than ${MAX_LINE_BYTES} bytes; skipped)`, offset)
+      else this.line(line, offset)
     }
+  }
+
+  /** Keeps the start of a line that continues in the next read. */
+  private hold(piece: Buffer) {
+    if (this.overlong || !piece.length) return
+    if (this.partsLen + piece.length > MAX_LINE_BYTES) {
+      const start = this.partsLen ? Buffer.concat(this.parts) : Buffer.from(piece)
+      this.parts = [Buffer.from(start.subarray(0, EXCERPT_BYTES))]
+      this.partsLen = this.parts[0].length
+      this.overlong = true
+      return
+    }
+    this.parts.push(Buffer.from(piece))
+    this.partsLen += piece.length
+  }
+
+  private line(bytes: Buffer, offset: number) {
+    // A byte order mark at the very start (an editor or a copy tool put it there) is not part of the first record.
+    if (offset === 0 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+      bytes = bytes.subarray(3)
+      offset = 3
+    }
+    if (bytes.length && bytes[bytes.length - 1] === 0x0d) bytes = bytes.subarray(0, bytes.length - 1)
+    const text = bytes.toString('utf8')
+    if (!text.trim()) return
+    let obj: unknown
+    try {
+      obj = JSON.parse(text)
+    } catch {
+      this.h.onMalformed(text, offset)
+      return
+    }
+    this.h.onRecord(obj, text, offset, bytes.length)
   }
 }

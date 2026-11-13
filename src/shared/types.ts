@@ -521,6 +521,11 @@ export interface RunSummary {
   archivedAt?: string
   /** Bytes in the results folder, everything in it; measured at start-up, every few seconds while the scan runs, and when it ends. Not saved. */
   diskBytes?: number
+  /**
+   * Bytes of THOR's log that had been read when this record was last written. A log that is shorter at a later start was cut (an
+   * incomplete copy of a moved results folder); one that is missing although this is above 0 was removed or quarantined.
+   */
+  logBytes?: number
 }
 
 /** The outcome of archiving or deleting a scan. */

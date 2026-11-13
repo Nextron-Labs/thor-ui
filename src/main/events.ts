@@ -10,7 +10,8 @@ export interface RunVersions {
 }
 
 export type ClassifiedEvent =
-  | { kind: 'finding'; row: Omit<FindingRow, 'seq'>; searchText: string; hashText: string }
+  /** `unknownLevel`: the level THOR gave is not one this version knows; the finding is listed as an Alert so it is not overlooked. */
+  | { kind: 'finding'; row: Omit<FindingRow, 'seq'>; searchText: string; hashText: string; unknownLevel?: string }
   | { kind: 'issue'; row: Omit<IssueRow, 'seq'> }
   | { kind: 'infoAssessment' }
   | { kind: 'info'; message: string; module: string; fields?: Record<string, unknown>; versions?: RunVersions }
@@ -113,15 +114,16 @@ function topReason(reasons: any[]): { rule?: string; summary?: string } {
  */
 export function classify(obj: any): ClassifiedEvent {
   if (!obj || typeof obj !== 'object') return { kind: 'other' }
-  const meta = obj.meta ?? {}
-  const level: string = meta.level ?? ''
-  const time: string = meta.time ?? ''
-  const module: string = meta.module ?? ''
+  const meta = obj.meta && typeof obj.meta === 'object' ? obj.meta : {}
+  // Hand-edited or damaged records can carry other types here; sorting and searching need text.
+  const text = (v: unknown) => (typeof v === 'string' ? v : v === undefined || v === null ? '' : String(v))
+  const level = text(meta.level)
+  const time = text(meta.time)
+  const module = text(meta.module)
   if (obj.type === 'THOR assessment') {
     if (level === 'Info') return { kind: 'infoAssessment' }
-    if (!SEVERITIES.has(level)) {
-      return { kind: 'issue', row: { origin: 'parser', level: 'Warning', module, message: `Assessment with unexpected level "${level}"`, time } }
-    }
+    // A level of a newer THOR is not dropped: the finding is listed (as an Alert, the level that gets looked at) and the runner says why.
+    const unknownLevel = SEVERITIES.has(level) ? undefined : level || '(none)'
     const reasons: any[] = Array.isArray(obj.reasons) ? obj.reasons : []
     const subject = describeSubject(obj.subject, obj.context)
     const top = topReason(reasons)
@@ -147,8 +149,9 @@ export function classify(obj: any): ClassifiedEvent {
       kind: 'finding',
       searchText,
       hashText,
+      ...(unknownLevel ? { unknownLevel } : {}),
       row: {
-        severity: level as Severity,
+        severity: (unknownLevel ? 'Alert' : level) as Severity,
         score: typeof obj.score === 'number' ? obj.score : undefined,
         module,
         message,

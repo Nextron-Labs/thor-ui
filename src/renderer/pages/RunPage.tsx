@@ -41,9 +41,10 @@ function stateNote(run: RunSummary): { icon: LucideIcon; tone: string; text: Rea
     case 'Interrupted':
       return { icon: Unplug, tone: 'status--warn', text: `The app closed while this scan was running. Findings written to the log before then are shown; the scan did not finish.${reached}` }
     case 'Completed with issues':
-      return { icon: CircleAlert, tone: 'status--warn', text: <>Completed, but {plural(run.issueCount, 'scan issue')} may have limited coverage.</> }
     case 'Completed':
-      return { icon: CircleCheck, tone: 'status--ok', text: 'Completed without scan issues.' }
+      // A scan that completed can still have issues found later (its log is missing at a later start): then it is not "without issues".
+      if (run.issueCount === 0) return { icon: CircleCheck, tone: 'status--ok', text: 'Completed without scan issues.' }
+      return { icon: CircleAlert, tone: run.issueErrors > 0 ? 'status--err' : 'status--warn', text: <>Completed, but {plural(run.issueCount, 'scan issue')} may have limited coverage.</> }
     default:
       return null
   }
@@ -251,7 +252,7 @@ export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: Run
               <Ic as={note.icon} size={16} className={note.tone} />
               <span>
                 {note.text}
-                {(run.state === 'Completed with issues' || run.state === 'Failed') && run.issueCount > 0 && (
+                {(run.state === 'Completed with issues' || run.state === 'Completed' || run.state === 'Failed') && run.issueCount > 0 && (
                   <>
                     {' '}
                     <a href={href('issues')}>Review scan issues</a>
