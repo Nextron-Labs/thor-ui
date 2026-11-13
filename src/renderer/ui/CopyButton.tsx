@@ -1,6 +1,7 @@
 import { Check, Copy } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from './Button'
+import { EvidenceText } from './EvidenceText'
 
 /** Copies a value (or a lazily fetched one) via the main process and confirms for assistive technology. */
 export function CopyButton({ text, label = 'Copy', className, size = 'sm' }: { text: string | (() => Promise<string>); label?: string; className?: string; size?: 'sm' | 'md' }) {
@@ -28,11 +29,16 @@ export function CopyButton({ text, label = 'Copy', className, size = 'sm' }: { t
   )
 }
 
-/** A selectable value with a copy action beside it. */
+/**
+ * A selectable value with a copy action beside it. Hidden characters in the value are shown as marks (⟨RLO⟩); the copy is the value as
+ * it is, hidden characters included.
+ */
 export function CopyValue({ value, label, mono }: { value: string; label: string; mono?: boolean }) {
   return (
     <div className="valuebox">
-      <span className={`valuebox__text ${mono ? 'mono' : ''}`}>{value}</span>
+      <span className={`valuebox__text ${mono ? 'mono' : ''}`}>
+        <EvidenceText value={value} />
+      </span>
       <CopyButton text={value} label={`Copy ${label}`} />
     </div>
   )

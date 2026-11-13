@@ -7,6 +7,7 @@ import { useLab } from '../lib/store'
 import { SeverityBadge } from '../ui/Badges'
 import { Banner } from '../ui/Banner'
 import { Button } from '../ui/Button'
+import { EvidenceText } from '../ui/EvidenceText'
 import { Checkbox, Field } from '../ui/Field'
 
 // Keep the search in this app session when following a result and returning to Search.
@@ -67,8 +68,8 @@ export function SearchPage() {
           {result.rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(row => <tr key={`${row.runId}:${row.key}:${row.finding.seq}`}>
             <td>{row.hostname}<div className="meta">{row.runId} · {row.state}{row.archived ? ' · Archived' : ''}</div></td>
             <td><SeverityBadge severity={row.finding.severity} />{row.finding.score !== undefined && <div className="meta">Score {row.finding.score}</div>}</td>
-            <td><a href={hrefFor({ name: 'run', id: row.runId, tab: 'findings', finding: row.finding.seq, findingKey: row.key })}>{row.finding.name}</a><div className="meta">{row.finding.path ?? row.finding.dir}</div><div>{row.finding.message}</div></td>
-            <td>{row.finding.topRule ?? row.finding.module}<div className="meta">{plural(row.finding.reasonCount, 'reason')}</div></td>
+            <td><a href={hrefFor({ name: 'run', id: row.runId, tab: 'findings', finding: row.finding.seq, findingKey: row.key })}><EvidenceText value={row.finding.name} /></a><div className="meta"><EvidenceText value={row.finding.path ?? row.finding.dir} /></div><div><EvidenceText value={row.finding.message} /></div></td>
+            <td>{row.finding.topRule ? <EvidenceText value={row.finding.topRule} /> : row.finding.module}<div className="meta">{plural(row.finding.reasonCount, 'reason')}</div></td>
             <td>{row.hidden ? 'Hidden by triage' : row.finding.relevant ? 'Relevant' : 'Visible'}</td>
           </tr>)}
         </tbody></table></div>

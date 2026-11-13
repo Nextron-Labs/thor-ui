@@ -1,9 +1,11 @@
-import { Archive, ArrowDown, ArrowUp, CircleAlert, EyeOff, Star } from 'lucide-react'
+import { Archive, ArrowDown, ArrowUp, CircleAlert, EyeOff, Pilcrow, Star } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { hiddenObjectNote, visibleText } from '../../../shared/evidenceText'
 import { formatCount } from '../../../shared/format'
 import { hidingFilters } from '../../../shared/triage'
 import type { FindingRow, FindingSort } from '../../../shared/types'
 import { SeverityBadge } from '../../ui/Badges'
+import { EvidenceText } from '../../ui/EvidenceText'
 import { Ic } from '../../ui/Ic'
 import { PathText } from '../../ui/PathText'
 
@@ -15,7 +17,10 @@ export type PanelTab = 'object' | 'reasons' | 'context' | 'notes' | 'raw'
 
 /** What the icon of a finding with issues says: that THOR reported something, and what it is (the details say the same). */
 const issueText = (row: FindingRow, glue: string) =>
-  row.issueNotes?.length ? ['THOR reported an issue for this finding:', ...row.issueNotes].join(glue) : 'THOR reported an issue for this finding. Open it to read what.'
+  row.issueNotes?.length ? ['THOR reported an issue for this finding:', ...row.issueNotes.map((n) => visibleText(n))].join(glue) : 'THOR reported an issue for this finding. Open it to read what.'
+
+/** What the mark before a name says when the name or path of the object has hidden characters (see shared/evidenceText.ts). */
+export const hiddenObjectText = (row: Pick<FindingRow, 'name' | 'path' | 'location'>) => hiddenObjectNote([row.name, row.path, row.location])
 
 /** The word under a point of the page, as a double click selects it: its text node and where it lies in it. */
 function wordAt(x: number, y: number): { node: Text; start: number; end: number; word: string } | null {
@@ -48,6 +53,7 @@ interface RowProps {
 
 const Row = memo(function Row({ row, index, selected, active, lastRelevant, onClick, onReasons, onRelevant }: RowProps) {
   const relevant = row.relevant
+  const hidden = hiddenObjectText(row)
   return (
     <div
       id={`frow-${row.seq}`}
@@ -67,7 +73,7 @@ const Row = memo(function Row({ row, index, selected, active, lastRelevant, onCl
           tabIndex={-1}
           className="markbtn"
           aria-pressed={!!relevant}
-          aria-label={`Relevant: ${row.name}`}
+          aria-label={`Relevant: ${visibleText(row.name)}`}
           title={relevant ? 'Relevant: listed first. Click to take the mark off (M)' : 'Mark as relevant: it is then listed first (M)'}
           // The list keeps the keyboard: M, the arrows and Enter go on working after a click on the star.
           onMouseDown={(e) => e.preventDefault()}
@@ -86,8 +92,13 @@ const Row = memo(function Row({ row, index, selected, active, lastRelevant, onCl
         {row.score ?? '–'}
       </div>
       <div role="gridcell" className="fcell">
-        <div className="l1 name" title={row.path ?? row.name}>
-          {row.name}
+        <div className="l1 name" title={visibleText(row.path ?? row.name)}>
+          {hidden && (
+            <span className="flag flag--hidch" title={hidden}>
+              <Ic as={Pilcrow} size={14} aria-label={hidden} />
+            </span>
+          )}
+          <EvidenceText value={row.name} />
         </div>
         <div className="l2 l2--path mono">
           {row.archive && <Ic as={Archive} size={12} aria-label="Inside an archive" />}
@@ -95,8 +106,8 @@ const Row = memo(function Row({ row, index, selected, active, lastRelevant, onCl
         </div>
       </div>
       <div role="gridcell" className="fcell">
-        <div className="l1" title={row.message}>
-          {row.message}
+        <div className="l1" title={visibleText(row.message)}>
+          <EvidenceText value={row.message} />
           {row.hasIssues && (
             <span className="flag" title={issueText(row, '\n')}>
               <Ic as={CircleAlert} size={14} aria-label={issueText(row, ' ')} />
@@ -111,14 +122,14 @@ const Row = memo(function Row({ row, index, selected, active, lastRelevant, onCl
         <div className="l2 l2--row">
           {row.topRule ? (
             <>
-              <span className="mono rule" title={row.topRule}>
-                {row.topRule}
+              <span className="mono rule" title={visibleText(row.topRule)}>
+                <EvidenceText value={row.topRule} />
               </span>
               {row.reasonCount > 1 && <span className="more">+{formatCount(row.reasonCount - 1)} more</span>}
             </>
           ) : (
-            <span className="rule" title={row.topSummary}>
-              {row.topSummary ?? ''}
+            <span className="rule" title={visibleText(row.topSummary ?? '')}>
+              <EvidenceText value={row.topSummary} />
             </span>
           )}
         </div>

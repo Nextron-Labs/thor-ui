@@ -609,6 +609,10 @@
 .flag--kept {
   color: var(--mark);
 }
+/* Before the name of an object whose name or path holds hidden characters. */
+.flag--hidch {
+  margin: 0 var(--s-1) 0 0;
+}
 
 /* Detail panel (side) and drawer */
 .resizer {

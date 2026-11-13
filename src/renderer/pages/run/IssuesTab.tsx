@@ -7,6 +7,7 @@ import { useAsync } from '../../lib/useAsync'
 import { isFinished } from '../../lib/runs'
 import { FilterChips } from '../../ui/Chips'
 import { CopyValue } from '../../ui/CopyButton'
+import { EvidenceText } from '../../ui/EvidenceText'
 import { Ic } from '../../ui/Ic'
 
 type LevelFilter = 'all' | 'error' | 'warning'
@@ -23,7 +24,9 @@ function Group({ g }: { g: IssueGroup }) {
       <div className="igroup__row">
         <Ic as={err ? CircleX : CircleAlert} size={18} className={err ? 'status--err' : 'status--warn'} />
         <div style={{ minWidth: 0 }}>
-          <div className="igroup__title">{g.title}</div>
+          <div className="igroup__title">
+            <EvidenceText value={g.title} />
+          </div>
           <div className="igroup__meta">
             <span className={`badge ${err ? 'badge--alert' : 'badge--warning'}`}>{err ? 'Error' : g.level}</span>
             <span className="badge badge--outline">{categoryOf(g)}</span>
@@ -54,8 +57,16 @@ function Group({ g }: { g: IssueGroup }) {
           {g.items.slice(0, 50).map((i) => (
             <div key={i.seq}>
               <div className="meta num">{formatDateTimeZone(i.time)}</div>
-              {i.message !== g.title && <div className="igroup__detail">{i.message}</div>}
-              {i.detail && <div className="igroup__detail">{i.detail}</div>}
+              {i.message !== g.title && (
+                <div className="igroup__detail">
+                  <EvidenceText value={i.message} />
+                </div>
+              )}
+              {i.detail && (
+                <div className="igroup__detail">
+                  <EvidenceText value={i.detail} keepLayout />
+                </div>
+              )}
             </div>
           ))}
           {g.count > g.items.length && <div className="meta">+{formatCount(g.count - g.items.length)} more occurrences</div>}

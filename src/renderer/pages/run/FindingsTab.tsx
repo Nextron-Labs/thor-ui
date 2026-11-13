@@ -1,5 +1,6 @@
 import { CircleAlert, CircleCheck, Eye, ListFilter, Radar, Search, Star, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { visibleText } from '../../../shared/evidenceText'
 import { formatCount, plural } from '../../../shared/format'
 import type { ExclusionFilterInfo, FindingRow, FindingSort, RunSummary, Severity } from '../../../shared/types'
 import { useFindingPages } from '../../lib/useFindingPages'
@@ -383,7 +384,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
       void setRelevant(row.seq, on)
       // A screen reader speaks a live region when its text changes: the same words twice in a row need a difference.
       announceFlip.current = !announceFlip.current
-      setAnnounce((on ? `Marked ${row.name} relevant. Relevant findings are listed first.` : `Took the relevant mark off ${row.name}.`) + (announceFlip.current ? '' : ' '))
+      setAnnounce((on ? `Marked ${visibleText(row.name)} relevant. Relevant findings are listed first.` : `Took the relevant mark off ${visibleText(row.name)}.`) + (announceFlip.current ? '' : ' '))
     },
     [setRelevant]
   )

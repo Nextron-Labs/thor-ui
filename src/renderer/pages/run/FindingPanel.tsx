@@ -1,5 +1,6 @@
-import { ArrowLeft, CircleAlert, EyeOff, Star, X } from 'lucide-react'
+import { ArrowLeft, CircleAlert, EyeOff, Pilcrow, Star, X } from 'lucide-react'
 import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { hasHidden, visibleJson } from '../../../shared/evidenceText'
 import { formatBytes, formatCount, formatDateTimeZone } from '../../../shared/format'
 import { describeIssue } from '../../../shared/findingIssues'
 import { hidingFilters } from '../../../shared/triage'
@@ -8,11 +9,12 @@ import { useAsync } from '../../lib/useAsync'
 import { SeverityBadge } from '../../ui/Badges'
 import { Button } from '../../ui/Button'
 import { CopyButton, CopyValue } from '../../ui/CopyButton'
+import { EvidenceText } from '../../ui/EvidenceText'
 import { Ic } from '../../ui/Ic'
 import { Tabs } from '../../ui/Tabs'
 import { NoteEditor } from './NoteEditor'
 import { ReasonsList } from './ReasonsList'
-import type { PanelTab } from './FindingGrid'
+import { hiddenObjectText, type PanelTab } from './FindingGrid'
 
 const RAW_LIMIT = 150_000
 
@@ -58,9 +60,22 @@ function ObjectTab({ d }: { d: FindingDetail }) {
               <div className="field__help">Derived from this scan’s original-location mapping.</div>
             </KV>
           )}
-          {row.archive && <KV label="Archive">{row.archive.join(' › ')}</KV>}
+          {row.archive && (
+            <KV label="Archive">
+              {row.archive.map((a, k) => (
+                <span key={k}>
+                  {k > 0 && ' › '}
+                  <EvidenceText value={a} />
+                </span>
+              ))}
+            </KV>
+          )}
           <KV label="Type">{[s.type, s.magic_header && s.magic_header !== 'UNKNOWN' ? s.magic_header : null].filter(Boolean).join(' · ') || '–'}</KV>
-          {s.extension && <KV label="Extension">{s.extension}</KV>}
+          {s.extension && (
+            <KV label="Extension">
+              <EvidenceText value={String(s.extension)} />
+            </KV>
+          )}
           {typeof s.size === 'number' && (
             <KV label="Size">
               <span className="num">
@@ -77,7 +92,7 @@ function ObjectTab({ d }: { d: FindingDetail }) {
           )}
           {others.map(([k, v]) => (
             <KV key={k} label={label(k)}>
-              {String(v)}
+              <EvidenceText value={String(v)} />
             </KV>
           ))}
         </dl>
@@ -95,7 +110,11 @@ function ObjectTab({ d }: { d: FindingDetail }) {
           <h3 className="h2">File times and permissions</h3>
           <dl className="kv">
             {(['modified', 'accessed', 'changed', 'created'] as const).map((k) => times[k] && <KV key={k} label={k[0].toUpperCase() + k.slice(1)}><span className="num">{formatDateTimeZone(times[k])}</span></KV>)}
-            {perms?.owner && <KV label="Owner">{[perms.owner, perms.group].filter(Boolean).join(' : ')}</KV>}
+            {perms?.owner && (
+              <KV label="Owner">
+                <EvidenceText value={[perms.owner, perms.group].filter(Boolean).join(' : ')} />
+              </KV>
+            )}
             {perms?.mask && <KV label="Mode"><span className="mono">{maskString(perms.mask)}</span></KV>}
           </dl>
         </section>
@@ -115,9 +134,13 @@ function ContextTab({ d }: { d: FindingDetail }) {
         <dl className="kv">
           <KV label="Module">{d.row.module}</KV>
           <KV label="Reported"><span className="num">{formatDateTimeZone(meta.time)}</span></KV>
-          {meta.hostname && <KV label="Source host">{meta.hostname}</KV>}
+          {meta.hostname && (
+            <KV label="Source host">
+              <EvidenceText value={String(meta.hostname)} />
+            </KV>
+          )}
           {meta.scan_id && <KV label="Scan ID"><span className="mono">{meta.scan_id}</span></KV>}
-          {Object.entries(d.extra).filter(([, v]) => typeof v === 'string').map(([k, v]) => <KV key={k} label={label(k)}>{String(v)}</KV>)}
+          {Object.entries(d.extra).filter(([, v]) => typeof v === 'string').map(([k, v]) => <KV key={k} label={label(k)}><EvidenceText value={String(v)} /></KV>)}
         </dl>
       </section>
       {d.related.length > 0 && (
@@ -137,7 +160,9 @@ function ContextTab({ d }: { d: FindingDetail }) {
           <div className="meta" style={{ marginBottom: 4 }}>
             {content.type ?? 'content'} · {first.encoding ?? 'plain'} · {typeof content.length === 'number' ? `${formatBytes(content.length)} total` : ''}
           </div>
-          <pre className="rawjson">{first.data.slice(0, 2000)}</pre>
+          <pre className="rawjson">
+            <EvidenceText value={first.data.slice(0, 2000)} keepLayout />
+          </pre>
         </section>
       )}
     </>
@@ -149,15 +174,20 @@ function RawTab({ runId, seq }: { runId: string; seq: number }) {
   if (r.error) return <p className="status status--err">{r.error}</p>
   if (!r.data) return <p className="muted">Loading…</p>
   const cut = r.data.length > RAW_LIMIT
+  const shown = cut ? r.data.slice(0, RAW_LIMIT) : r.data
+  const hidden = hasHidden(shown, { keepLayout: true })
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span className="meta">{cut ? `Showing the first ${formatCount(RAW_LIMIT)} of ${formatCount(r.data.length)} characters. Copy includes everything.` : 'Complete original record.'}</span>
+        <span className="meta">
+          {cut ? `Showing the first ${formatCount(RAW_LIMIT)} of ${formatCount(r.data.length)} characters. Copy includes everything.` : 'Complete original record.'}
+          {hidden && ' Characters that are not visible or that change the reading direction are shown as JSON escapes (\\u202e); Copy JSON copies the record as it is.'}
+        </span>
         <span style={{ marginLeft: 'auto' }}>
           <CopyButton text={r.data} label="Copy JSON" />
         </span>
       </div>
-      <pre className="rawjson">{cut ? r.data.slice(0, RAW_LIMIT) + '\n…' : r.data}</pre>
+      <pre className="rawjson">{visibleJson(shown) + (cut ? '\n…' : '')}</pre>
     </>
   )
 }
@@ -254,11 +284,20 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
               {mode === 'side' && <Button variant="ghost" size="sm" iconOnly icon={X} aria-label="Close details" onClick={onClose} />}
             </span>
           </div>
-          <div className="dpanel__title">{row ? row.name : d.error ? 'Could not load this finding' : 'Loading…'}</div>
+          <div className="dpanel__title">{row ? <EvidenceText value={row.name} /> : d.error ? 'Could not load this finding' : 'Loading…'}</div>
           {row && (
             <div className="dpanel__sub">
-              {row.message} · {row.module}
+              <EvidenceText value={row.message} /> · {row.module}
             </div>
+          )}
+          {row && hiddenObjectText(row) && (
+            <p className="dpanel__note dpanel__note--issue">
+              <Ic as={Pilcrow} size={14} />
+              <span>
+                {hiddenObjectText(row)}
+                {row.path && ' Copy path copies the path as it is stored, hidden characters included.'}
+              </span>
+            </p>
           )}
           {!!detail?.issues.length && (
             <div className="dpanel__note dpanel__note--issue">
@@ -270,9 +309,20 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
                     const t = describeIssue(i)
                     return (
                       <li key={k}>
-                        {t.summary}
-                        {t.thor && ` (THOR: ${t.thor})`}. {t.effect}
-                        {i.affected && <span className="mono"> {i.affected}</span>}
+                        <EvidenceText value={t.summary} />
+                        {t.thor && (
+                          <>
+                            {' (THOR: '}
+                            <EvidenceText value={t.thor} />)
+                          </>
+                        )}
+                        . {t.effect}
+                        {i.affected && (
+                          <span className="mono">
+                            {' '}
+                            <EvidenceText value={i.affected} />
+                          </span>
+                        )}
                       </li>
                     )
                   })}

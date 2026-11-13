@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { foldText, searchTerms } from '../shared/triage'
 import type { FindingDetail, FindingIssue, FindingRow, ReasonItem, ReasonMatch, ReasonsPage, RelatedObject } from '../shared/types'
 
 const MAX_MATCH_CHARS = 400
@@ -91,7 +92,7 @@ export function buildReason(r: any, index: number, limits = { matches: MAX_MATCH
 /** Search and page through the reasons of one finding. Every reason is preserved; only the view is windowed. */
 export function buildReasons(obj: any, q: { search?: string; offset: number; limit: number }): ReasonsPage {
   const reasons: any[] = Array.isArray(obj?.reasons) ? obj.reasons : []
-  const terms = (q.search ?? '').toLowerCase().split(/\s+/).filter(Boolean)
+  const terms = searchTerms(q.search ?? '')
   let idx: number[]
   if (terms.length === 0) {
     idx = reasons.map((_, i) => i)
@@ -110,6 +111,7 @@ export function buildReasons(obj: any, q: { search?: string; offset: number; lim
         ...(Array.isArray(r?.matched) ? r.matched.map((m: any) => [m?.field, typeof m?.data?.data === 'string' ? m.data.data.slice(0, 600) : ''].join(' ')) : [])
       ]
         .filter((x) => typeof x === 'string')
+        .map(foldText)
         .join('\n')
         .toLowerCase()
       if (terms.every((t) => hay.includes(t))) idx.push(i)

@@ -70,7 +70,7 @@ describe('readable HTML handover', () => {
     expect(report).toContain('SECOND_CONTENT_ELEMENT')
     expect(report).toContain('VISIBLE_EVENT_ENTRY')
     expect(report).toContain('FIRST_BYTES')
-    expect(report).toContain('MZ\\x00FIRST_BYTES')
+    expect(report).toContain(`MZ${String.fromCharCode(0x27e8)}NUL${String.fromCharCode(0x27e9)}FIRST_BYTES`) // a control character is shown as its mark
     expect(report).toContain('4d5a00')
     expect(report).toContain('SURROUNDING_CONTEXT')
     // The application panel keeps its existing, bounded previews.
