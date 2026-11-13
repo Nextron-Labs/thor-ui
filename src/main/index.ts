@@ -559,6 +559,7 @@ app.whenReady().then(async () => {
   handle('run:cancel', (_e, id: string) => runs.cancel(id))
   handle('run:findings', (_e, id: unknown, q: unknown) => runs.findings(checkedText(id, 64, 'a scan'), findingQuery(q)))
   handle('run:issues', (_e, id: string) => runs.issues(id))
+  handle('run:issueGroups', (_e, id: unknown) => (typeof id === 'string' ? runs.issueGroups(id) : []))
   handle('run:command', (_e, id: string) => runs.command(id))
   handle('run:finding', (_e, id: string, seq: number) => runs.finding(id, seq))
   // What the reader decides about the findings (hide by text, mark relevant). Saved with the scan; see main/triage.ts.

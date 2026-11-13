@@ -67,12 +67,42 @@ export class SourceProbe {
 
   constructor(private executable = process.execPath, private timeoutMs = 5000, private script = PROBE) {}
 
+  private release(path: string) {
+    this.active.delete(path)
+    if (this.active.size < 32) this.waiting.shift()?.()
+  }
+
+  /** Checks waiting for one of the 32 slots (a scan with more evidence directories than that, or several scans at once). */
+  private waiting: (() => void)[] = []
+
   check(path: string): Promise<SourceHealth> {
     const existing = this.active.get(path)
     if (existing) return existing.promise
+    // Keep timed-out, unkillable probes in this limit until they really exit. Never accumulate blocked mount accesses: a check waits for a
+    // free slot, and says it could not be made only when none frees up within 30 s (probes stuck on a dead mount).
+    return this.active.size >= 32 ? this.whenFree(path) : this.start(path)
+  }
+
+  private async whenFree(path: string): Promise<SourceHealth> {
+    {
+      const freed = await new Promise<boolean>((resolve) => {
+        const go = () => {
+          clearTimeout(t)
+          resolve(true)
+        }
+        const t = setTimeout(() => {
+          this.waiting = this.waiting.filter((w) => w !== go)
+          resolve(false)
+        }, 30_000)
+        this.waiting.push(go)
+      })
+      if (!freed) return { path, status: 'timeout', detail: 'Source checks are busy: earlier checks of unresponsive sources have not ended. Try again shortly.', checkedAt: new Date().toISOString() }
+    }
+    return this.check(path)
+  }
+
+  private start(path: string): Promise<SourceHealth> {
     const result = (status: SourceHealth['status'], detail: string): SourceHealth => ({ path, status, detail, checkedAt: new Date().toISOString() })
-    // Keep timed-out, unkillable probes in this limit until they really exit. Never accumulate blocked mount accesses.
-    if (this.active.size >= 32) return Promise.resolve(result('timeout', 'Source checks are busy. Try again shortly.'))
     const child: ProbeProcess = this.launcher ? this.launcher(path) : spawn(this.executable, ['-e', this.script, '--', path], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '' },
       stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
@@ -98,11 +128,11 @@ export class SourceProbe {
         }
       })
       child.once('error', (e) => {
-        this.active.delete(path)
+        this.release(path)
         done(result('unavailable', e?.message ?? String(e)))
       })
       child.once('close', () => {
-        this.active.delete(path)
+        this.release(path)
         try {
           const data = JSON.parse(output)
           if (!['empty', 'available', 'unavailable'].includes(data.status)) throw new Error('Invalid response')

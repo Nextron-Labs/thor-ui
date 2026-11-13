@@ -31,6 +31,7 @@ import type {
   ValidationIssue,
   WorkersSnapshot
 } from '../shared/types'
+import type { IssueGroup } from '../shared/issues'
 import type { ExampleInfo } from '../shared/workflow/examples'
 import type { RunView } from '../shared/workflow/status'
 import type { ExecTarget, ParamValue, RetryPlan, RunListEntry, ShellInfo, WorkflowActionResult, WorkflowDefinition, WorkflowIssue, WorkflowListEntry } from '../shared/workflow/types'
@@ -86,6 +87,8 @@ export interface LabApi {
   reasons(id: string, seq: number, q: { search?: string; offset: number; limit: number }): Promise<ReasonsPage>
   raw(id: string, seq: number): Promise<string>
   issues(id: string): Promise<IssueRow[]>
+  /** The issues grouped as the Scan issues tab shows them, at most 50 occurrences per group (counts complete). */
+  issueGroups(id: string): Promise<IssueGroup[]>
   diagnostics(id: string): Promise<RunDiagnostics | undefined>
   progress(id: string): Promise<ProgressDetail | undefined>
   usage(id: string): Promise<UsageSeries | undefined>

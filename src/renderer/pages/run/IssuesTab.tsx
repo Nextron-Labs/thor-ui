@@ -1,7 +1,7 @@
 import { ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleX } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { formatDateTimeZone, formatCount, plural } from '../../../shared/format'
-import { groupIssues, type IssueGroup } from '../../../shared/issues'
+import type { IssueGroup } from '../../../shared/issues'
 import type { RunSummary } from '../../../shared/types'
 import { useAsync } from '../../lib/useAsync'
 import { isFinished } from '../../lib/runs'
@@ -17,7 +17,7 @@ const categoryOf = (g: IssueGroup) => (g.origin === 'thor' ? g.module || 'THOR' 
 function Group({ g }: { g: IssueGroup }) {
   const [open, setOpen] = useState(false)
   const err = isError(g)
-  const several = g.items.length > 1 || g.affected.length > 0 || g.items.some((i) => i.detail)
+  const several = g.count > 1 || g.affected.length > 0 || g.items.some((i) => i.detail)
   return (
     <div className="igroup">
       <div className="igroup__row">
@@ -58,7 +58,7 @@ function Group({ g }: { g: IssueGroup }) {
               {i.detail && <div className="igroup__detail">{i.detail}</div>}
             </div>
           ))}
-          {g.items.length > 50 && <div className="meta">+{formatCount(g.items.length - 50)} more occurrences</div>}
+          {g.count > g.items.length && <div className="meta">+{formatCount(g.count - g.items.length)} more occurrences</div>}
         </div>
       )}
     </div>
@@ -68,8 +68,9 @@ function Group({ g }: { g: IssueGroup }) {
 /** Operational problems and coverage limits. Never filtered by the severity chosen in Findings. */
 export function IssuesTab({ run }: { run: RunSummary }) {
   const [level, setLevel] = useState<LevelFilter>('all')
-  const r = useAsync(() => window.lab.issues(run.config.id), [run.config.id, run.issueCount, run.state])
-  const groups = useMemo(() => groupIssues(r.data ?? []), [r.data])
+  // Grouped in the main process, with a capped number of occurrences per group: a scan can have hundreds of thousands of issues.
+  const r = useAsync(() => window.lab.issueGroups(run.config.id), [run.config.id, run.issueCount, run.state])
+  const groups = useMemo(() => r.data ?? [], [r.data])
   const errors = groups.filter(isError).reduce((n, g) => n + g.count, 0)
   const warnings = groups.filter((g) => !isError(g)).reduce((n, g) => n + g.count, 0)
   const shown = groups.filter((g) => level === 'all' || (level === 'error' ? isError(g) : !isError(g)))

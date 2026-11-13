@@ -73,11 +73,20 @@ const MAX_VIEWS = 4
  *    still apply to them: those are the lens the reader is looking through right now.
  * The expensive part (sorting) does not depend on either decision, so deciding something again never sorts a large run again.
  */
+/**
+ * One collator for every comparison: localeCompare with options builds one per call, which made sorting 200,000 findings by Object take
+ * several seconds of the main process (and with it every window and every scan's log reading).
+ */
+const byName = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true })
+const byText = new Intl.Collator()
+
 export class FindingStore {
   private entries: Entry[] = []
   private moduleSet = new Set<string>()
   /** Sorted lists of the seq numbers that pass the search, severity and module filters. Independent of the triage decisions. */
   private cache = new Map<string, number[]>()
+  /** The latest sorted list per filter and sort, whatever its snapshot: a later snapshot only has to merge the findings added since. */
+  private latest = new Map<string, { upTo: number; list: number[] }>()
   /** The same lists with the decisions applied. */
   private views = new Map<string, View>()
   private filters: Filter[] = []
@@ -102,6 +111,7 @@ export class FindingStore {
     this.entries = []
     this.moduleSet.clear()
     this.cache.clear()
+    this.latest.clear()
     this.present.clear()
     for (const f of this.filters) {
       f.hits = []
@@ -154,11 +164,11 @@ export class FindingStore {
       case 'score':
         return (a, b) => score(a) - score(b)
       case 'object':
-        return (a, b) => a.row.name.localeCompare(b.row.name, undefined, { sensitivity: 'base', numeric: true }) || (a.row.dir ?? '').localeCompare(b.row.dir ?? '')
+        return (a, b) => byName.compare(a.row.name, b.row.name) || byText.compare(a.row.dir ?? '', b.row.dir ?? '')
       case 'reasons':
         return (a, b) => a.row.reasonCount - b.row.reasonCount
       case 'module':
-        return (a, b) => a.row.module.localeCompare(b.row.module)
+        return (a, b) => byText.compare(a.row.module, b.row.module)
       default:
         // Default order: Alerts, then Warnings, then Notices; highest score first within a level.
         return (a, b) => SEV_RANK[a.row.severity] - SEV_RANK[b.row.severity] || score(b) - score(a)
@@ -171,13 +181,31 @@ export class FindingStore {
     const dir = q.dir ?? 'asc'
     const terms = foldText(q.search ?? '').toLowerCase().split(/\s+/).filter(Boolean)
     const sev = q.severity && q.severity !== 'all' ? q.severity : ''
-    const key = [sev, q.module ?? '', terms.join(' '), sort, dir, upTo].join('\u0001')
+    const shape = [sev, q.module ?? '', terms.join(' '), sort, dir].join('\u0001')
+    const key = `${shape}\u0001${upTo}`
     const hit = this.cache.get(key)
     if (hit) return { key, list: hit }
     const cmp = this.compare(sort)
-    let list = this.entries.slice(0, upTo).filter((e) => (!sev || e.row.severity === sev) && (!q.module || e.row.module === q.module) && terms.every((t) => containsPart(e.search, e.hashes, t)))
-    list = list.sort((a, b) => (dir === 'desc' ? -1 : 1) * cmp(a, b) || a.row.seq - b.row.seq)
-    const out = list.map((e) => e.row.seq)
+    const order = (a: Entry, b: Entry) => (dir === 'desc' ? -1 : 1) * cmp(a, b) || a.row.seq - b.row.seq
+    const passes = (e: Entry) => (!sev || e.row.severity === sev) && (!q.module || e.row.module === q.module) && terms.every((t) => containsPart(e.search, e.hashes, t))
+    // While a scan runs every snapshot is a little larger than the last: the findings added since are sorted on their own and merged in.
+    const before = this.latest.get(shape)
+    let out: number[]
+    if (before && before.upTo <= upTo) {
+      const added = this.entries.slice(before.upTo, upTo).filter(passes).sort(order)
+      out = []
+      let i = 0
+      let j = 0
+      while (i < before.list.length && j < added.length) out.push(order(this.entries[before.list[i]], added[j]) <= 0 ? before.list[i++] : added[j++].row.seq)
+      while (i < before.list.length) out.push(before.list[i++])
+      while (j < added.length) out.push(added[j++].row.seq)
+    } else {
+      out = this.entries.slice(0, upTo).filter(passes).sort(order).map((e) => e.row.seq)
+    }
+    if (!before || before.upTo <= upTo) {
+      this.latest.set(shape, { upTo, list: out })
+      if (this.latest.size > 16) this.latest.delete(this.latest.keys().next().value as string)
+    }
     if (this.cache.size >= 8) this.cache.delete(this.cache.keys().next().value as string)
     this.cache.set(key, out)
     return { key, list: out }

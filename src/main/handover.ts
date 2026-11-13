@@ -12,6 +12,8 @@ export interface Handover {
   selection: string
   scan: RunSummary
   issues: IssueRow[]
+  /** Scan issues beyond the ones listed (a handover lists the first 1,000). */
+  issuesOmitted?: number
   findings: { key: string; row: FindingRow; note?: AnalystNote; record: unknown }[]
 }
 
@@ -151,7 +153,7 @@ function scanContext(h: Handover): string {
     ${c.mappings.length ? `<section class="context-block"><h3>Original-location mappings</h3><dl class="facts mappings">${c.mappings.map(m => kv(m.current, m.original, true)).join('')}</dl></section>` : ''}
     <section class="context-block"><h3>Excluded paths</h3>${c.excludePaths.length ? textList(c.excludePaths) : '<p class="meta">No path exclusions configured.</p>'}</section>
     ${c.customFlags?.length ? `<section class="context-block"><h3>Additional scan arguments</h3>${textList(c.customFlags)}</section>` : ''}
-    <section class="context-block"><h3>Scan issues (${h.issues.length})</h3>${h.issues.length ? `<ol class="issues">${h.issues.map(i => `<li><div class="issue-head"><span class="tag">${esc(i.level)}</span><span class="meta">${[i.module, i.origin, date(i.time)].filter(Boolean).map(esc).join(' · ')}</span></div><p>${esc(i.message)}</p>${i.detail ? `<pre>${esc(i.detail)}</pre>` : ''}</li>`).join('')}</ol>` : '<p class="meta">No scan issues recorded.</p>'}</section>
+    <section class="context-block"><h3>Scan issues (${h.issues.length + (h.issuesOmitted ?? 0)})</h3>${h.issuesOmitted ? `<p class="meta">The first ${h.issues.length} are listed; the other ${h.issuesOmitted} are in the scan's Scan issues tab and in THOR's log.</p>` : ''}${h.issues.length ? `<ol class="issues">${h.issues.map(i => `<li><div class="issue-head"><span class="tag">${esc(i.level)}</span><span class="meta">${[i.module, i.origin, date(i.time)].filter(Boolean).map(esc).join(' · ')}</span></div><p>${esc(i.message)}</p>${i.detail ? `<pre>${esc(i.detail)}</pre>` : ''}</li>`).join('')}</ol>` : '<p class="meta">No scan issues recorded.</p>'}</section>
     <p class="scope-note">Exclusions, size limits, manually skipped elements and source failures can limit coverage. Recorded issues are not an exhaustive inventory of unread files. An absence of findings does not establish that the evidence is clean.</p>
     ${raw('Complete scan configuration and progress · raw JSON', s)}
   </section>`
@@ -175,7 +177,7 @@ export function handoverHtml(h: Handover): string {
     <p class="selection">${esc(h.selection)} This is a snapshot, not the complete scan report.</p>
     <div class="metrics"><div class="metric"><span class="metric-value">${h.findings.length}</span><span>Selected findings</span></div>${counts.map(([level, count]) => `<div class="metric ${levelClass(level)}"><span class="metric-value">${count}</span><span>${level}s</span></div>`).join('')}<div class="metric"><span class="metric-value">${notes}</span><span>Analyst notes</span></div></div>
   </header>
-  ${incomplete || h.issues.length ? `<aside class="coverage"><h2>${incomplete ? 'Results may be incomplete' : 'Scan issues recorded'}</h2><p>${incomplete ? 'Interpret these findings with the scan’s coverage limitations.' : 'Review the recorded issues when assessing scan coverage.'}${h.scan.sourceCoverageUncertain ? ' Source availability changed or could not be confirmed during this scan.' : ''} ${plural(h.issues.length, 'scan issue')}. <a href="#scan-context">See scope and provenance</a>.</p></aside>` : ''}
+  ${incomplete || h.issues.length ? `<aside class="coverage"><h2>${incomplete ? 'Results may be incomplete' : 'Scan issues recorded'}</h2><p>${incomplete ? 'Interpret these findings with the scan’s coverage limitations.' : 'Review the recorded issues when assessing scan coverage.'}${h.scan.sourceCoverageUncertain ? ' Source availability changed or could not be confirmed during this scan.' : ''} ${plural(h.issues.length + (h.issuesOmitted ?? 0), 'scan issue')}. <a href="#scan-context">See scope and provenance</a>.</p></aside>` : ''}
   <nav class="finding-index" aria-label="Finding index"><div class="section-heading"><span class="eyebrow">At a glance</span><h2>${plural(h.findings.length, 'selected finding')}</h2></div>
     <table><thead><tr><th scope="col">#</th><th scope="col">Finding / location</th><th scope="col">THOR rating</th><th scope="col">Primary detection</th></tr></thead><tbody>${h.findings.map((f, i) => `<tr><td class="index-number">${String(i + 1).padStart(2, '0')}</td><th scope="row"><a href="#finding-${i + 1}">${esc(f.row.name)}</a><div class="index-path mono">${esc(f.row.path ?? f.row.dir)}</div>${f.note ? '<span class="note-label">Analyst note included</span>' : ''}</th><td>${badge(f.row.severity)}${f.row.score !== undefined ? `<div class="meta">Score ${esc(f.row.score)}</div>` : ''}</td><td><div class="mono">${esc(f.row.topRule ?? f.row.topSummary ?? f.row.module)}</div><div class="meta">${plural(f.row.reasonCount, 'reason')}</div></td></tr>`).join('')}</tbody></table>
   </nav>
