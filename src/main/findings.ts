@@ -65,6 +65,8 @@ export const keyHash = (key: string): string => key.split('.')[0]
 export const markRef = (row: FindingRow): MarkRef => ({ time: row.time, severity: row.severity, score: row.score, module: row.module, message: row.message, name: row.name, path: row.path })
 
 const MAX_VIEWS = 4
+/** How many changes of marks are remembered to list a page as it was opened (see marksAt). */
+const MAX_MARK_LOG = 10_000
 
 /**
  * In-memory index of the findings of one run. Holds only lightweight rows and search text;
@@ -102,6 +104,8 @@ export class FindingStore {
   private seen = new Map<string, number>()
   /** Keys of the findings that have an analyst note (kept in notes.ts; the runner tells the store). */
   private noted = new Set<string>()
+  /** Every mark set or taken off since the decisions were loaded, with the revision it made: what was relevant at an earlier revision. */
+  private markLog: { key: string; on: boolean; rev: number }[] = []
   private revision = 0
   private statsKey = ''
   private statsValue = { hidden: 0, kept: 0, noted: 0, notedOnly: 0 }
@@ -226,13 +230,34 @@ export class FindingStore {
   }
 
   /**
+   * The keys that were marked relevant at revision `rev`: the marks now, with the changes made since taken back. Undefined when that is the
+   * marks now (nothing changed since), or when the log does not reach back that far.
+   */
+  private marksAt(rev: number | undefined): Set<string> | undefined {
+    if (rev === undefined || rev >= this.revision) return undefined
+    const last = this.markLog.length - 1
+    if (last < 0 || this.markLog[last].rev <= rev) return undefined
+    if (this.markLog.length >= MAX_MARK_LOG && this.markLog[0].rev > rev) return undefined
+    const at = new Set(this.marks.keys())
+    for (let i = last; i >= 0 && this.markLog[i].rev > rev; i--) {
+      const c = this.markLog[i]
+      if (c.on) at.delete(c.key)
+      else at.add(c.key)
+    }
+    return at
+  }
+
+  /**
    * The list the reader sees: the sorted one with the findings that the exclusion filters hide left out and the relevant ones moved to the
    * front (keeping the sort among them). One pass over the sorted list, so a decision costs a pass and not a sort.
+   * With `firstAsOf` the front holds what was relevant then: a finding marked since stays in its place (and is never hidden: it is
+   * relevant), one whose mark was taken off since stays at the front, until the list is opened again at a newer revision.
    */
   private view(q: FindingQuery, upTo: number): View {
     const { key, list } = this.sorted(q, upTo)
-    if (!q.hiddenBy && this.filters.length === 0 && this.marks.size === 0 && !q.relevantOnly && !q.withNotes) return { list, hidden: 0, relevant: 0 }
-    const viewKey = `${key}\u0002${this.revision}\u0002${q.relevantOnly ? 1 : 0}\u0002${q.withNotes ? 1 : 0}\u0002${q.hiddenBy ?? ''}`
+    if (!q.hiddenBy && this.filters.length === 0 && this.marks.size === 0 && !q.relevantOnly && !q.withNotes && this.markLog.length === 0) return { list, hidden: 0, relevant: 0 }
+    const then = this.marksAt(q.firstAsOf)
+    const viewKey = `${key}\u0002${this.revision}\u0002${q.relevantOnly ? 1 : 0}\u0002${q.withNotes ? 1 : 0}\u0002${q.hiddenBy ?? ''}\u0002${then ? q.firstAsOf : ''}`
     const hit = this.views.get(viewKey)
     if (hit) return hit
     let out: View
@@ -246,12 +271,14 @@ export class FindingStore {
       const first: number[] = []
       const rest: number[] = []
       let hidden = 0
+      const front = then ?? this.marks
       const marked = this.marks.size > 0
       for (const s of list) {
         const e = this.entries[s]
         // Only the findings with a note: a lens like the search, so the filters still apply (the relevant ones stay first).
         if (q.withNotes && !this.noted.has(e.key)) continue
-        if (marked && this.marks.has(e.key)) first.push(s)
+        if (front.size > 0 && front.has(e.key)) first.push(s)
+        else if (marked && this.marks.has(e.key)) rest.push(s) // marked since the list was opened: in its place, and not hidden
         else if (q.relevantOnly) continue
         else if (e.hid > 0) hidden++
         else rest.push(s)
@@ -268,6 +295,7 @@ export class FindingStore {
     const v = this.view(q, upTo)
     return {
       rows: v.list.slice(q.offset, q.offset + q.limit).map((s) => this.row(s)!),
+      ...(q.locate !== undefined ? { located: v.list.indexOf(q.locate) } : {}),
       filtered: v.list.length,
       snapshotTotal: upTo,
       latest: this.entries.length,
@@ -314,6 +342,7 @@ export class FindingStore {
       this.filters.push({ id: f.id, text: parsed.text, parts: lowerParts(parsed.text), createdAt: f.createdAt, hits: [], sev: noSeverity() })
     }
     this.marks = new Map(marks)
+    this.markLog = []
     this.present.clear()
     this.entries.forEach((e, seq) => {
       e.hid = 0
@@ -408,7 +437,9 @@ export class FindingStore {
       this.marks.delete(e.key)
       this.present.delete(e.key)
       this.touch()
-    }
+    } else return 'ok'
+    this.markLog.push({ key: e.key, on, rev: this.revision })
+    if (this.markLog.length > MAX_MARK_LOG) this.markLog.splice(0, this.markLog.length - MAX_MARK_LOG)
     return 'ok'
   }
 

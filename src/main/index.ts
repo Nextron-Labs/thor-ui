@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, Notification, screen, session, shell, utilityProcess, type IpcMainInvokeEvent } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, Notification, screen, session, shell, utilityProcess, type ContextMenuParams, type IpcMainInvokeEvent } from 'electron'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -308,6 +308,11 @@ async function createWindow() {
     return { action: 'deny' }
   })
   win.webContents.on('will-navigate', (e) => e.preventDefault())
+  // The usual menu on a right click: Cut, Copy, Paste and Select all in a field, Copy on selected text. Electron shows none by itself.
+  win.webContents.on('context-menu', (_e, p) => {
+    const menu = editMenu(p)
+    if (menu && win && !win.isDestroyed()) menu.popup({ window: win })
+  })
   win.on('close', (e) => {
     if (!quitGuard.allow()) e.preventDefault()
   })
@@ -395,6 +400,21 @@ function handleSync(channel: string, fn: (...args: any[]) => unknown) {
       e.returnValue = { error: err?.message ?? String(err) }
     }
   })
+}
+
+/** The right-click menu for a field or for selected text (see createWindow); none elsewhere. */
+function editMenu(p: ContextMenuParams): Menu | null {
+  if (p.isEditable) {
+    return Menu.buildFromTemplate([
+      { role: 'cut', enabled: p.editFlags.canCut },
+      { role: 'copy', enabled: p.editFlags.canCopy },
+      { role: 'paste', enabled: p.editFlags.canPaste },
+      { type: 'separator' },
+      { role: 'selectAll', enabled: p.editFlags.canSelectAll }
+    ])
+  }
+  if (p.selectionText.trim()) return Menu.buildFromTemplate([{ role: 'copy' }])
+  return null
 }
 
 /** Folders and license files the person chose in the application's own dialogs (see Grants in ipcInput.ts). */

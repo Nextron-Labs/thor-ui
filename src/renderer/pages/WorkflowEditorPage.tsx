@@ -16,6 +16,7 @@ import { Ic } from '../ui/Ic'
 import { STEP_ICONS } from './workflow/icons'
 import { StartDialog } from './workflow/StartDialog'
 import { LoopPanel, StepPanel, WorkflowPanel } from './workflow/StepPanel'
+import { closeWhenFocusLeaves, menuKeyDown } from '../ui/menuKeys'
 
 type Selected = { kind: 'workflow' } | { kind: 'node'; id: string }
 
@@ -39,13 +40,8 @@ function AddStep({ label, kinds, onAdd, extra }: { label: string; kinds: StepKin
     <div
       className="wf-add"
       ref={box}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && open) {
-          e.stopPropagation()
-          setOpen(false)
-          trigger.current?.focus()
-        }
-      }}
+      onKeyDown={(e) => menuKeyDown(e, open, box, trigger, () => setOpen(false))}
+      onBlur={(e) => closeWhenFocusLeaves(e, open, box, () => setOpen(false))}
     >
       <Button ref={trigger} variant="ghost" size="sm" icon={Plus} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         {label}

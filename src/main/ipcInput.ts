@@ -54,6 +54,8 @@ export function findingQuery(v: unknown): FindingQuery {
     ...(v.module === undefined ? {} : { module: optionalText(v.module, 200, 'a module') }),
     ...(v.relevantOnly === undefined ? {} : { relevantOnly: v.relevantOnly === true }),
     ...(v.withNotes === undefined ? {} : { withNotes: v.withNotes === true }),
+    ...(v.firstAsOf === undefined || v.firstAsOf === null ? {} : { firstAsOf: int(v.firstAsOf, 0, Number.MAX_SAFE_INTEGER, 0) }),
+    ...(v.locate === undefined || v.locate === null ? {} : { locate: int(v.locate, 0, Number.MAX_SAFE_INTEGER, 0) }),
     ...(v.hiddenBy === undefined ? {} : { hiddenBy: optionalText(v.hiddenBy, 80, 'a filter') }),
     ...(v.sort === undefined ? {} : { sort: oneOf(v.sort, SORTS, 'level') }),
     ...(v.dir === undefined ? {} : { dir: v.dir === 'desc' ? 'desc' : 'asc' }),

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { formatCount } from '../../../shared/format'
 import { useAsync } from '../../lib/useAsync'
 import { Button } from '../../ui/Button'
+import { CopyButton } from '../../ui/CopyButton'
 import { EvidenceText } from '../../ui/EvidenceText'
 import { Ic } from '../../ui/Ic'
 
@@ -105,9 +106,16 @@ export function ReasonsList({ runId, seq, total }: { runId: string; seq: number;
               </div>
             )}
             {x.references.length > 0 && (
-              <div className="meta mono" style={{ marginTop: 6, overflowWrap: 'anywhere', userSelect: 'text' }}>
-                <EvidenceText value={x.references.join('  ')} />
-              </div>
+              <ul className="reason__refs" aria-label="References">
+                {x.references.map((ref, k) => (
+                  <li key={k} className="meta mono">
+                    <span>
+                      <EvidenceText value={ref} />
+                    </span>
+                    <CopyButton text={ref} label="Copy reference" />
+                  </li>
+                ))}
+              </ul>
             )}
             {x.matched.length > 0 && (
               <div className="matched">

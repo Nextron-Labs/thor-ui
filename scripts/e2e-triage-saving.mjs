@@ -43,7 +43,7 @@ try {
   await rows(page).nth(2).locator('.markbtn').click()
   await banner(page, 'Your decisions about this scan are not saved').waitFor({ timeout: 5000 })
   check(true, 'a banner above the list says that the decisions are not saved')
-  check((await rows(page).first().getAttribute('data-relevant')) === 'true', 'the mark holds for the session')
+  check((await rows(page).nth(2).getAttribute('data-relevant')) === 'true', 'the mark holds for the session')
   await banner(page, 'not saved').getByRole('button', { name: 'Try again' }).click()
   await sleep(400)
   check(await banner(page, 'Your decisions about this scan are not saved').isVisible(), 'Try again in a folder that is still read-only: the banner stays')

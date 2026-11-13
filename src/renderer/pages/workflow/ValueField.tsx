@@ -2,6 +2,7 @@ import { Braces } from 'lucide-react'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { ScopeValue } from '../../../shared/workflow/scope'
 import { Button } from '../../ui/Button'
+import { closeWhenFocusLeaves, menuKeyDown } from '../../ui/menuKeys'
 
 /**
  * The values a field can use, as a menu. Choosing one inserts its reference where the cursor is, so nobody has to type {{ steps.mount.dir }}
@@ -30,13 +31,8 @@ export function InsertValueMenu({ values, onPick, label = 'Insert value', disabl
     <div
       className="wf-insert"
       ref={box}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && open) {
-          e.stopPropagation()
-          setOpen(false)
-          trigger.current?.focus()
-        }
-      }}
+      onKeyDown={(e) => menuKeyDown(e, open, box, trigger, () => setOpen(false))}
+      onBlur={(e) => closeWhenFocusLeaves(e, open, box, () => setOpen(false))}
     >
       <Button ref={trigger} size="sm" icon={Braces} aria-expanded={open} aria-controls={open ? listId : undefined} title={reason ?? 'Insert a workflow value'} disabled={!!reason} onClick={() => setOpen((o) => !o)}>
         {label}

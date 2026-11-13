@@ -18,6 +18,11 @@ interface Shown {
 const WIDTH = 220
 /** Where selected text is the text of a finding: a row of the list, and the title, the line under it and the body of the details. */
 const FINDING_TEXT = '.frow, .dpanel__title, .dpanel__sub, .dpanel__body'
+/**
+ * Inside those, what is not the finding's text: the labels and headings of the details, the help under a value, and what is marked
+ * data-noselmenu (values that are not THOR's words, the analyst note). A filter made of a label would hide nothing.
+ */
+const NOT_FINDING_TEXT = 'dt, h2, h3, label, .field__help, [role=tab], [data-noselmenu]'
 
 /**
  * The actions for text the reader selects in the findings (the list and the details): a small menu that appears beside the selection
@@ -55,7 +60,7 @@ export function SelectionMenu({ scope, onFilterOut }: { scope: RefObject<HTMLEle
     // words of THOR's (level, score, number of reasons; they are marked data-noselmenu): there is nothing to filter out in those.
     const inFinding = (n: Node) => {
       const el = n.nodeType === Node.ELEMENT_NODE ? (n as Element) : n.parentElement
-      return !!el?.closest(FINDING_TEXT) && !el.closest('[data-noselmenu]')
+      return !!el?.closest(FINDING_TEXT) && !el.closest(NOT_FINDING_TEXT)
     }
     if (!inFinding(a) || !inFinding(f)) return setShown(null)
     const active = document.activeElement
