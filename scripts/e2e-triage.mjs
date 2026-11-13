@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { assertClean, closeApp, go, launch, makeSandbox, runById, setSize, sleep, waitFor } from './e2e-lib.mjs'
+import { assertClean, closeApp, go, launch, makeSandbox, runById, setSize, showOnVirtualDisplay, sleep, waitFor } from './e2e-lib.mjs'
 import { FIXTURE, liveFindings, writeFixtureRun } from './triage-fixture.mjs'
 
 let checks = 0
@@ -62,6 +62,7 @@ const live = liveFindings()
 const env = { FAKE_FINDINGS: JSON.stringify(live), FAKE_FINDING_MS: '400', FAKE_MS: '12000', FAKE_COMMAND_DELAY: '300' }
 let { app, page } = await launch(sb, { env })
 try {
+  await showOnVirtualDisplay(app, page) // the message about a filter folds open on the next animation frame
   await setSize(app, 1500, 900)
   await openRun(page)
 
@@ -483,6 +484,7 @@ try {
   console.log('after the application is closed and started again')
   await closeApp(app, page)
   ;({ app, page } = await launch(sb, { env }))
+  await showOnVirtualDisplay(app, page)
   app.process().stderr?.on('data', (d) => process.env.DEBUG_APP && console.log('[app stderr]', String(d).slice(0, 600)))
   app.process().stdout?.on('data', (d) => process.env.DEBUG_APP && console.log('[app stdout]', String(d).slice(0, 600)))
   page.on('crash', () => console.log('[renderer crashed]'))
