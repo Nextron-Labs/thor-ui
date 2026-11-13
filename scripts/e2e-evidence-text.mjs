@@ -74,10 +74,17 @@ try {
       return { text: el.textContent, fits: el.scrollWidth <= el.clientWidth + 1, title: el.getAttribute('title'), width: el.clientWidth, drawn: el.scrollWidth, canvas: Math.round(ctx.measureText(el.getAttribute('title')).width), font: ctx.font }
     })
   )
+  // Whether a path needs shortening depends on how wide this system draws it: without a font for CJK (a Linux CI runner) the CJK
+  // characters are drawn narrow and the path fits whole. What must hold everywhere: a path wider than its cell is shortened in the middle
+  // and keeps its end, and no path is wider than its cell.
+  const tooWide = fits.filter((f) => f.canvas > f.width)
+  check(tooWide.length > 0, `at least one path is wider than its cell here (${tooWide.map((f) => f.title.split('\\').pop()).join(', ')})`)
+  const cut = tooWide.filter((f) => f.text.includes('…') && f.text.endsWith(f.title.split('\\').pop()))
+  if (cut.length !== tooWide.length) console.log(`  (what was measured: ${JSON.stringify(fits)})`)
+  check(cut.length === tooWide.length, `each of them is shortened in the middle and keeps its end (${tooWide.map((f) => f.text).join(' | ')})`)
   const cjk = fits.find((f) => f.title === cjkDir) // the second line of a row is the folder
-  if (!cjk?.text.includes('…')) console.log(`  (what was measured: ${JSON.stringify(fits)})`)
-  check(cjk && cjk.text.includes('…') && cjk.text.endsWith('第二阶段的补充文件夹'), `the long CJK path is shortened in the middle and keeps its end (${cjk?.text})`)
-  check(fits.every((f) => f.fits), `no shortened path is wider than its cell (${fits.filter((f) => !f.fits).map((f) => f.text).join(' | ')})`)
+  check(cjk && (cjk.text.includes('…') ? cjk.text.endsWith('第二阶段的补充文件夹') : cjk.canvas <= cjk.width), `the CJK path is shortened by its drawn width, or fits whole (${cjk?.text})`)
+  check(fits.every((f) => f.fits), `no path is wider than its cell (${fits.filter((f) => !f.fits).map((f) => f.text).join(' | ')})`)
   await setSize(app, 1000, 860)
   await sleep(400)
   const narrow = await page.evaluate(() => [...document.querySelectorAll('.frow .l2--path .mt')].every((el) => el.scrollWidth <= el.clientWidth + 1))
