@@ -104,25 +104,21 @@ export async function launch(sb, { hidden = true, env = {} } = {}) {
   return { app, page }
 }
 
-/** Whether the page gets animation frames (what it does "on the next frame" happens only then), with the page's visibility. */
-export const frames = (page) =>
-  page.evaluate(
-    () =>
-      new Promise((r) => {
-        const t = setTimeout(() => r(`${document.visibilityState}, no animation frame within 1 s`), 1000)
-        requestAnimationFrame(() => (clearTimeout(t), r(`${document.visibilityState}, animation frames run`)))
-      })
-  )
+/** The size of the page and its visibility, as the page sees them. */
+const pageState = (page) => page.evaluate(() => `${window.innerWidth}x${window.innerHeight}, ${document.visibilityState}`)
 
 /**
- * On the Linux CI runner the window is shown on the virtual display (xvfb), where nobody sees it. A test window is otherwise never shown,
- * and there what the page does on its next animation frame (a message folding open) did not happen. Elsewhere nothing changes.
+ * On the Linux CI runner the window is shown on the virtual display (xvfb), where nobody sees it. In a test window that is never shown,
+ * the message about a filter never opened there, and a smooth scroll to the New scan banner did not arrive, while both pass in a shown
+ * window. Animation frames ran in both (checked on CI), so the cause is something else about a window that was never shown. Elsewhere
+ * nothing changes.
  */
 export async function showOnVirtualDisplay(app, page) {
   if (process.platform !== 'linux' || !process.env.CI) return
-  const before = await frames(page)
+  const before = await pageState(page)
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach((w) => w.showInactive()))
-  console.log(`  (window shown on the virtual display; before: ${before}; now: ${await frames(page)})`)
+  await new Promise((r) => setTimeout(r, 300))
+  console.log(`  (window shown on the virtual display; page before: ${before}; now: ${await pageState(page)})`)
 }
 
 export const setSize = (app, w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [w, h]).then(() => new Promise((r) => setTimeout(r, 400)))
