@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { chooseThorFolder } from './e2e-lib.mjs'
 
 const exe = path.resolve(process.argv[2] ?? '')
 if (!fs.existsSync(exe)) throw new Error(`Executable not found: ${exe}`)
@@ -58,7 +59,7 @@ const dataDir = path.join(tools1, 'ThorLabData')
 check('data folder is created beside the application', fs.existsSync(dataDir), dataDir)
 const s1 = await lab(page, () => window.lab.getSettings())
 check('default results folder is inside the data folder', s1.resultsDir === path.join(dataDir, 'results'), s1.resultsDir)
-await lab(page, (d) => window.lab.getSettings().then((s) => window.lab.setSettings({ ...s, thorDir: d })), path.join(tools1, 'thor-standin'))
+await chooseThorFolder(app, page, path.join(tools1, 'thor-standin'))
 const started = await lab(page, (r) => window.lab.start({ sourceHostname: 'PORTABLE-TEST', roots: [r], mappings: [], targetOs: 'auto', threads: 1, excludePaths: [], auditTrail: false }), path.join(tools1, 'evidence'))
 check('a scan can be started', !!started.summary, JSON.stringify(started.issues))
 const runId = started.summary?.config.id

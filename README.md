@@ -410,6 +410,8 @@ THOR UI killed during a scan: `scripts/e2e-crash-mid-scan.mjs` (a scan is starte
 
 The application's log and crashes: `scripts/e2e-app-log.mjs` (the start and the listed scans are in `logs/app.log`, an error nothing handles is written there and shown once, a crashed page of the window is offered a reload and comes back, Copy diagnostics has the versions, the scans and the end of the log; no THOR needed; it runs on CI).
 
+What the page may ask: `scripts/e2e-ipc-boundary.mjs` (a THOR folder or license file the page names is refused and one chosen in the app's dialog is taken, a scan with arguments of the wrong kind is refused and nothing is created, paging out of bounds is clamped; no THOR needed; it runs on CI).
+
 Leaving while scans run: `scripts/e2e-quit.mjs` (closing the window and Quit both ask first; Keep open keeps the window and the scan, Cancel scans and exit stops THOR and then leaves; a stand-in scanner, no real THOR needed).
 
 A second start: `scripts/e2e-single-instance.mjs` (the app started again on the same profile while a scan runs ends at once, the first window is shown, and the scan stays Running on screen and in its `run.json`; a stand-in scanner, no real THOR needed; it runs on CI).
@@ -430,6 +432,8 @@ Against real THOR: `scripts/capture-progress.mjs` (progress stream), `scripts/ca
 
 ## Configuration switches
 Packaged builds read only `THORLAB_NO_COMMAND` and `THORLAB_SPLASH`. The test hooks (`THORLAB_USER_DATA`, `THORLAB_E2E_HIDDEN`, `THORLAB_STANDIN`, `THORLAB_PORTAL_URL`, `THORLAB_UPDATE_URL`, and `ELECTRON_RENDERER_URL`, which `npm run dev` sets) work in development builds only, so an environment variable can neither load another page with the bridge to the main process, nor move the settings, nor hide the window of a packaged build; `scripts/smoke-test.mjs` checks that on every packaged build CI makes. A packaged build's menu has no Reload and no developer tools, and its developer tools cannot be opened; a development build keeps both under **View**. Spellchecking is off (its dictionary would be downloaded from Google), and every permission a page could ask for (camera, location, notifications from the page) is refused.
+
+Only the application's own page in its own window can call the main process; a call from anything else is refused and logged. Another THOR folder (whose program the app runs) and a license file to import or to download THOR for are taken only when they were chosen in the app's own dialogs, not as a path the page names; *Open folder* for the THOR folder opens a folder, never a file. What the page sends for a scan, a search or a page of findings is checked for type and size before it is used. A handover export is refused inside an evidence directory also when the destination is reached through a link or spelled in another case.
 
 - `THORLAB_PORTAL_URL`, `THORLAB_UPDATE_URL` – point the Customer Portal and update-server requests at stand-ins (`scripts/e2e-setup.mjs`). Ignored by packaged builds, so an API key can never be redirected.
 - `THORLAB_NO_COMMAND=1` – starts scans without the live command channel: the CPU limit is then fixed when a scan starts and elements cannot be skipped.

@@ -37,18 +37,22 @@ function isWindowsPath(p: string) {
   return /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('\\\\')
 }
 
-/** Compare paths for boundary purposes: image1 must not contain image10. */
-export function isInside(child: string, parent: string): boolean {
+/**
+ * Compare paths for boundary purposes: image1 must not contain image10, and a folder named "..archive" beside the parent is not above it.
+ * Windows paths, and paths on macOS (whose volumes ignore case unless formatted otherwise), are compared without regard to case, so that
+ * a differently spelled path cannot slip past a check; the caller resolves links (real paths) first.
+ */
+export function isInside(child: string, parent: string, ignoreCase = process.platform === 'darwin'): boolean {
   const win = isWindowsPath(child) || isWindowsPath(parent)
   const impl = win ? path.win32 : path.posix
   let c = impl.resolve(child)
   let p = impl.resolve(parent)
-  if (win) {
+  if (win || ignoreCase) {
     c = c.toLowerCase()
     p = p.toLowerCase()
   }
   const rel = impl.relative(p, c)
-  return rel === '' || (!rel.startsWith('..') && !impl.isAbsolute(rel))
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + impl.sep) && !impl.isAbsolute(rel))
 }
 
 /** Pure validation; filesystem checks (existence, realpath) are done by the caller and passed in. */

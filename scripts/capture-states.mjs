@@ -3,7 +3,7 @@
 // when the license did not match this host (observed earlier). Everything else is the real app.
 import fs from 'node:fs'
 import path from 'node:path'
-import { REAL_RUN, assertClean, audit, go, launch, makeSandbox, root, runById, setSize, shot, sleep, summarizeAudit, waitFor } from './e2e-lib.mjs'
+import { REAL_RUN, assertClean, audit, chooseThorFolder, go, launch, makeSandbox, root, runById, setSize, shot, sleep, summarizeAudit, waitFor } from './e2e-lib.mjs'
 
 const version = `for a in "$@"; do if [ "$a" = "--version" ]; then echo "THOR 11.0.0-dev.standin"; echo "Build standin (2026-01-01 00:00:00) (darwin, arm64)"; exit 0; fi; done
 J=""; P=""; while [ $# -gt 0 ]; do case "$1" in --json) J="$2";; --progress-output) P="$2";; esac; shift; done`
@@ -50,7 +50,6 @@ printf '%s\\n' '{"type":"THOR message","meta":{"time":"2026-10-12T15:01:00+02:00
 exit 0`
 
 const results = {}
-const setThor = (page, dir) => page.evaluate(async (d) => window.lab.setSettings({ ...(await window.lab.getSettings()), thorDir: d }), dir)
 
 // ---- A. First run: nothing configured
 {
@@ -112,7 +111,7 @@ const setThor = (page, dir) => page.evaluate(async (d) => window.lab.setSettings
     await shot(page, '17-interrupted'); assertClean(page, 'interrupted')
 
     // unavailable license
-    await setThor(page, unlicensed)
+    await chooseThorFolder(app, page, unlicensed)
     await page.reload()
     await page.waitForSelector('.shell')
     await go(page, '#/settings')
@@ -129,7 +128,7 @@ const setThor = (page, dir) => page.evaluate(async (d) => window.lab.setSettings
     results.noLicenseStartDisabled = await page.getByRole('button', { name: 'Start scan' }).isDisabled()
 
     // a clean Completed run (stand-in scanner that finishes without issues)
-    await setThor(page, clean)
+    await chooseThorFolder(app, page, clean)
     await page.reload()
     await page.waitForSelector('.shell')
     const r = await page.evaluate((d) => window.lab.start(d), { sourceHostname: 'WKS-CLEAN', roots: [emptyDir], mappings: [], targetOs: 'auto', threads: 2, excludePaths: [], auditTrail: false })
@@ -145,7 +144,7 @@ const setThor = (page, dir) => page.evaluate(async (d) => window.lab.setSettings
 
     // progress that stops updating while the process keeps running
     const quiet = standIn(sb, 'quiet-thor', QUIET)
-    await setThor(page, quiet)
+    await chooseThorFolder(app, page, quiet)
     await page.reload()
     await page.waitForSelector('.shell')
     const q = await page.evaluate((d) => window.lab.start(d), { sourceHostname: 'WKS-QUIET', roots: [emptyDir], mappings: [], targetOs: 'auto', threads: 2, excludePaths: [], auditTrail: false })
