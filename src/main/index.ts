@@ -8,10 +8,10 @@ import { NotificationTracker, type ScanNotification } from './notifications'
 import { CUSTOM_FLAGS_MAX_CHARS, checkFlagsText } from '../shared/customFlags'
 import { plural } from '../shared/format'
 import { isOpenableLink } from '../shared/links'
-import { clampThreads } from '../shared/resources'
 import type { Capabilities, FindingQuery, FlagCheck, RunActionResult, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { createQuitGuard } from './quitGuard'
+import { normaliseSettings, readSettings, SETTING_LABELS, SETTINGS_VERSION, type SettingsFileState, writeSettings } from './settingsFile'
 import { handoverHtml } from './handover'
 import { RunManager } from './runner'
 import { prepareScan } from './scanPrepare'
@@ -87,7 +87,8 @@ const capabilities = (): Capabilities => ({
   cpuCores: cpuCores(),
   appVersion: app.getVersion(),
   electron: process.versions.electron,
-  platform: `${process.platform} ${process.arch}`
+  platform: `${process.platform} ${process.arch}`,
+  settingsProblem: settingsState.problem
 })
 
 /** Tests point the portal and the update server at stand-ins. A packaged build never lets an environment variable redirect an API key. */
@@ -109,33 +110,39 @@ const defaults = (): Settings => ({
   notifications: notificationSettings()
 })
 let settings: Settings
+/** What settings.json held besides the settings, and what was wrong with it at the start (see settingsFile.ts). */
+let settingsState: SettingsFileState = { extras: {}, version: SETTINGS_VERSION }
 function loadSettings() {
-  try {
-    settings = { ...defaults(), ...JSON.parse(fs.readFileSync(settingsFile(), 'utf8')) }
-    // Paths under the application folder are saved relative to it so they survive a moved drive.
-    settings.thorDir = fromStoredPath(settings.thorDir, portable?.root)
-    settings.resultsDir = fromStoredPath(settings.resultsDir, portable?.root)
-    // Settings can travel with a portable drive to a computer with fewer cores.
-    settings.threadBudget = clampThreads(settings.threadBudget, cpuCores())
-    // The file can be edited by hand: anything but text is no flags.
-    settings.notifications = notificationSettings(settings.notifications)
-    settings.customFlags = typeof settings.customFlags === 'string' ? settings.customFlags : ''
-  } catch {
-    settings = defaults()
-  }
+  const { settings: loaded, ...state } = readSettings(settingsFile(), defaults(), cpuCores())
+  settingsState = state
+  // Paths under the application folder are saved relative to it so they survive a moved drive.
+  settings = { ...loaded, thorDir: fromStoredPath(loaded.thorDir, portable?.root), resultsDir: fromStoredPath(loaded.resultsDir, portable?.root) }
 }
-// Settings never hold secrets; API keys live in memory only (OS credential store is a later step).
-function saveSettings(s: Settings) {
-  settings = {
-    ...s,
-    notifications: notificationSettings(s.notifications),
-    threadBudget: clampThreads(s.threadBudget, cpuCores()),
-    maxConcurrent: Math.max(1, Math.floor(s.maxConcurrent) || 1),
-    customFlags: typeof s.customFlags === 'string' ? s.customFlags.trim().slice(0, CUSTOM_FLAGS_MAX_CHARS) : ''
+/**
+ * Settings never hold secrets; API keys live in memory only (OS credential store is a later step). The settings in memory change only
+ * once the file has been written: a save that fails throws, and the app goes on with what is on disk.
+ */
+function saveSettings(input: unknown) {
+  const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
+  const { settings: next, replaced } = normaliseSettings(raw, settings ?? defaults(), cpuCores())
+  if (replaced.length) throw new Error(`The settings were not saved: ${replaced.map((k) => SETTING_LABELS[k] ?? k).join(', ')} ${replaced.length === 1 ? 'is' : 'are'} not valid.`)
+  next.customFlags = (next.customFlags ?? '').trim().slice(0, CUSTOM_FLAGS_MAX_CHARS)
+  if (settingsState.locked) {
+    // The file could not be read at the start. Written over only once it can be read now, so its settings are not lost unseen.
+    const again = readSettings(settingsFile(), defaults(), cpuCores())
+    if (again.locked) throw new Error(`The settings were not saved: ${again.problem ?? 'the settings file cannot be read.'}`)
+    settingsState = { extras: again.extras, version: again.version }
   }
-  s = settings
-  const stored = { ...s, thorDir: toStoredPath(s.thorDir, portable?.root, path, resolveReal), resultsDir: toStoredPath(s.resultsDir, portable?.root, path, resolveReal) }
-  fs.writeFileSync(settingsFile(), JSON.stringify(stored, null, 2))
+  const file = settingsFile()
+  const stored = { ...next, thorDir: toStoredPath(next.thorDir, portable?.root, path, resolveReal), resultsDir: toStoredPath(next.resultsDir, portable?.root, path, resolveReal) }
+  try {
+    writeSettings(file, stored, settingsState)
+  } catch (e: any) {
+    throw new Error(`The settings could not be saved to ${file} (${e?.code ?? e?.message}). Nothing was changed.`)
+  }
+  settings = next
+  // Saved settings are this version's: what the start reported about the file no longer applies.
+  settingsState = { extras: settingsState.extras, version: settingsState.version }
 }
 
 const real = (p: string) => {
@@ -324,7 +331,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('notifications:status', () => ({ supported: Notification.isSupported(), error: notificationProblem }))
 
   ipcMain.handle('settings:get', () => settings)
-  ipcMain.handle('settings:set', (_e, s: Settings) => {
+  ipcMain.handle('settings:set', (_e, s: unknown) => {
     saveSettings(s)
     // The CPU budget also governs scans that are already running, and a higher concurrency limit starts scans that wait.
     runs.settingsChanged()
