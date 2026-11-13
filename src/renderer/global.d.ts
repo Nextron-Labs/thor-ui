@@ -79,11 +79,15 @@ export interface LabApi {
   addFilter(id: string, text: string): Promise<AddFilterResult>
   removeFilter(id: string, filterId: string): Promise<TriageState | undefined>
   clearFilters(id: string): Promise<TriageState | undefined>
-  /** Marks the finding with this number relevant, or takes the mark off. */
-  setRelevant(id: string, seq: number, on: boolean): Promise<TriageState | undefined>
+  /** Marks the finding with this number (and key, when known) relevant, or takes the mark off. */
+  setRelevant(id: string, seq: number, on: boolean, key?: string): Promise<TriageState | undefined>
+  /** Tries again to save the decisions about a scan that could not be saved. */
+  retryTriage(id: string): Promise<TriageState | undefined>
+  /** Saves notes while the page waits (from beforeunload). One answer per note. */
+  flushNotes(items: { id: string; seq: number; key: string; text: string; at?: string }[]): ({ ok: true } | { error: string })[] | { error: string }
   note(id: string, seq: number): Promise<NoteState>
   setNote(id: string, seq: number, key: string, text: string, at?: string): Promise<NoteState>
-  exportHandover(id: string, format: 'html' | 'json'): Promise<HandoverResult>
+  exportHandover(id: string, format: 'html' | 'json', opts?: { includeNoted?: boolean }): Promise<HandoverResult>
   reasons(id: string, seq: number, q: { search?: string; offset: number; limit: number }): Promise<ReasonsPage>
   raw(id: string, seq: number): Promise<string>
   issues(id: string): Promise<IssueRow[]>

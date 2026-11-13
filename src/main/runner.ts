@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
 import { showFlags, thorSaid } from '../shared/customFlags'
-import { searchTerms } from '../shared/triage'
+import { filterKey, MAX_FILTERS, searchTerms } from '../shared/triage'
 import { formatBytes, formatDuration } from '../shared/format'
 import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
 import { autoThreads, clampThreads, cpuCeiling, scansTogether } from '../shared/resources'
@@ -37,9 +37,9 @@ import { buildArgs, expandedValues, formatCommand, redactedCommand, runPaths } f
 import { groupIssues, type IssueGroup } from '../shared/issues'
 import { CommandChannel } from './command/channel'
 import { detectProtocol } from './command/protocol'
-import { buildDetail, buildReasons, readRecordText, RecordCache } from './detail'
+import { buildDetail, buildReasons, readRecordText, RecordCache, RecordMismatch } from './detail'
 import { classify, isScanModule } from './events'
-import { FindingStore, recordKey } from './findings'
+import { FindingStore, keyHash, recordKey } from './findings'
 import { applyProgress, idleProgress, markStale, ProgressReader } from './progress'
 import { compareSource, sourceAvailable, sourceProbe } from './sourceHealth'
 import { NotesStore } from './notes'
@@ -48,7 +48,7 @@ import { localPathFor } from './localpath'
 import { checkManifest, writeManifest } from './manifest'
 import { logArgOf, processExists, thorStillRuns } from './thorProcess'
 import { JsonlTailer } from './tailer'
-import { newId, readTriage, writeTriage } from './triage'
+import { MAX_MARKS, newId, readTriage, writeProblem, writeTriage } from './triage'
 import { commandLineProblem, findBinary, startThor, supportsCommandPipe, supportsProgressOutput } from './thor'
 import { literalEnv } from './thorEnv'
 import { elementName, entriesOf, snapshotFromProgress, snapshotFromStatus } from './workers'
@@ -1405,29 +1405,58 @@ export class RunManager extends EventEmitter {
     h.triageProblem = stored.problem
     h.triageLocked = stored.locked
     h.store.loadTriage(stored.filters, stored.marks)
+    // Which findings have a note: the list marks them and can show only them.
+    h.store.setNoted(this.notes(h).keys())
+  }
+
+  /** Tries again to save the decisions that could not be saved (the folder was read-only, the disk full). */
+  retryTriage(id: string): TriageState | undefined {
+    const h = this.runs.get(id)
+    if (!h) return undefined
+    if (h.triageSaveError) this.saveTriage(h, true)
+    return this.triageState(h)
   }
 
   /** Saved after every decision: the file is small, and a decision must not be lost to a crash or a closed window. */
-  private saveTriage(h: Handle) {
+  private saveTriage(h: Handle, retry = false) {
     const file = runPaths(h.summary.config).triage
-    const { filters, marks } = h.store.snapshot()
     if (h.triageLocked) {
-      // Whatever is in the file may be everything that was decided before: it is not replaced by what is known now.
-      h.triageSaveError = `Nothing you decide now is saved: ${path.basename(file)} could not be read, and saving would replace it.`
-      return
+      const stored = retry ? readTriage(file) : undefined
+      if (!stored || stored.locked) {
+        // Whatever is in the file may be everything that was decided before: it is not replaced by what is known now.
+        h.triageSaveError = `Nothing you decide now is saved: ${path.basename(file)} could not be read, and saving would replace it.`
+        return
+      }
+      // It can be read now (a share that was offline, a lock released): what is in it is taken in together with what was decided
+      // since, so that nothing in it is lost when it is written.
+      const now = h.store.snapshot()
+      const filters = [...stored.filters]
+      for (const f of now.filters) if (!filters.some((g) => filterKey(g.text) === filterKey(f.text))) filters.push(f)
+      h.store.loadTriage(filters.slice(0, MAX_FILTERS), new Map([...stored.marks, ...now.marks]))
+      h.triageLocked = false
+      h.triageProblem = stored.problem
     }
+    const { filters, marks } = h.store.snapshot()
     // A scan nobody made a decision about has no such file; one that had decisions and has none now keeps its (empty) file.
-    if (filters.length === 0 && marks.size === 0 && !fs.existsSync(file)) return
+    if (filters.length === 0 && marks.size === 0 && !fs.existsSync(file) && !h.triageSaveError) return
     try {
       writeTriage(file, h.summary.config.id, filters, marks)
       h.triageSaveError = undefined
     } catch (e: any) {
-      h.triageSaveError = `The decisions could not be saved to ${path.basename(file)}: ${e?.message ?? e}`
+      h.triageSaveError = `The decisions could not be saved to ${path.basename(file)}: ${writeProblem(e)}.`
     }
   }
 
   private triageState(h: Handle): TriageState {
-    return { ...h.store.state(), file: runPaths(h.summary.config).triage, problem: h.triageProblem, saveError: h.triageSaveError }
+    const notes = this.notes(h)
+    return {
+      ...h.store.state(),
+      file: runPaths(h.summary.config).triage,
+      problem: h.triageProblem,
+      saveError: h.triageSaveError,
+      ...(notes.problem ? { notesProblem: notes.problem } : {}),
+      ...(notes.locked ? { notesLocked: true } : {})
+    }
   }
 
   triage(id: string): TriageState | undefined {
@@ -1459,12 +1488,18 @@ export class RunManager extends EventEmitter {
     return this.triageState(h)
   }
 
-  /** Marks a finding relevant, or takes the mark off. The finding is named by its number in this scan; the decision is kept under its identity. */
-  setRelevant(id: string, seq: number, on: boolean): TriageState | undefined {
+  /**
+   * Marks a finding relevant, or takes the mark off. The finding is named by its number in this scan and its identity (the key the page
+   * read with the row): a number that names another finding now is refused, and so is a mark beyond the most a scan can keep.
+   */
+  setRelevant(id: string, seq: number, on: boolean, key?: string): TriageState | undefined {
     const h = this.runs.get(id)
     if (!h || !Number.isInteger(seq) || seq < 0) return undefined
     const before = h.store.rev
-    if (!h.store.setRelevant(seq, on, new Date().toISOString())) return undefined
+    const r = h.store.setRelevant(seq, on, new Date().toISOString(), key)
+    if (r === 'missing') return undefined
+    if (r === 'changed') return { ...this.triageState(h), refused: 'That finding is not the one you saw any more: the scan log was read again. Nothing was marked.' }
+    if (r === 'full') return { ...this.triageState(h), refused: `A scan can hold at most ${MAX_MARKS.toLocaleString('en-US')} relevant findings. Take the mark off some first.` }
     if (h.store.rev !== before) this.saveTriage(h)
     return this.triageState(h)
   }
@@ -1478,25 +1513,48 @@ export class RunManager extends EventEmitter {
     const key = Number.isInteger(seq) && seq >= 0 ? h?.store.key(seq) : undefined
     if (!h || !key) throw new Error('Finding not found')
     const notes = this.notes(h)
-    return { key, note: notes.get(key), problem: notes.problem }
+    return { key, note: notes.get(key), ...(notes.locked ? { problem: notes.problem } : notes.problem ? { notice: notes.problem } : {}) }
   }
 
   setNote(id: string, seq: number, key: string, text: string, expectedAt?: string): NoteState {
     const h = this.runs.get(id)
     if (!h || h.store.key(seq) !== key) throw new Error('The finding changed. Reopen it before saving your note.')
     const note = this.notes(h).set(key, text, expectedAt)
+    h.store.setNoted(key, !!note)
     return { key, note }
   }
 
-  async handover(id: string): Promise<Handover> {
+  /**
+   * What a handover of this scan has to say about itself: decisions or notes that were not saved, or not read. The export is not refused
+   * for them (it may be the only way to keep the decisions); the report states them.
+   */
+  private handoverCaveats(h: Handle): string[] {
+    const notes = this.notes(h)
+    const out: string[] = []
+    if (h.triageSaveError) out.push(`The relevant marks in this handover were not saved with the scan. ${h.triageSaveError} This handover may be the only record of them.`)
+    if (h.triageProblem) out.push(`Decisions saved earlier for this scan could not be used: ${h.triageProblem} This handover holds the findings marked relevant since.`)
+    if (notes.problem) out.push(notes.locked ? `Analyst notes could not be read: ${notes.problem} This handover has no notes from that file.` : notes.problem)
+    return out
+  }
+
+  /**
+   * The findings marked relevant, with every reason and the notes, and, when asked, the findings that have a note but are not marked
+   * relevant (after the relevant ones, in the list's order).
+   */
+  async handover(id: string, opts: { includeNoted?: boolean } = {}): Promise<Handover> {
     const h = this.runs.get(id)
     if (!h) throw new Error('Scan not found')
-    const page = h.store.query({ relevantOnly: true, offset: 0, limit: 5001, upTo: h.store.size })
-    if (page.filtered === 0) throw new Error('Mark the findings you want to hand over as relevant first.')
-    if (page.filtered > 5000) throw new Error('Export at most 5,000 relevant findings at a time.')
-    if (h.triageSaveError || h.triageProblem || this.notes(h).problem) throw new Error(h.triageSaveError ?? h.triageProblem ?? this.notes(h).problem)
-    const selected = page.rows.map(row => ({ row: structuredClone(row), key: h.store.key(row.seq)!, note: this.notes(h).get(h.store.key(row.seq)!) }))
-    const data: Handover = { version: 1, exportedAt: new Date().toISOString(), selection: 'All findings marked relevant at export time, regardless of list filters.', scan: structuredClone(h.summary), issues: structuredClone(h.issues.slice(0, HANDOVER_ISSUES)), ...(h.issues.length > HANDOVER_ISSUES ? { issuesOmitted: h.issues.length - HANDOVER_ISSUES } : {}), findings: [] }
+    const relevant = h.store.query({ relevantOnly: true, offset: 0, limit: 5001, upTo: h.store.size })
+    const noted = opts.includeNoted ? h.store.query({ withNotes: true, offset: 0, limit: 5001, upTo: h.store.size }).rows.filter((r) => !r.relevant) : []
+    const rows = [...relevant.rows, ...noted]
+    if (rows.length === 0) throw new Error(opts.includeNoted ? 'Mark the findings you want to hand over as relevant, or write a note on them, first.' : 'Mark the findings you want to hand over as relevant first.')
+    if (relevant.filtered + noted.length > 5000) throw new Error('Export at most 5,000 findings at a time.')
+    const selected = rows.map(row => ({ row: structuredClone(row), key: h.store.key(row.seq)!, note: this.notes(h).get(h.store.key(row.seq)!) }))
+    const caveats = this.handoverCaveats(h)
+    const selection = noted.length > 0
+      ? `All findings marked relevant at export time, and the ${noted.length === 1 ? 'finding' : `${noted.length} findings`} with an analyst note that ${noted.length === 1 ? 'is' : 'are'} not marked relevant, regardless of list filters.`
+      : 'All findings marked relevant at export time, regardless of list filters.'
+    const data: Handover = { version: 1, exportedAt: new Date().toISOString(), selection, scan: structuredClone(h.summary), issues: structuredClone(h.issues.slice(0, HANDOVER_ISSUES)), ...(h.issues.length > HANDOVER_ISSUES ? { issuesOmitted: h.issues.length - HANDOVER_ISSUES } : {}), ...(caveats.length ? { caveats } : {}), findings: [] }
     // Read the original records, including every reason, rather than the abbreviated details shown in the UI.
     let bytes = 0
     for (const item of selected) {
@@ -1505,17 +1563,31 @@ export class RunManager extends EventEmitter {
       bytes += loc.length + Buffer.byteLength(item.note?.text ?? '')
       if (bytes > 64 * 1024 * 1024) throw new Error('The selected findings exceed the 64 MB export limit.')
       const text = await readRecordText(h.summary.jsonPath, loc.offset, loc.length)
-      if (recordKey(text) !== item.key) throw new Error('The scan log changed during export. Try again.')
+      if (recordKey(text) !== keyHash(item.key)) throw new Error('The scan log changed during export. Try again.')
       data.findings.push({ ...item, record: JSON.parse(text) })
     }
     return data
   }
 
+  /**
+   * The record of a finding, read from THOR's log where the list found it. The text read there must be the record the list was made from
+   * (its key): a log that was changed or replaced since would otherwise show another record under the row.
+   */
   private async record(id: string, seq: number) {
     const h = this.runs.get(id)
     const loc = h?.store.location(seq)
-    if (!h || !loc) throw new Error('Finding not found')
-    const rec = await this.records.load(`${id}:${seq}`, h.summary.jsonPath, loc.offset, loc.length)
+    const key = h?.store.key(seq)
+    if (!h || !loc || !key) throw new Error('Finding not found')
+    const cacheKey = `${id}:${seq}:${key}`
+    let rec: { text: string; obj: any }
+    try {
+      rec = await this.records.load(cacheKey, h.summary.jsonPath, loc.offset, loc.length, (text) => recordKey(text) === keyHash(key))
+    } catch (e: any) {
+      if (e?.code === 'ENOENT') throw new Error(`THOR's log of this scan (${path.basename(h.summary.jsonPath)}) is not in the scan's folder any more: the details of a finding cannot be read.`)
+      if (e?.code === 'EACCES' || e?.code === 'EPERM') throw new Error(`THOR's log of this scan (${path.basename(h.summary.jsonPath)}) cannot be read: no permission.`)
+      if (e instanceof RecordMismatch || e instanceof SyntaxError) throw new Error('THOR’s log of this scan changed after it was read: this finding’s record is not where it was. Restart THOR UI to read the log again.')
+      throw e
+    }
     return { h, rec, loc }
   }
 

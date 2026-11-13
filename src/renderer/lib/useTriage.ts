@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AddFilterResult, TriageState } from '../../shared/types'
+import { onNoteSaved } from './noteDrafts'
 
 export interface Triage {
   /** What the reader has decided about this scan (exclusion filters, relevant findings). Null until the main process has answered. */
@@ -8,8 +9,13 @@ export interface Triage {
   addFilter(text: string): Promise<AddFilterResult>
   removeFilter(id: string): Promise<void>
   clearFilters(): Promise<void>
-  /** Marks a finding (by its number in the scan) relevant, or takes the mark off. */
-  setRelevant(seq: number, on: boolean): Promise<void>
+  /**
+   * Marks a finding (by its number in the scan, and its key when the page has it) relevant, or takes the mark off. Answers why it was
+   * refused, when it was.
+   */
+  setRelevant(seq: number, on: boolean, key?: string): Promise<string | undefined>
+  /** Tries again to save decisions that could not be saved. */
+  retry(): Promise<void>
 }
 
 /**
@@ -31,6 +37,8 @@ export function useTriage(runId: string, findings: number): Triage {
     setState(null)
     window.lab.triage(runId).then((s) => take(runId, s), () => undefined)
   }, [runId, take])
+  // A note saved or emptied changes which findings have one: the list reads its rows again (the revision changed).
+  useEffect(() => onNoteSaved((id) => id === runId && void window.lab.triage(runId).then((s) => take(runId, s), () => undefined)), [runId, take])
 
   const hasFilters = (state?.filters.length ?? 0) > 0
   const lastLook = useRef(0)
@@ -54,7 +62,15 @@ export function useTriage(runId: string, findings: number): Triage {
   )
   const removeFilter = useCallback(async (id: string) => take(runId, await window.lab.removeFilter(runId, id)), [runId, take])
   const clearFilters = useCallback(async () => take(runId, await window.lab.clearFilters(runId)), [runId, take])
-  const setRelevant = useCallback(async (seq: number, on: boolean) => take(runId, await window.lab.setRelevant(runId, seq, on)), [runId, take])
+  const setRelevant = useCallback(
+    async (seq: number, on: boolean, key?: string) => {
+      const s = await window.lab.setRelevant(runId, seq, on, key)
+      take(runId, s)
+      return s?.refused
+    },
+    [runId, take]
+  )
+  const retry = useCallback(async () => take(runId, await window.lab.retryTriage(runId)), [runId, take])
 
-  return { state, addFilter, removeFilter, clearFilters, setRelevant }
+  return { state, addFilter, removeFilter, clearFilters, setRelevant, retry }
 }

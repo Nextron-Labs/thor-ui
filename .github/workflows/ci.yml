@@ -58,6 +58,7 @@ jobs:
           xvfb-run -a node scripts/e2e-activity.mjs
           xvfb-run -a node scripts/e2e-customflags.mjs
           xvfb-run -a node scripts/e2e-evidence-text.mjs
+          xvfb-run -a node scripts/e2e-triage-saving.mjs
           xvfb-run -a node scripts/e2e-app-log.mjs
           xvfb-run -a node scripts/e2e-ipc-boundary.mjs
           xvfb-run -a node scripts/e2e-window-first.mjs

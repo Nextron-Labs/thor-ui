@@ -17,12 +17,16 @@ export async function readRecordText(file: string, offset: number, length: numbe
   }
 }
 
+/** The text read at a finding's place in the log is not the record the finding was made from. */
+export class RecordMismatch extends Error {}
+
 /** Small LRU so paging through the reasons of one large finding does not re-read and re-parse it each time. */
 export class RecordCache {
   private map = new Map<string, { text: string; obj: any }>()
   constructor(private max = 3) {}
 
-  async load(key: string, file: string, offset: number, length: number): Promise<{ text: string; obj: any }> {
+  /** `verify` checks the text read before it is used or kept (see RunManager.record). */
+  async load(key: string, file: string, offset: number, length: number, verify?: (text: string) => boolean): Promise<{ text: string; obj: any }> {
     const hit = this.map.get(key)
     if (hit) {
       this.map.delete(key)
@@ -30,6 +34,7 @@ export class RecordCache {
       return hit
     }
     const text = await readRecordText(file, offset, length)
+    if (verify && !verify(text)) throw new RecordMismatch('The record is not the one that was read before.')
     const value = { text, obj: JSON.parse(text) }
     this.map.set(key, value)
     if (this.map.size > this.max) this.map.delete(this.map.keys().next().value as string)

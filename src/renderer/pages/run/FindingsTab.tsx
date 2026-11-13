@@ -1,9 +1,10 @@
-import { CircleAlert, CircleCheck, Eye, ListFilter, Radar, Search, Star, X } from 'lucide-react'
+import { CircleAlert, CircleCheck, Eye, ListFilter, Radar, Search, Star, StickyNote, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { visibleText } from '../../../shared/evidenceText'
 import { formatCount, plural } from '../../../shared/format'
 import type { ExclusionFilterInfo, FindingRow, FindingSort, RunSummary, Severity } from '../../../shared/types'
 import { useFindingPages } from '../../lib/useFindingPages'
+import { useFailedNotes } from '../../lib/noteDrafts'
 import { useTriage } from '../../lib/useTriage'
 import { hrefFor } from '../../lib/router'
 import { isActive, totalFindings } from '../../lib/runs'
@@ -123,6 +124,8 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
   const [module, setModule] = useState('')
   /** Only the findings the reader marked relevant. */
   const [onlyRelevant, setOnlyRelevant] = useState(false)
+  /** Only the findings with an analyst note. */
+  const [withNotes, setWithNotes] = useState(false)
   /** The list shows the findings that one filter hides (to check them, or to mark one relevant), not the findings that are left. */
   const [reviewing, setReviewing] = useState<string | null>(null)
   const [sort, setSort] = useState<FindingSort>('level')
@@ -156,6 +159,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
   // What the reader decided about this scan's findings (what to hide, what is relevant). The main process applies it to every finding.
   const triage = useTriage(id, total)
   const { addFilter, removeFilter, clearFilters, setRelevant } = triage
+  const failedNotes = useFailedNotes(id)
   const rev = triage.state?.rev ?? 0
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
@@ -183,6 +187,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
     setNotice(null)
     setNoticeOpen(false)
     setOnlyRelevant(false)
+    setWithNotes(false)
     setReviewing(null)
     setFiltersOpen(false)
   }, [id])
@@ -235,8 +240,8 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
   const dismiss = useCallback(() => leave(false), [leave])
 
   const base = useMemo(
-    () => ({ severity, module: module || undefined, search: search || undefined, sort, dir, relevantOnly: onlyRelevant || undefined, hiddenBy: reviewing ?? undefined }),
-    [severity, module, search, sort, dir, onlyRelevant, reviewing]
+    () => ({ severity, module: module || undefined, search: search || undefined, sort, dir, relevantOnly: onlyRelevant || undefined, withNotes: withNotes || undefined, hiddenBy: reviewing ?? undefined }),
+    [severity, module, search, sort, dir, onlyRelevant, withNotes, reviewing]
   )
   const pages = useFindingPages(id, base, snapshot, rev)
   const refresh = useCallback(() => setSnapshot(totalRef.current), [])
@@ -286,7 +291,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
     }
   }
 
-  const filtersActive = severity !== 'all' || !!search || !!module || onlyRelevant || !!reviewing
+  const filtersActive = severity !== 'all' || !!search || !!module || onlyRelevant || withNotes || !!reviewing
   const hiddenByText = triage.state?.hidden ?? 0
   const reviewed = triage.state?.filters.find((f) => f.id === reviewing)
   // The filter whose findings are listed is gone (removed here, or undone): back to the list.
@@ -299,6 +304,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
     setSearch('')
     setModule('')
     setOnlyRelevant(false)
+    setWithNotes(false)
     setReviewing(null)
     refresh()
   }
@@ -377,16 +383,25 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
       }
     })
   }, [triage.state, clearFilters, addFilter, say])
+  /** Marks a finding relevant or takes the mark off, by its number and its key. A refusal (it is not that finding any more) is said. */
+  const mark = useCallback(
+    async (seq: number, on: boolean, key?: string) => {
+      const refused = await setRelevant(seq, on, key)
+      if (refused) say({ tone: 'warning', text: refused })
+      return !refused
+    },
+    [setRelevant, say]
+  )
   /** Marks a finding relevant, or takes the mark off. A relevant finding moves to the top of the list, so the change is also spoken. */
   const toggleRelevant = useCallback(
     (row: FindingRow) => {
       const on = !row.relevant
-      void setRelevant(row.seq, on)
+      void mark(row.seq, on, row.key)
       // A screen reader speaks a live region when its text changes: the same words twice in a row need a difference.
       announceFlip.current = !announceFlip.current
       setAnnounce((on ? `Marked ${visibleText(row.name)} relevant. Relevant findings are listed first.` : `Took the relevant mark off ${visibleText(row.name)}.`) + (announceFlip.current ? '' : ' '))
     },
-    [setRelevant]
+    [mark]
   )
   const onSort = (k: FindingSort) => {
     if (k === sort) setDir(dir === 'asc' ? 'desc' : 'asc')
@@ -455,6 +470,50 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
   return (
     <section className="findings" aria-label="Findings" ref={sectionRef}>
       {linkError && <Banner tone="warning">{linkError}</Banner>}
+      {/* Decisions and notes that are not saved: said above the list for as long as it is so, not only in the Hidden panel. */}
+      {triage.state?.saveError && (
+        <div className="fsave" data-noselmenu>
+          <Banner
+            tone="error"
+            title="Your decisions about this scan are not saved"
+            actions={
+              <Button size="sm" onClick={() => void triage.retry()}>
+                Try again
+              </Button>
+            }
+          >
+            {triage.state.saveError} Stars and filters work until THOR UI is closed. Export a handover to keep the findings you marked relevant.
+          </Banner>
+        </div>
+      )}
+      {triage.state?.notesLocked && (
+        <div className="fsave" data-noselmenu>
+          <Banner tone="error" title="Analyst notes cannot be saved for this scan">
+            {triage.state.notesProblem}
+          </Banner>
+        </div>
+      )}
+      {failedNotes.length > 0 && (
+        <div className="fsave" data-noselmenu>
+          <Banner
+            tone="error"
+            title={failedNotes.length === 1 ? 'A note is not saved' : `${failedNotes.length} notes are not saved`}
+            actions={
+              <Button
+                size="sm"
+                onClick={() => {
+                  setSelected(failedNotes[0].seq)
+                  setPanelTab('notes')
+                }}
+              >
+                Open {failedNotes.length === 1 ? 'the note' : 'the first'}
+              </Button>
+            }
+          >
+            {failedNotes[0].error} The text is kept, unsaved, while THOR UI is open.
+          </Banner>
+        </div>
+      )}
       <div className="fbar" data-noselmenu>
         <FilterChips<SevFilter>
           label="Filter by severity"
@@ -485,6 +544,23 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
             <Ic as={Star} size={14} />
             Relevant
             <span className="n">{formatCount(triage.state?.relevant ?? 0)}</span>
+          </button>
+        )}
+        {((triage.state?.noted ?? 0) > 0 || withNotes) && (
+          <button
+            type="button"
+            className="chip"
+            aria-pressed={withNotes}
+            title="List only the findings you wrote an analyst note on"
+            onClick={() => {
+              setWithNotes((v) => !v)
+              setReviewing(null)
+              refresh()
+            }}
+          >
+            <Ic as={StickyNote} size={14} />
+            With notes
+            <span className="n">{formatCount(triage.state?.noted ?? 0)}</span>
           </button>
         )}
         <div className="searchbox fbar__search">
@@ -634,7 +710,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
           onRelevant={toggleRelevant}
           relevantCount={pages.relevant}
           onEscape={() => selected !== null && close()}
-          resetKey={`${id}|${severity}|${module}|${search}|${sort}|${dir}|${onlyRelevant}|${reviewing}`}
+          resetKey={`${id}|${severity}|${module}|${search}|${sort}|${dir}|${onlyRelevant}|${withNotes}|${reviewing}`}
           scrollerRef={scrollerRef}
           onActivity={() => (lastActivity.current = Date.now())}
           empty={empty}
@@ -654,14 +730,14 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
                 </div>
               </aside>
             )}>
-              <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="side" onClose={close} onRelevant={(on) => void setRelevant(selected, on)} style={{ width }} />
+              <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="side" onClose={close} onRelevant={(on, key) => void mark(selected, on, key)} style={{ width }} />
             </ErrorBoundary>
           </>
         )}
       </div>
       {selected !== null && mode === 'drawer' && (
         <ErrorBoundary resetKey={`${selected}|${panelTab}`} label="The details panel">
-          <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="drawer" onClose={close} onRelevant={(on) => void setRelevant(selected, on)} />
+          <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="drawer" onClose={close} onRelevant={(on, key) => void mark(selected, on, key)} />
         </ErrorBoundary>
       )}
       {confirmAll && (

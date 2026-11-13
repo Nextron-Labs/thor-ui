@@ -1,4 +1,4 @@
-import { Archive, ArrowDown, ArrowUp, CircleAlert, EyeOff, Pilcrow, Star } from 'lucide-react'
+import { Archive, ArrowDown, ArrowUp, CircleAlert, EyeOff, Pilcrow, Star, StickyNote } from 'lucide-react'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { hiddenObjectNote, visibleText } from '../../../shared/evidenceText'
 import { formatCount } from '../../../shared/format'
@@ -111,6 +111,11 @@ const Row = memo(function Row({ row, index, selected, active, lastRelevant, onCl
           {row.hasIssues && (
             <span className="flag" title={issueText(row, '\n')}>
               <Ic as={CircleAlert} size={14} aria-label={issueText(row, ' ')} />
+            </span>
+          )}
+          {row.hasNote && (
+            <span className="flag flag--note" title="You wrote an analyst note on this finding">
+              <Ic as={StickyNote} size={14} aria-label="Has an analyst note" />
             </span>
           )}
           {!!relevant?.excludedBy && (

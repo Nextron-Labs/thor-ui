@@ -93,11 +93,24 @@ export function readTriage(file: string): StoredTriage {
 }
 
 /**
+ * Where a file that is no use is moved: `<name>.unreadable`, or, when an earlier one is there already, a name with the time in it, so a
+ * second file set aside never replaces the first.
+ */
+export function asideName(file: string, now = new Date()): string {
+  const plain = `${file}.unreadable`
+  if (!fs.existsSync(plain)) return plain
+  const stamp = now.toISOString().replace(/[:.]/g, '-')
+  let name = `${plain}-${stamp}`
+  for (let n = 2; fs.existsSync(name); n++) name = `${plain}-${stamp}-${n}`
+  return name
+}
+
+/**
  * A file that is no use as a whole is renamed, not left: the next decision would replace the only copy of what someone decided with a
  * new file, and the old one may be wanted back (a newer version of the application wrote it).
  */
 function setAside(file: string, empty: StoredTriage, why: string): StoredTriage {
-  const aside = `${file}.unreadable`
+  const aside = asideName(file)
   try {
     fs.renameSync(file, aside)
     return { ...empty, problem: `${path.basename(file)} was not used: ${why}. It was kept as ${path.basename(aside)}.` }
@@ -113,6 +126,8 @@ function setAside(file: string, empty: StoredTriage, why: string): StoredTriage 
  * and it does not stay behind when something fails.
  */
 export function writeTriage(file: string, scan: string, filters: ExclusionFilter[], marks: Map<string, Mark>) {
+  // What would not be read again is not written: it would be set aside at the next start (see readTriage).
+  if (marks.size > MAX_MARKS) throw new Error(`more than ${MAX_MARKS.toLocaleString('en-US')} findings are marked relevant`)
   const data = {
     version: TRIAGE_VERSION,
     scan,
@@ -121,6 +136,7 @@ export function writeTriage(file: string, scan: string, filters: ExclusionFilter
     relevant: [...marks].map(([key, m]) => ({ key, at: m.at, ref: m.ref }))
   }
   const body = JSON.stringify(data, null, 2) + '\n'
+  if (Buffer.byteLength(body) > MAX_TRIAGE_BYTES) throw new Error(`the decisions would make the file larger than ${MAX_TRIAGE_BYTES / 1024 / 1024} MB`)
   const tmp = `${file}.${randomBytes(6).toString('hex')}.tmp`
   try {
     // Flushed to the disk before it replaces the old file: after a power loss the new name must not point at an empty file.
@@ -143,3 +159,22 @@ export function writeTriage(file: string, scan: string, filters: ExclusionFilter
 }
 
 export const newId = () => `f${randomBytes(5).toString('hex')}`
+
+/** Why a file of the scan could not be written, in words, without the temporary file's name or the path of the folder. */
+export function writeProblem(e: any): string {
+  switch (e?.code) {
+    case 'EACCES':
+    case 'EPERM':
+    case 'EROFS':
+      return "the scan's folder cannot be written to (no permission, or a read-only drive or share)"
+    case 'ENOSPC':
+    case 'EDQUOT':
+      return 'the disk is full'
+    case 'ENOENT':
+      return "the scan's folder is not there any more"
+    case 'EISDIR':
+      return 'a folder is in the way where the file belongs'
+    default:
+      return e?.message ?? String(e)
+  }
+}
