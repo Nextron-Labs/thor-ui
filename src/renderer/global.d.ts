@@ -102,7 +102,9 @@ export interface LabApi {
   copy(text: string): Promise<void>
   capabilities(): Promise<Capabilities>
   /** Shows the settings file in the file manager. */
-  reveal(what: 'settings'): Promise<void>
+  reveal(what: 'settings' | 'log'): Promise<void>
+  /** Versions, folders, what was found, and the end of the application's log: for support. */
+  appDiagnostics(): Promise<string>
   /** Free space in bytes where a folder is (or would be created); undefined when it cannot be determined. */
   freeSpace(dir: string): Promise<number | undefined>
   onUpdate(cb: (s: RunSummary) => void): () => void
