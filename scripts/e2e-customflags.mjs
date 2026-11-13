@@ -59,7 +59,8 @@ const runIdFromPage = async (page) => {
 }
 
 console.log('Part 1: the stand-in scanner')
-const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: fakeDir, threadBudget: 4, maxConcurrent: 2 } })
+// A CPU budget of 1: the budget is limited to the computer's cores (2 on GitHub's runners for private repositories).
+const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: fakeDir, threadBudget: 1, maxConcurrent: 2 } })
 let { app, page } = await launch(sb, { env: { FAKE_MS: '1500', FAKE_COMMAND_DELAY: '300', FAKE_BAD_FLAGS: '--bogus-flag', FAKE_BAD_ARGS: 'B' } })
 try {
   await page.evaluate(() => window.lab.thorInfo(true)) // the license check, once, so that a scan starts quickly
@@ -111,7 +112,7 @@ try {
   await save(page)
   check(savedFile(sb).customFlags === '--low-priority --timeout 24', 'Save writes the text to settings.json, without the white space around it')
   check((await page.getByText('You have unsaved changes.').count()) === 0, 'and the page is not left with a change it thinks unsaved')
-  check(savedFile(sb).thorDir === fakeDir && savedFile(sb).threadBudget === 4, 'the other settings are as they were')
+  check(savedFile(sb).thorDir === fakeDir && savedFile(sb).threadBudget === 1, `the other settings are as they were (${savedFile(sb).threadBudget})`)
 
   console.log('common flags')
   await openSettings(page)
