@@ -7,6 +7,7 @@ import { classify } from '../src/main/events'
 import { isInside, normalizeOriginal, serializeMapping, validateScope } from '../src/main/pathmap'
 import { JsonlTailer } from '../src/main/tailer'
 import type { RunConfig } from '../src/shared/types'
+import { tempDir } from './helpers/temp'
 
 const cfg = (o: Partial<RunConfig> = {}): RunConfig => ({
   id: 'abc', evidenceLabel: 'x', sourceHostname: 'WKS001', roots: [{ path: '/mnt/image1' }],
@@ -138,7 +139,7 @@ describe('classification (real THOR 11 sample)', () => {
 })
 
 describe('JsonlTailer', () => {
-  const tmp = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tail-')), 'a.jsonl')
+  const tmp = () => path.join(tempDir('tail-'), 'a.jsonl')
   it('handles delayed creation, partial lines, split utf-8, malformed lines and truncation', async () => {
     const f = tmp(); const recs: any[] = []; const bad: string[] = []
     const t = new JsonlTailer(f, { onRecord: (o) => recs.push(o), onMalformed: (r) => bad.push(r) })

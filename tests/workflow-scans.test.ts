@@ -12,6 +12,8 @@ import { isTerminal, loopOf } from '../src/shared/workflow/status'
 import type { RunConfig, RunSummary, ScanDraft, ScanOrigin, Settings } from '../src/shared/types'
 import type { ForEachNode } from '../src/shared/workflow/types'
 import { step, subdirectories } from './helpers/workflows'
+import { standInThor } from './helpers/standin-thor'
+import { tempDir } from './helpers/temp'
 
 // SIMULATED scanner (tests/helpers/fake-thor.cjs, POSIX only) behind the REAL scan queue (RunManager): workflow scans wait in the same
 // queue as every other scan, keep their origin in run.json and are read only when THOR has finished writing.
@@ -20,10 +22,10 @@ const shells = detectShells()
 const cleanups: (() => void)[] = []
 
 function setup(over: Partial<Settings> = {}, cores = 4) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-scans-'))
+  const base = tempDir('wf-scans-')
   const thor = path.join(base, 'thor')
   fs.mkdirSync(thor)
-  for (const name of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(thor, name), `#!/bin/sh\nexec node ${JSON.stringify(FAKE)} "$@"\n`, { mode: 0o755 })
+  standInThor(thor, FAKE)
   const results = path.join(base, 'results')
   fs.mkdirSync(results)
   const settings: Settings = { thorDir: thor, resultsDir: results, maxConcurrent: 1, threadBudget: 2, auditTrail: false, ...over }
@@ -63,7 +65,7 @@ afterEach(async () => {
   await new Promise((r) => setTimeout(r, 200))
 })
 
-describe.skipIf(process.platform === 'win32')('workflow scans in the scan queue (simulated scanner)', () => {
+describe('workflow scans in the scan queue (simulated scanner)', () => {
   it('gives scans with automatic threads their share of the budget when THOR starts them, also those of a workflow', async () => {
     process.env.FAKE_MS = '1500'
     const { runs, engine, ev, results } = setup({ maxConcurrent: 3, threadBudget: 12 }, 12)

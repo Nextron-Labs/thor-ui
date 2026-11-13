@@ -5,6 +5,7 @@ import path from 'node:path'
 import { Writable } from 'node:stream'
 import { RunManager } from '../src/main/runner'
 import type { RunConfig, Settings } from '../src/shared/types'
+import { standInThor } from './helpers/standin-thor'
 
 const dirs: string[] = []
 const managers: RunManager[] = []
@@ -33,9 +34,7 @@ function write() {
   process.stdout.write(chunk, () => process.stderr.write(chunk, write));
 }
 write();`)
-  for (const binary of ['thor-macosx', 'thor-linux-64']) {
-    fs.writeFileSync(path.join(dir, binary), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`, { mode: 0o755 })
-  }
+  standInThor(dir, script)
   const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 1, threadBudget: 1, auditTrail: false }
   const manager = new RunManager(() => settings, { command: false, sampler: async () => new Map() })
   managers.push(manager)
@@ -52,7 +51,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
 })
 
-describe.skipIf(process.platform === 'win32')('process output failures', () => {
+describe('process output failures', () => {
   it('records an open failure, drains both pipes and releases the queue slot', async () => {
     const { dir, manager, config } = fixture()
     fs.mkdirSync(path.join(dir, 'bad', 'process-output.txt'), { recursive: true })

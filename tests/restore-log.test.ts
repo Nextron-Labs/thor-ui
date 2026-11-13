@@ -6,6 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { RunManager } from '../src/main/runner'
 import { JsonlTailer, MAX_LINE_BYTES } from '../src/main/tailer'
 import type { RunConfig, RunState, Settings } from '../src/shared/types'
+import { standInThor } from './helpers/standin-thor'
 
 const temps: string[] = []
 afterEach(() => {
@@ -195,7 +196,7 @@ describe('the log reader', () => {
   })
 })
 
-describe.skipIf(process.platform === 'win32')('cancelling', () => {
+describe('cancelling', () => {
   /** A stand-in THOR: "fast" finishes cleanly at once but leaves a helper that holds its output open; anything else runs for a while. */
   function scanner() {
     const dir = tmp()
@@ -206,10 +207,10 @@ const json = args[args.indexOf('--json') + 1];
 const name = path.basename(path.dirname(json));
 if (name === 'fast') {
   fs.writeFileSync(json, JSON.stringify({ type: 'THOR message', meta: { level: 'Info', module: 'Report' }, message: 'Thor Scan finished' }) + '\\n');
-  require('node:child_process').spawn('sleep', ['6'], { stdio: 'inherit' });
+  require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 6000)'], { stdio: 'inherit' });
   setTimeout(() => process.exit(0), 50);
 } else { setTimeout(() => process.exit(0), name === 'slow' ? 3000 : 300) }`)
-    for (const binary of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(dir, binary), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`, { mode: 0o755 })
+    standInThor(dir, script)
     const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 1, auditTrail: false }
     const manager = new RunManager(() => settings, { command: false, sampler: async () => new Map() })
     const config = (id: string, mode: 'lab' | 'filescan' = 'lab'): RunConfig => ({ id, mode, sourceHostname: 'test', evidenceLabel: 'test', roots: [{ path: dir }], mappings: [], targetOs: 'auto', threads: 1, excludePaths: [], auditTrail: false, outputDir: path.join(dir, id), createdAt: new Date().toISOString() })

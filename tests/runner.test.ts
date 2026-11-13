@@ -2,45 +2,20 @@ import { describe, it, expect } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { standInThor } from './helpers/standin-thor'
+import { tempDir } from './helpers/temp'
 import { RunManager } from '../src/main/runner'
 import type { RunConfig, RunSummary, Settings } from '../src/shared/types'
 
-// SIMULATED scanner: a shell script standing in for THOR (posix only). Not a real-scanner test.
+// SIMULATED scanner: tests/helpers/simple-thor.cjs standing in for THOR (every platform, see helpers/standin-thor.ts). Not a real-scanner test.
 // --version (the check for the hidden --progress-output flag) prints a version only when FAKE_PROGRESS is set, as a build that
 // knows the flag would; then the "scan" appends progress records (JSON + blank line) like THOR does. This build never knows the
 // hidden --command-pipe flag; the live command channel is tested with tests/helpers/fake-thor.cjs (runner-command.test.ts).
-const FAKE = `#!/bin/sh
-for a in "$@"; do [ "$a" = "--version" ] && V=1; [ "$a" = "--progress-output" ] && HASP=1; [ "$a" = "--command-pipe" ] && HASC=1; done
-if [ -n "$V" ]; then
-  if [ -n "$HASC" ]; then echo "Usage Error"; exit 1; fi
-  if [ -n "$HASP" ] && [ -z "$FAKE_PROGRESS" ]; then echo "Usage Error"; exit 1; fi
-  echo "THOR 11.0.0-fake"; exit 0
-fi
-while [ $# -gt 0 ]; do case "$1" in --json) J="$2";; --overwrite-hostname) H="$2";; --progress-output) P="$2";; esac; shift; done
-if [ -n "$FAKE_LOCK" ]; then printf '%s\\n' '{"type":"THOR message","meta":{"level":"Error","module":"Init","time":"t"},"message":"THOR already running"}' > "$J"; exit 1; fi
-trap 'echo \'{"type":"THOR message","meta":{"level":"Error","module":"SignalHandler","time":"t"},"message":"Non-interactive mode, exiting."}\' >> "$J"; exit 1' INT
-prog() { [ -n "$P" ] && printf '%s\\n\\n' "$1" >> "$P"; }
-prog '{"CurrentModuleIndex":0,"TotalModuleCount":0,"CurrentModuleName":"Initializing","ModuleStart":1791816424,"ModuleProgressTotal":0,"ModuleProgressCurrent":0,"WorkerTasks":[],"RecentCpuWaitPercentage":0.0}'
-echo '{"type":"THOR message","meta":{"level":"Info","module":"Init","time":"t"},"message":"start"}' > "$J"
-echo '{"type":"THOR message","meta":{"level":"Warning","module":"Filescan","time":"t"},"message":"Could not read file"}' >> "$J"
-echo '{"type":"THOR assessment","meta":{"level":"Alert","module":"Filescan","time":"t","hostname":"'$H'"},"message":"m","score":90,"subject":{"path":"/a"},"reasons":[{"signature":{"rule_name":"R1"}},{"signature":{"rule_name":"R2"}}],"reason_count":2}' >> "$J"
-prog '{"CurrentModuleIndex":1,"TotalModuleCount":1,"CurrentModuleName":"Filescan","ModuleStart":1791816430,"ModuleProgressTotal":10,"ModuleProgressCurrent":0,"WorkerTasks":[{"Element":"/ev/big.zip","Start":1791816430,"StackTrace":[{"Element":"/ev/big.zip","Start":1791816430},{"Element":"/ev/big.zip (parse ZIP archive)","Start":1791816431}]}],"RecentCpuWaitPercentage":0.0}'
-i=0; while [ $i -lt \${FAKE_TICKS:-3} ]; do
-  sleep 0.2 & wait $!; i=$((i+1))
-  prog '{"CurrentModuleIndex":1,"TotalModuleCount":1,"CurrentModuleName":"Filescan","ModuleStart":1791816430,"ModuleProgressTotal":10,"ModuleProgressCurrent":'$((i<8?i:8))',"WorkerTasks":[],"RecentCpuWaitPercentage":0.0}'
-done
-printf '{"type":"THOR assessment","meta":{"level":"Notice","module":"Filescan","time":"t"},"message":"n"' >> "$J"
-echo '}' >> "$J"
-[ -n "$FAKE_HOLD" ] && sleep 6 &
-[ -n "$FAKE_SCANNED" ] && echo '{"type":"THOR message","meta":{"level":"Info","module":"Filescan","time":"t"},"message":"Finished module","fields":{"scanned_elements":'$FAKE_SCANNED'}}' >> "$J"
-[ -z "$FAKE_NOFINISH" ] && echo '{"type":"THOR message","meta":{"level":"Info","module":"Report","time":"t"},"message":"Thor Scan finished"}' >> "$J"
-exit \${FAKE_EXIT:-0}
-`
+const SIMPLE = path.join(__dirname, 'helpers', 'simple-thor.cjs')
 
 function setup(over: Partial<Settings> = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-'))
-  fs.writeFileSync(path.join(dir, 'thor-macosx'), FAKE, { mode: 0o755 })
-  fs.writeFileSync(path.join(dir, 'thor-linux-64'), FAKE, { mode: 0o755 })
+  standInThor(dir, SIMPLE)
   const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false, ...over }
   return { dir, mgr: new RunManager(() => settings), settings }
 }
@@ -54,7 +29,7 @@ const st = (m: RunManager, id: string) => m.get(id)!.state
 const withoutFinish = (file: string) =>
   fs.writeFileSync(file, fs.readFileSync(file, 'utf8').split('\n').filter((l) => !/Thor Scan finished/.test(l)).join('\n'))
 
-describe.skipIf(process.platform === 'win32')('RunManager (simulated scanner)', () => {
+describe('RunManager (simulated scanner)', () => {
   it('runs two same-hostname scans concurrently with isolated outputs and correct counts', async () => {
     const { dir, mgr } = setup()
     mgr.enqueue(cfg(dir, 'a')); mgr.enqueue(cfg(dir, 'b'))
@@ -245,7 +220,7 @@ describe.skipIf(process.platform === 'win32')('RunManager (simulated scanner)', 
   })
 })
 
-describe.skipIf(process.platform === 'win32')('scans without lab mode (simulated scanner)', () => {
+describe('scans without lab mode (simulated scanner)', () => {
   const fileScan = (dir: string, id: string): RunConfig => ({ ...cfg(dir, id), mode: 'filescan' })
   const finished = (m: RunManager, id: string) => ['Completed', 'Completed with issues', 'Failed'].includes(st(m, id))
 
@@ -325,11 +300,12 @@ describe.skipIf(process.platform === 'win32')('scans without lab mode (simulated
       expect((await scanned('13')).issue).toBeUndefined()
     })
     it('counts every evidence directory, and says nothing when the log has no such record', async () => {
-      const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'second-root-'))
+      const dir2 = tempDir('second-root-')
       expect((await scanned('2', { roots: [{ path: os.tmpdir() }, { path: dir2 }] })).issue?.detail).toMatch(/no more than the evidence directories itself/)
       expect((await scanned('3', { roots: [{ path: os.tmpdir() }, { path: dir2 }] })).issue).toBeUndefined()
       const { mgr } = setup()
-      mgr.enqueue(cfg(os.tmpdir(), 'plain'))
+      // A folder of its own: the scan's results go into it (they once went into the system's temporary folder as "plain").
+      mgr.enqueue(cfg(tempDir('plain-'), 'plain'))
       await until(() => st(mgr, 'plain').startsWith('Completed'))
       expect(mgr.issues('plain').some((i) => i.message === 'Nothing in the evidence was scanned')).toBe(false)
     })

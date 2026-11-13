@@ -6,6 +6,7 @@ import { RunManager } from '../src/main/runner'
 import { formatCommand } from '../src/main/args'
 import { findBinary } from '../src/main/thor'
 import type { RunConfig, Settings } from '../src/shared/types'
+import { standInThor } from './helpers/standin-thor'
 
 const until = async (f: () => boolean) => {
   const deadline = Date.now() + 4000
@@ -15,7 +16,7 @@ const until = async (f: () => boolean) => {
   }
 }
 
-describe.skipIf(process.platform === 'win32')('historical commands', () => {
+describe('historical commands', () => {
   it('persists the actual invocation and keeps it after settings and output locations change', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thor-command-history-'))
     const scanner = path.join(dir, 'THOR')
@@ -26,7 +27,7 @@ if (args.includes('--version')) { console.log('THOR 11.0.0-fake'); process.exit(
 const json = args[args.indexOf('--json') + 1];
 fs.writeFileSync(path.join(path.dirname(json), 'invocation.json'), JSON.stringify({ args, cwd: process.cwd() }));
 fs.writeFileSync(json, JSON.stringify({ type: 'THOR message', meta: { level: 'Info', module: 'Report' }, message: 'Thor Scan finished' }) + '\\n');`)
-    for (const binary of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(scanner, binary), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`, { mode: 0o755 })
+    standInThor(scanner, script)
     const settings: Settings = { thorDir: scanner, resultsDir: dir, maxConcurrent: 1, threadBudget: 1, auditTrail: false }
     const manager = new RunManager(() => settings, { command: false, sampler: async () => new Map() })
     const config: RunConfig = { id: 'history', sourceHostname: 'test', evidenceLabel: 'test', roots: [{ path: dir }], mappings: [], targetOs: 'auto', threads: 1, excludePaths: [], auditTrail: false, outputDir: path.join(dir, 'original results'), createdAt: new Date().toISOString() }

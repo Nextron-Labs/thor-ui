@@ -5,6 +5,8 @@ import path from 'node:path'
 import { RunManager } from '../src/main/runner'
 import type { UsageSampler } from '../src/main/usage'
 import type { RunConfig, Settings } from '../src/shared/types'
+import { standInThor } from './helpers/standin-thor'
+import { tempDir } from './helpers/temp'
 
 // SIMULATED scanner (tests/helpers/fake-thor.cjs, POSIX only): it plays THOR's side of the command channel and records every command
 // it receives. These scans run against the second version of the channel (THOR listens, the application dials in), which is what the
@@ -14,8 +16,8 @@ const FAKE = path.join(__dirname, 'helpers', 'fake-thor.cjs')
 
 const managers: RunManager[] = []
 function setup(over: Partial<Settings> = {}, opts: ConstructorParameters<typeof RunManager>[1] = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fake-thor-cmd-'))
-  for (const name of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(dir, name), `#!/bin/sh\nexec node ${JSON.stringify(FAKE)} "$@"\n`, { mode: 0o755 })
+  const dir = tempDir('fake-thor-cmd-')
+  standInThor(dir, FAKE)
   const settings: Settings = { thorDir: dir, resultsDir: dir, maxConcurrent: 2, threadBudget: 4, auditTrail: false, ...over }
   const mgr = new RunManager(() => settings, { cores: 8, ...opts })
   managers.push(mgr)
@@ -54,7 +56,7 @@ afterEach(async () => {
   delete process.env.FAKE_TASKS
 })
 
-describe.skipIf(process.platform === 'win32')('RunManager with the live command channel (simulated scanner)', () => {
+describe('RunManager with the live command channel (simulated scanner)', () => {
   it('starts THOR with the CPU limit its budget stands for and the pipe to call back on, then confirms the limit over the channel', async () => {
     process.env.FAKE_MS = '4000'
     const { dir, mgr } = setup({ threadBudget: 4 }) // 4 of 8 cores
@@ -186,7 +188,7 @@ describe.skipIf(process.platform === 'win32')('RunManager with the live command 
   })
 })
 
-describe.skipIf(process.platform === 'win32')('CPU and memory of a scan (simulated scanner, scripted measurements)', () => {
+describe('CPU and memory of a scan (simulated scanner, scripted measurements)', () => {
   // A scripted sampler: 2 cores' worth of CPU per second, and memory that climbs to a peak and falls back.
   const mem = [100, 400, 900, 600, 300]
   function scripted(): UsageSampler {
@@ -258,7 +260,7 @@ describe.skipIf(process.platform === 'win32')('CPU and memory of a scan (simulat
   })
 })
 
-describe.skipIf(process.platform === 'win32')('Skipping an element a worker is stuck on (simulated scanner)', () => {
+describe('Skipping an element a worker is stuck on (simulated scanner)', () => {
   const file = (p: string, extra: object = {}) => ({ type: 'file', path: p, exists: 'yes', ...extra })
   const now = Math.floor(Date.now() / 1000)
   // Two workers: one on an archive entry that has been running for 20 minutes (stuck), one on a fresh file.

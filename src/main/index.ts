@@ -21,7 +21,8 @@ import { lookup, PORTAL_URL, SetupError } from './portal'
 import { install, installForLicenseFile } from './setup'
 import { splashEnabled } from './splash'
 import { defaultWindowSize, WINDOW_MIN } from './windowSize'
-import { checkCustomFlags, findBinary, getThorInfo, importLicenseFile, killHelpers } from './thor'
+import { checkCustomFlags, findBinary, getThorInfo, importLicenseFile, killHelpers, setThorLauncher } from './thor'
+import { standInLauncher } from './standin'
 import { UPDATE_URL } from './update'
 import { cancelUtil, runThorUtil, utilRunning } from './util'
 import { cpuCores } from './usage'
@@ -36,6 +37,8 @@ import { validateDefinition } from '../shared/workflow/validate'
 import windowIconFile from '../../build/icons/512x512.png?asset'
 
 const launch ={ platform: process.platform, execPath: process.execPath, env: process.env }
+// Test harness hook, never in a packaged build: THOR stand-ins written as Node scripts can be started on Windows too (src/main/standin.ts).
+if (!app.isPackaged && process.env.THORLAB_STANDIN === '1') setThorLauncher(standInLauncher)
 const smoke = smokeFile(process.argv)
 
 /**

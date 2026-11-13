@@ -1,9 +1,13 @@
 // The New scan form keeps what was entered: when the page is left and opened again, after the application was closed and started
 // again, and until "Clear form". Needs the built app (npm run build); no real THOR and no scan is started.
+import fs from 'node:fs'
 import path from 'node:path'
-import { HOME, assertClean, go, launch, makeSandbox, sleep } from './e2e-lib.mjs'
+import { HOME, assertClean, go, launch, makeSandbox, sleep, standInThorFolder } from './e2e-lib.mjs'
 
 const sb = makeSandbox({ seedRealRun: false })
+// A THOR folder with the simulated scanner and a license file, so that no setup dialog covers the form on a machine without THOR.
+const settingsFile = path.join(sb.user, 'settings.json')
+fs.writeFileSync(settingsFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(settingsFile, 'utf8')), thorDir: standInThorFolder(path.join(sb.base, 'thor')) }))
 const KEY = 'thorlab.newScan'
 const dir1 = path.join(HOME, 'Downloads', 'mounted-image')
 const dir2 = path.join(HOME, 'Downloads', 'second-image')

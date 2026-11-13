@@ -376,6 +376,7 @@ Visual direction follows the Nextron reference slides: near-black blue-green sur
 npm run build
 THOR_DIR=~/Downloads/thor-osx-11.0.0 node scripts/capture.mjs
 ```
+
 It also records layout measurements at 1366×768, 1280×800, 1440×900 and 1920×1080 and measures the contrast of the rendered text. `scripts/e2e-lib.mjs` holds the shared helpers.
 
 Two shorter scripts cover states that need no real scan: `scripts/capture-states.mjs` (the first-run setup dialog end to end, unavailable license, a clean Completed run, an Interrupted run; it uses small shell-script stand-ins for THOR, the license one emitting the log records the real THOR wrote for a mismatched host) and `scripts/capture-newscan.mjs` (the filled New scan form).
@@ -419,6 +420,8 @@ Against THOR Lite: `scripts/e2e-lite.mjs` (license check, forms, a long scan wit
 Against real THOR: `scripts/capture-progress.mjs` (progress stream), `scripts/capture-resources.mjs` (two scans sharing a CPU budget, changing it live, the charts, and skipping a real element) and `scripts/e2e-outputs.mjs` (audit trail from Settings, CSV). `scripts/capture-workers.mjs` shows a stuck thread with a **simulated** scanner (`tests/helpers/fake-thor.cjs`), because real THOR does not hang on demand; its screenshots show the interface, not THOR results.
 
 `scripts/demo/record.mjs` records the demo video the same way, with on-screen annotations; it needs the app built, a THOR folder with a license for this workstation and a mounted image. See [scripts/demo/README.md](scripts/demo/README.md).
+
+**Unit tests on every system, and what CI runs.** `npm test` runs the unit and integration tests. The suites of the scan lifecycle (queue, start, live log, progress, cancel, restore, the command channel, the license and flag checks, workflow scans) run a simulated scanner in THOR's place (`tests/helpers/fake-thor.cjs`, `simple-thor.cjs`) on macOS, Linux and Windows: on macOS and Linux behind shell wrappers under THOR's program names, on Windows, which cannot start a script as a program, through a stand-in file that `src/main/standin.ts` starts (`tests/helpers/standin-thor.ts`). The built app does the same when a test harness sets `THORLAB_STANDIN=1`; a packaged build never does. Still on macOS and Linux only: a scanner that ignores SIGINT and SIGTERM, a program file without the execute permission, THOR's program names on those systems, and the workflow engine suite (it runs bash scripts). The tests that attach disk images with root or administrator rights run on CI and elsewhere only with `THOR_UI_PRIVILEGED_TESTS=1`. CI runs every end-to-end script that needs no real THOR on Linux, and `e2e-quit` and `e2e-crash-mid-scan` on Windows. An end-to-end script copies an earlier real scan from `~/Documents/THOR Lab Results` when one can be read (or the one `REAL_RUN` names); without one it uses fixtures.
 
 ## Configuration switches
 - `THORLAB_PORTAL_URL`, `THORLAB_UPDATE_URL` – point the Customer Portal and update-server requests at stand-ins (`scripts/e2e-setup.mjs`). Ignored by packaged builds, so an API key can never be redirected.

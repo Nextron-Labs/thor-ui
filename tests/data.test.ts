@@ -11,6 +11,7 @@ import { composite, contrastRatio, parseColor } from '../src/shared/contrast'
 import { formatBytes, formatDateTimeZone, formatDuration, formatShortDateTime, truncateMiddle } from '../src/shared/format'
 import { groupIssues, templateOf } from '../src/shared/issues'
 import type { IssueRow } from '../src/shared/types'
+import { tempDir } from './helpers/temp'
 
 const assessment = (level: string, score: number, p: string, extra: any = {}) => ({
   type: 'THOR assessment',
@@ -134,7 +135,7 @@ describe('detail reading by offset', () => {
     expect(buildReasons(big, { search: 't3 yara', offset: 0, limit: 5 }).filtered).toBe(245)
   })
   it('reads one record from the log by offset and builds the detail view', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'detail-'))
+    const dir = tempDir('detail-')
     const file = path.join(dir, 'a.jsonl')
     const first = JSON.stringify(assessment('Notice', 40, '/a'))
     const second = JSON.stringify(big)

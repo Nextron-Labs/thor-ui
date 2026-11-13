@@ -4,8 +4,7 @@
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { closeApp, go, launch, makeSandbox, sleep, waitFor } from './e2e-lib.mjs'
+import { closeApp, go, launch, makeSandbox, sleep, standInThorFolder, waitFor } from './e2e-lib.mjs'
 
 const check = (cond, what) => {
   if (!cond) throw new Error(`FAILED: ${what}`)
@@ -20,13 +19,8 @@ const alive = (pid) => {
   }
 }
 
-const fake = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tests', 'helpers', 'fake-thor.cjs')
 const sb = makeSandbox({ seedRealRun: false, settings: { thorDir: '', threadBudget: 2, maxConcurrent: 1 } })
-const fakeDir = path.join(sb.base, 'simthor')
-fs.mkdirSync(fakeDir)
-const wrapper = `#!/bin/sh\ncase "$*" in\n  *thorlab-probe-*) FAKE_MS=50 exec node ${JSON.stringify(fake)} "$@" ;;\nesac\nexec node ${JSON.stringify(fake)} "$@"\n`
-for (const n of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(fakeDir, n), wrapper, { mode: 0o755 })
-fs.writeFileSync(path.join(fakeDir, 'thor-lab-example.lic'), 'stand-in license file')
+const fakeDir = standInThorFolder(path.join(sb.base, 'simthor'))
 fs.writeFileSync(path.join(sb.user, 'settings.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(sb.user, 'settings.json'), 'utf8')), thorDir: fakeDir }))
 const evidence = path.join(sb.base, 'evidence')
 fs.mkdirSync(evidence)

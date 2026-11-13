@@ -14,6 +14,7 @@ const until = async (f: () => boolean) => {
   }
 }
 
+// A scanner that ignores SIGINT and SIGTERM: Windows has no such signals for a child process (cancel ends it at once there).
 describe.skipIf(process.platform === 'win32')('unresponsive cancellation', () => {
   it('force-stops a scanner ignoring both signals, keeps findings and starts the queued scan', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thor-cancel-test-'))

@@ -4,8 +4,12 @@
 import os from 'node:os'
 import { closeApp, launch, makeSandbox, runById, setSize, sleep, waitFor } from './e2e-lib.mjs'
 
-const roots = (process.env.SCAN_ROOTS ?? '/Users/neo/Downloads/mounted-image/Users').split(',')
-const mount = process.env.SCAN_MOUNT ?? '/Users/neo/Downloads/mounted-image'
+if (!process.env.SCAN_ROOTS || !process.env.SCAN_MOUNT) {
+  console.error('Name the evidence: SCAN_ROOTS=<folders, comma separated> SCAN_MOUNT=<where the image is mounted> node scripts/scan-for-reasons.mjs')
+  process.exit(2)
+}
+const roots = process.env.SCAN_ROOTS.split(',')
+const mount = process.env.SCAN_MOUNT
 const cores = os.availableParallelism()
 const sb = makeSandbox({ seedRealRun: false, settings: { threadBudget: Math.min(8, cores), maxConcurrent: 1 } })
 console.log('sandbox', sb.base)

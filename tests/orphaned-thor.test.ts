@@ -64,7 +64,7 @@ describe('finding THOR again', () => {
   })
 })
 
-describe.skipIf(process.platform === 'win32')('a scan whose THOR kept running after THOR UI closed', () => {
+describe('a scan whose THOR kept running after THOR UI closed', () => {
   it('is followed instead of being called interrupted: it stays Running, findings keep arriving, it cannot be deleted, and its end is recorded', async () => {
     const { thor, outputDir, manifest, manager } = crashedWhileScanning({ secondMs: 400, endMs: 900 })
     await until(() => fs.existsSync(path.join(outputDir, 'thor.jsonl')))
@@ -90,8 +90,8 @@ describe.skipIf(process.platform === 'win32')('a scan whose THOR kept running af
     await manager.restore([outputDir])
     manager.cancel('abc123')
     expect(manager.get('abc123')?.state).toBe('Cancelling')
-    await until(() => thor.exitCode !== null || thor.signalCode !== null)
-    await until(() => manager.get('abc123')?.state === 'Cancelled')
+    await until(() => thor.exitCode !== null || thor.signalCode !== null, 30000)
+    await until(() => manager.get('abc123')?.state === 'Cancelled', 30000)
     expect(manager.get('abc123')?.partial).toBe(true)
   })
 
@@ -113,7 +113,7 @@ describe.skipIf(process.platform === 'win32')('a scan whose THOR kept running af
     const { thor, outputDir, manifest, manager } = crashedWhileScanning()
     await until(() => fs.existsSync(path.join(outputDir, 'thor.jsonl')))
     thor.kill('SIGKILL')
-    await until(() => thor.signalCode !== null)
+    await until(() => thor.signalCode !== null || thor.exitCode !== null)
     await manager.restore([outputDir])
     expect(manager.get('abc123')).toMatchObject({ state: 'Interrupted', partial: true })
     expect(manager.get('abc123')?.detached).toBeUndefined()

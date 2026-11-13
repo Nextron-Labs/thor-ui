@@ -30,6 +30,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # Every end-to-end script that needs no real THOR (they use the simulated scanner and local stand-ins).
       - name: Build and exercise analyst workflows
         if: runner.os == 'Linux'
         run: |
@@ -43,6 +44,26 @@ jobs:
           xvfb-run -a node scripts/e2e-results-folder.mjs
           xvfb-run -a node scripts/e2e-missing-log.mjs
           xvfb-run -a node scripts/e2e-crash-mid-scan.mjs
+          xvfb-run -a node scripts/e2e-quit.mjs
+          xvfb-run -a node scripts/e2e-queue-limit.mjs
+          xvfb-run -a node scripts/e2e-start-refusals.mjs
+          xvfb-run -a node scripts/e2e-newscan.mjs
+          xvfb-run -a node scripts/e2e-settings-folder.mjs
+          xvfb-run -a node scripts/e2e-setup.mjs
+          xvfb-run -a node scripts/e2e-splash.mjs
+          xvfb-run -a node scripts/e2e-triage.mjs
+          xvfb-run -a node scripts/e2e-excludes.mjs
+          xvfb-run -a node scripts/e2e-activity.mjs
+          xvfb-run -a node scripts/e2e-customflags.mjs
+      # The scan lifecycle of the real app on Windows, with the simulated scanner (Windows starts it through THORLAB_STANDIN, see
+      # src/main/standin.ts): starting, cancelling and leaving with a scan running, and THOR UI killed while THOR goes on scanning.
+      - name: Build and exercise scans on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          npm run build
+          node scripts/e2e-quit.mjs
+          node scripts/e2e-crash-mid-scan.mjs
       - uses: actions/upload-artifact@v7
         if: runner.os == 'Linux' && always()
         with:

@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream'
 import { SourceProbe, compareSource, explainSourceError, utilityProbeProcess } from '../src/main/sourceHealth'
 import { RunManager } from '../src/main/runner'
 import type { RunConfig, SourceHealth } from '../src/shared/types'
+import { standInThor } from './helpers/standin-thor'
 
 const until = async (f: () => boolean) => { const start = Date.now(); while (!f()) { if (Date.now() - start > 8000) throw new Error('timeout'); await new Promise(r => setTimeout(r, 25)) } }
 
@@ -53,11 +54,11 @@ it('drains utility-process stdout when exit arrives before the response', async 
   expect((await result).status).toBe('empty')
 })
 
-describe.skipIf(process.platform === 'win32')('runner source health', () => {
+describe('runner source health', () => {
   function setup(check: () => Promise<SourceHealth>) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'source-run-'))
     const fake = path.resolve('tests/helpers/fake-thor.cjs')
-    for (const n of ['thor-macosx', 'thor-linux-64']) fs.writeFileSync(path.join(dir, n), `#!/bin/sh\nexec node '${fake}' "$@"\n`, { mode: 0o755 })
+    standInThor(dir, fake)
     const mgr = new RunManager(() => ({ thorDir: dir, resultsDir: dir, maxConcurrent: 1, threadBudget: 1, auditTrail: false }), { command: false, sourceCheck: check, sourceCheckMs: 1 })
     const config: RunConfig = { id: 'test', sourceHostname: 'host', evidenceLabel: 'host', roots: [{ path: '/evidence' }], targetOs: 'auto', threads: 1, mappings: [], excludePaths: [], auditTrail: false, outputDir: path.join(dir, 'out'), createdAt: new Date().toISOString() }
     return { dir, mgr, config }
