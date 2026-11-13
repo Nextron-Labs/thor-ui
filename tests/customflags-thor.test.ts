@@ -183,7 +183,8 @@ describe('a scan with custom flags (simulated scanner)', () => {
     await finished(mgr, 'a')
     const given = argsOf(dir, 'a')
     expect(given.slice(-4)).toEqual(['--silent', '--low-priority', '--stats-csv', '/tmp/a b/stats.csv'])
-    expect(mgr.command('a')).toMatch(/--silent --low-priority --stats-csv '\/tmp\/a b\/stats\.csv'$/)
+    // Quoted for a shell on macOS and Linux, for a Windows command line on Windows.
+    expect(mgr.command('a')).toMatch(win ? /--silent --low-priority --stats-csv "\/tmp\/a b\/stats\.csv"$/ : /--silent --low-priority --stats-csv '\/tmp\/a b\/stats\.csv'$/)
     expect(mgr.get('a')!.state).toBe('Completed')
   })
 
