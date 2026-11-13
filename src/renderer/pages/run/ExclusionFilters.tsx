@@ -181,11 +181,6 @@ export function ExclusionPanel({
           <Banner tone="warning">{state.problem}</Banner>
         </div>
       )}
-      {state.saveError && (
-        <div className="xpanel__banner">
-          <Banner tone="error">{state.saveError} What you decide holds until the application is closed.</Banner>
-        </div>
-      )}
     </section>
   )
 }

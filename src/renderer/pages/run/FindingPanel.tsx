@@ -201,8 +201,8 @@ interface Props {
   onTab(t: PanelTab): void
   mode: 'side' | 'drawer'
   onClose(): void
-  /** Marks the finding relevant (true) or takes the mark off (false). */
-  onRelevant(on: boolean): void
+  /** Marks the finding relevant (true) or takes the mark off (false). The key is the finding's identity as the panel read it. */
+  onRelevant(on: boolean, key?: string): void
   style?: React.CSSProperties
 }
 
@@ -275,7 +275,7 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
                   className={`relbtn${row.relevant ? ' relbtn--on' : ''}`}
                   aria-label={row.relevant ? 'Relevant. Take the mark off' : undefined}
                   title={row.relevant ? 'Relevant: listed first, and no filter hides it. Click to take the mark off (M in the list).' : 'Mark this finding as relevant: it is then listed first, and no filter hides it (M in the list).'}
-                  onClick={() => onRelevant(!row.relevant)}
+                  onClick={() => onRelevant(!row.relevant, detail?.recordKey)}
                 >
                   {row.relevant ? 'Relevant' : 'Mark relevant'}
                 </Button>

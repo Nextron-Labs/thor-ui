@@ -399,7 +399,8 @@
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
 }
-.fnew {
+.fnew,
+.fsave {
   flex: none;
   margin-bottom: var(--s-2);
 }
@@ -608,6 +609,10 @@
 }
 .flag--kept {
   color: var(--mark);
+}
+/* After the message of a finding the reader wrote a note on. */
+.flag--note {
+  color: var(--text-2);
 }
 /* Before the name of an object whose name or path holds hidden characters. */
 .flag--hidch {

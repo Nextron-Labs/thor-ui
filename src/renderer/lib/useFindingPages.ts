@@ -32,7 +32,7 @@ const EMPTY: Data = { list: '', key: '', pages: NONE, stale: NONE, filtered: 0, 
  * rows that were on screen stay until their pages are replaced.
  */
 export function useFindingPages(runId: string, base: BaseQuery, upTo: number, rev: number) {
-  const list = [runId, base.severity, base.module, base.search, base.sort, base.dir, base.relevantOnly ? 1 : 0, base.hiddenBy ?? '', upTo].join('\u0001')
+  const list = [runId, base.severity, base.module, base.search, base.sort, base.dir, base.relevantOnly ? 1 : 0, base.withNotes ? 1 : 0, base.hiddenBy ?? '', upTo].join('\u0001')
   const key = `${list}\u0002${rev}`
   const [data, setData] = useState<Data>(EMPTY)
   const keyRef = useRef(key)

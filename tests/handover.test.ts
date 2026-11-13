@@ -20,7 +20,7 @@ const fixture = () => {
 }
 
 describe('analyst notes', () => {
-  it('persists notes atomically, detects stale edits, removes notes, and refuses to overwrite unreadable data', () => {
+  it('persists notes atomically, detects stale edits, removes notes, and sets a damaged file aside', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-'))
     const file = path.join(dir, 'analyst-notes.json')
     try {
@@ -31,9 +31,13 @@ describe('analyst notes', () => {
       expect(() => notes.set('other', 'a'.repeat(10001))).toThrow(/10.*000|10000/)
       notes.set('key', '', first.updatedAt)
       expect(new NotesStore(file).get('key')).toBeUndefined()
+      // A damaged file is set aside, kept as it was, and notes start afresh (audit L-22): nothing in it is written over.
       fs.writeFileSync(file, 'broken original')
-      expect(() => new NotesStore(file).set('key', 'replacement')).toThrow(/preserved/)
-      expect(fs.readFileSync(file, 'utf8')).toBe('broken original')
+      const fresh = new NotesStore(file)
+      expect(fresh.problem).toMatch(/kept as analyst-notes\.json\.unreadable/)
+      fresh.set('key', 'replacement')
+      expect(fs.readFileSync(`${file}.unreadable`, 'utf8')).toBe('broken original')
+      expect(new NotesStore(file).get('key')?.text).toBe('replacement')
     } finally { fs.rmSync(dir, { recursive: true, force: true }) }
   })
 })

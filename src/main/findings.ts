@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { containsAll, containsPart, filterKey, lowerParts, MAX_FILTERS, parseFilterText, searchTerms } from '../shared/triage'
+import { MAX_MARKS } from './triage'
 import type { ExclusionFilter, ExclusionFilterInfo, FindingPage, FindingQuery, FindingRow, FindingSort, MarkRef, Severity } from '../shared/types'
 
 interface Entry {
@@ -50,11 +51,15 @@ const SEV_RANK: Record<Severity, number> = { Alert: 0, Warning: 1, Notice: 2 }
  * Identity of a finding that survives a restart: a hash of the record as THOR wrote it (its line in the log). It does not depend on where
  * the record sits in the log, on how the list is sorted or filtered, or on what has been loaded yet, so a decision about a finding finds it
  * again after the app is restarted, and never lands on another finding if the log is read again from a different position.
- * Two byte-identical records (THOR does not write them: every one carries its own time to the microsecond) would count as one finding.
+ * THOR does not write two byte-identical records (every one carries its own time to the microsecond), but a log put together by hand can:
+ * the store gives the second one the key `<hash>.2`, the third `<hash>.3` (see FindingStore.add), so each is a finding of its own.
  */
 export function recordKey(raw: string): string {
   return createHash('sha256').update(raw).digest('base64url').slice(0, 22)
 }
+
+/** The hash part of a key: what recordKey gives for the record's text, without the number of a repeat. */
+export const keyHash = (key: string): string => key.split('.')[0]
 
 /** What the saved file keeps of a finding next to its key. */
 export const markRef = (row: FindingRow): MarkRef => ({ time: row.time, severity: row.severity, score: row.score, module: row.module, message: row.message, name: row.name, path: row.path })
@@ -93,9 +98,13 @@ export class FindingStore {
   private marks = new Map<string, Mark>()
   /** Keys of marks that have a finding in the log. */
   private present = new Set<string>()
+  /** How often each record text was seen, so that a repeat gets a key of its own (see recordKey). */
+  private seen = new Map<string, number>()
+  /** Keys of the findings that have an analyst note (kept in notes.ts; the runner tells the store). */
+  private noted = new Set<string>()
   private revision = 0
   private statsKey = ''
-  private statsValue = { hidden: 0, kept: 0 }
+  private statsValue = { hidden: 0, kept: 0, noted: 0, notedOnly: 0 }
 
   get size() {
     return this.entries.length
@@ -113,6 +122,7 @@ export class FindingStore {
     this.cache.clear()
     this.latest.clear()
     this.present.clear()
+    this.seen.clear()
     for (const f of this.filters) {
       f.hits = []
       f.sev = noSeverity()
@@ -122,6 +132,9 @@ export class FindingStore {
 
   add(row: Omit<FindingRow, 'seq'>, search: string, offset: number, length: number, key = `o${offset}`, hashes = ''): FindingRow {
     const seq = this.entries.length
+    const times = (this.seen.get(key) ?? 0) + 1
+    this.seen.set(key, times)
+    if (times > 1) key = `${key}.${times}`
     const full: FindingRow = { ...row, seq }
     const entry: Entry = { row: full, search, hashes, offset, length, key, hid: 0 }
     this.entries.push(entry)
@@ -138,12 +151,13 @@ export class FindingStore {
     return full
   }
 
-  /** The row as the list shows it: with the mark, when the finding has one. */
+  /** The row as the list shows it: with its key, the mark and whether it has a note. */
   row(seq: number): FindingRow | undefined {
     const e = this.entries[seq]
     if (!e) return undefined
     const mark = this.marks.size > 0 ? this.marks.get(e.key) : undefined
-    return mark ? { ...e.row, relevant: { at: mark.at, ...(e.hid > 0 ? { excludedBy: e.hid } : {}) } } : e.row
+    const note = this.noted.size > 0 && this.noted.has(e.key)
+    return { ...e.row, key: e.key, ...(mark ? { relevant: { at: mark.at, ...(e.hid > 0 ? { excludedBy: e.hid } : {}) } } : {}), ...(note ? { hasNote: true } : {}) }
   }
 
   key(seq: number): string | undefined { return this.entries[seq]?.key }
@@ -217,8 +231,8 @@ export class FindingStore {
    */
   private view(q: FindingQuery, upTo: number): View {
     const { key, list } = this.sorted(q, upTo)
-    if (!q.hiddenBy && this.filters.length === 0 && this.marks.size === 0 && !q.relevantOnly) return { list, hidden: 0, relevant: 0 }
-    const viewKey = `${key}\u0002${this.revision}\u0002${q.relevantOnly ? 1 : 0}\u0002${q.hiddenBy ?? ''}`
+    if (!q.hiddenBy && this.filters.length === 0 && this.marks.size === 0 && !q.relevantOnly && !q.withNotes) return { list, hidden: 0, relevant: 0 }
+    const viewKey = `${key}\u0002${this.revision}\u0002${q.relevantOnly ? 1 : 0}\u0002${q.withNotes ? 1 : 0}\u0002${q.hiddenBy ?? ''}`
     const hit = this.views.get(viewKey)
     if (hit) return hit
     let out: View
@@ -235,6 +249,8 @@ export class FindingStore {
       const marked = this.marks.size > 0
       for (const s of list) {
         const e = this.entries[s]
+        // Only the findings with a note: a lens like the search, so the filters still apply (the relevant ones stay first).
+        if (q.withNotes && !this.noted.has(e.key)) continue
         if (marked && this.marks.has(e.key)) first.push(s)
         else if (q.relevantOnly) continue
         else if (e.hid > 0) hidden++
@@ -373,11 +389,17 @@ export class FindingStore {
     return n
   }
 
-  /** Marks a finding relevant or takes the mark off. False when there is no such finding. */
-  setRelevant(seq: number, on: boolean, at: string): boolean {
+  /**
+   * Marks a finding relevant or takes the mark off. The finding is named by its number and, when the caller knows it, its key: a number
+   * whose finding is not that one any more (the log was read again) is refused. A scan holds at most MAX_MARKS marks: more would make a
+   * file that is not read again (see triage.ts).
+   */
+  setRelevant(seq: number, on: boolean, at: string, key?: string): 'ok' | 'missing' | 'changed' | 'full' {
     const e = this.entries[seq]
-    if (!e) return false
+    if (!e) return 'missing'
+    if (key !== undefined && key !== e.key) return 'changed'
     const had = this.marks.has(e.key)
+    if (on && !had && this.marks.size >= MAX_MARKS) return 'full'
     if (on && !had) {
       this.marks.set(e.key, { at, ref: markRef(e.row) })
       this.present.add(e.key)
@@ -387,7 +409,19 @@ export class FindingStore {
       this.present.delete(e.key)
       this.touch()
     }
-    return true
+    return 'ok'
+  }
+
+  /** Which findings have an analyst note: all of them at once (when the notes are read), or one that got or lost its note. */
+  setNoted(keys: Iterable<string>): void
+  setNoted(key: string, on: boolean): void
+  setNoted(a: Iterable<string> | string, on?: boolean) {
+    if (typeof a === 'string') {
+      if (on === this.noted.has(a)) return
+      if (on) this.noted.add(a)
+      else this.noted.delete(a)
+    } else this.noted = new Set(a)
+    this.touch()
   }
 
   /** The number of exclusion filters that hide this finding (0 for a relevant one: no filter hides it). */
@@ -401,28 +435,37 @@ export class FindingStore {
     if (this.statsKey !== key) {
       let hidden = 0
       let kept = 0
-      if (this.filters.length > 0) {
+      let noted = 0
+      let notedOnly = 0
+      if (this.filters.length > 0 || this.noted.size > 0) {
         for (const e of this.entries) {
+          const marked = this.marks.size > 0 && this.marks.has(e.key)
+          if (this.noted.size > 0 && this.noted.has(e.key)) {
+            noted++
+            if (!marked) notedOnly++
+          }
           if (e.hid === 0) continue
-          if (this.marks.size > 0 && this.marks.has(e.key)) kept++
+          if (marked) kept++
           else hidden++
         }
       }
-      this.statsValue = { hidden, kept }
+      this.statsValue = { hidden, kept, noted, notedOnly }
       this.statsKey = key
     }
     return this.statsValue
   }
 
-  state(): { rev: number; filters: ExclusionFilterInfo[]; relevant: number; hidden: number; keptVisible: number; unmatched: number } {
-    const { hidden, kept } = this.stats()
+  state(): { rev: number; filters: ExclusionFilterInfo[]; relevant: number; hidden: number; keptVisible: number; unmatched: number; noted: number; notedOnly: number } {
+    const { hidden, kept, noted, notedOnly } = this.stats()
     return {
       rev: this.revision,
       filters: this.filters.map((f) => this.info(f)),
       relevant: this.present.size,
       hidden,
       keptVisible: kept,
-      unmatched: Math.max(0, this.marks.size - this.present.size)
+      unmatched: Math.max(0, this.marks.size - this.present.size),
+      noted,
+      notedOnly
     }
   }
 }

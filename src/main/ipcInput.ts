@@ -53,6 +53,7 @@ export function findingQuery(v: unknown): FindingQuery {
     ...(v.severity === undefined ? {} : { severity: oneOf(v.severity, SEVERITIES, 'all') }),
     ...(v.module === undefined ? {} : { module: optionalText(v.module, 200, 'a module') }),
     ...(v.relevantOnly === undefined ? {} : { relevantOnly: v.relevantOnly === true }),
+    ...(v.withNotes === undefined ? {} : { withNotes: v.withNotes === true }),
     ...(v.hiddenBy === undefined ? {} : { hiddenBy: optionalText(v.hiddenBy, 80, 'a filter') }),
     ...(v.sort === undefined ? {} : { sort: oneOf(v.sort, SORTS, 'level') }),
     ...(v.dir === undefined ? {} : { dir: v.dir === 'desc' ? 'desc' : 'asc' }),

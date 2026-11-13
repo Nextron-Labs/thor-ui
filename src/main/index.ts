@@ -378,6 +378,25 @@ function handle(channel: string, fn: (e: IpcMainInvokeEvent, ...args: any[]) => 
   })
 }
 
+/**
+ * The same for the one call that has to be answered while the page waits: notes typed just before the window closes are saved from the
+ * page's beforeunload, where nothing asynchronous finishes.
+ */
+function handleSync(channel: string, fn: (...args: any[]) => unknown) {
+  ipcMain.on(channel, (e, ...args) => {
+    if (!win || win.isDestroyed() || e.sender !== win.webContents || !e.senderFrame || e.senderFrame !== win.webContents.mainFrame || !isAppPage(e.senderFrame.url)) {
+      log('warn', `A call to ${channel} from a page that is not the application's was refused`, e.senderFrame?.url)
+      e.returnValue = { error: 'Not allowed.' }
+      return
+    }
+    try {
+      e.returnValue = fn(...args)
+    } catch (err: any) {
+      e.returnValue = { error: err?.message ?? String(err) }
+    }
+  })
+}
+
 /** Folders and license files the person chose in the application's own dialogs (see Grants in ipcInput.ts). */
 const grants = new Grants()
 
@@ -589,16 +608,34 @@ app.whenReady().then(async () => {
   handle('run:filter:add', (_e, id: unknown, text: unknown) => (typeof id === 'string' && typeof text === 'string' ? runs.addFilter(id, text.slice(0, 5000)) : { ok: false, error: 'That is not a text.' }))
   handle('run:filter:remove', (_e, id: unknown, filterId: unknown) => (typeof id === 'string' && typeof filterId === 'string' ? runs.removeFilter(id, filterId.slice(0, 80)) : undefined))
   handle('run:filter:clear', (_e, id: unknown) => (typeof id === 'string' ? runs.clearFilters(id) : undefined))
-  handle('run:relevant', (_e, id: unknown, seq: unknown, on: unknown) => (typeof id === 'string' && typeof seq === 'number' && typeof on === 'boolean' ? runs.setRelevant(id, seq, on) : undefined))
+  handle('run:relevant', (_e, id: unknown, seq: unknown, on: unknown, key: unknown) =>
+    typeof id === 'string' && typeof seq === 'number' && typeof on === 'boolean' && (key === undefined || typeof key === 'string') ? runs.setRelevant(id, seq, on, key === undefined ? undefined : key.slice(0, 80)) : undefined
+  )
+  handle('run:triage:retry', (_e, id: unknown) => (typeof id === 'string' ? runs.retryTriage(id) : undefined))
   handle('run:note', (_e, id: string, seq: number) => runs.note(id, seq))
   handle('run:note:set', (_e, id: unknown, seq: unknown, key: unknown, text: unknown, expectedAt: unknown) => {
     if (typeof id !== 'string' || !Number.isInteger(seq) || typeof key !== 'string' || typeof text !== 'string' || (expectedAt !== undefined && typeof expectedAt !== 'string')) throw new Error('Invalid note')
     return runs.setNote(id, seq as number, key, text, expectedAt as string | undefined)
   })
-  handle('run:handover', async (_e, id: string, format: string) => {
+  // Notes that were not saved yet when the window goes: saved before it is gone. Each one on its own; the answer says which failed.
+  handleSync('run:notes:flush', (items: unknown) => {
+    if (!Array.isArray(items)) return []
+    return items.slice(0, 200).map((n: any) => {
+      if (!n || typeof n.id !== 'string' || !Number.isInteger(n.seq) || typeof n.key !== 'string' || typeof n.text !== 'string' || (n.at !== undefined && typeof n.at !== 'string')) return { error: 'Invalid note' }
+      try {
+        runs.setNote(n.id, n.seq, n.key, n.text, n.at)
+        return { ok: true }
+      } catch (e: any) {
+        // Nobody is left to tell on the page: the log keeps it.
+        log('warn', `A note on finding ${n.seq} of scan ${n.id} could not be saved when the window closed`, e?.message ?? String(e))
+        return { error: e?.message ?? String(e) }
+      }
+    })
+  })
+  handle('run:handover', async (_e, id: string, format: string, opts: unknown) => {
     if (format !== 'html' && format !== 'json') return { ok: false, error: 'Unknown export format.' }
     try {
-      const data = await runs.handover(id)
+      const data = await runs.handover(id, { includeNoted: !!opts && typeof opts === 'object' && (opts as any).includeNoted === true })
       const file = await dialog.showSaveDialog(win!, { title: 'Export analyst handover', defaultPath: `handover-${id}.${format}`, filters: [{ name: format === 'html' ? 'HTML handover' : 'JSON handover', extensions: [format] }] })
       if (file.canceled || !file.filePath) return { ok: false, cancelled: true }
       const dest = path.resolve(file.filePath)

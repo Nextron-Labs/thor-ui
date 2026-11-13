@@ -134,6 +134,13 @@ export interface FindingRow {
    * severity above are never changed by it.
    */
   relevant?: RelevantMark
+  /** The reader wrote an analyst note on this finding (notes.ts). */
+  hasNote?: boolean
+  /**
+   * Identity of the finding (see recordKey in main/findings.ts), as the list read it. A decision about the row is sent with it, so it
+   * cannot land on another finding.
+   */
+  key?: string
 }
 
 /** The mark of a finding the reader called relevant. Relevant findings are listed first, whatever the sort, and no filter hides them. */
@@ -152,6 +159,8 @@ export interface FindingQuery {
   module?: string
   /** Only the findings marked relevant. */
   relevantOnly?: boolean
+  /** Only the findings with an analyst note. */
+  withNotes?: boolean
   /** Only the findings that contain the text of this exclusion filter, which are the ones it hides (and the relevant ones it leaves). */
   hiddenBy?: string
   sort?: FindingSort
@@ -210,12 +219,22 @@ export interface TriageState {
   keptVisible: number
   /** Marks whose findings are not in the scan's log (the log was replaced after they were set). They stay in the saved file. */
   unmatched: number
+  /** Findings in the log that have an analyst note. */
+  noted: number
+  /** Of those, the ones that are not marked relevant: a handover leaves them out unless they are asked for. */
+  notedOnly: number
   /** The file the decisions are saved in. */
   file: string
   /** The saved decisions could not be used (damaged, or written by a newer version); the file was set aside and nothing was lost silently. */
   problem?: string
   /** The decisions could not be saved (no permission, disk full): they hold until the application is closed. */
   saveError?: string
+  /** The analyst notes file could not be used as a whole (notes cannot be saved), or some of its entries could not (they are left as they are). */
+  notesProblem?: string
+  /** Notes cannot be saved: the file could not be read, and saving would replace it. */
+  notesLocked?: boolean
+  /** The request this answers was refused, and why (the finding is not the one the page saw, or a scan holds no more marks). */
+  refused?: string
 }
 
 export interface AddFilterResult {
@@ -258,7 +277,14 @@ export interface RelatedObject {
 }
 
 export interface AnalystNote { text: string; updatedAt: string }
-export interface NoteState { key: string; note?: AnalystNote; problem?: string }
+export interface NoteState {
+  key: string
+  note?: AnalystNote
+  /** Notes of this scan cannot be saved (the file could not be read, and saving would replace it). */
+  problem?: string
+  /** Something about the notes file to know that does not stop notes being saved (an entry that could not be read, a file set aside). */
+  notice?: string
+}
 export interface HandoverResult { ok: boolean; cancelled?: boolean; path?: string; error?: string }
 
 export interface FindingDetail {

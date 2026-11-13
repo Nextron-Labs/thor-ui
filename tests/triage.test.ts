@@ -303,7 +303,7 @@ describe('relevant findings', () => {
   it('are marked once, and the mark is taken off by the same call', () => {
     const s = setup()
     const rev = s.rev
-    expect(s.setRelevant(seqOf(s, 'a1.exe'), true, NOW)).toBe(true)
+    expect(s.setRelevant(seqOf(s, 'a1.exe'), true, NOW)).toBe('ok')
     const after = s.rev
     expect(after).toBeGreaterThan(rev)
     s.setRelevant(seqOf(s, 'a1.exe'), true, '2030-01-01T00:00:00.000Z') // already marked: nothing changes, the first time stays
@@ -311,7 +311,16 @@ describe('relevant findings', () => {
     expect(s.row(seqOf(s, 'a1.exe'))?.relevant?.at).toBe(NOW)
     s.setRelevant(seqOf(s, 'a1.exe'), false, NOW)
     expect(s.row(seqOf(s, 'a1.exe'))?.relevant).toBeUndefined()
-    expect(s.setRelevant(999, true, NOW)).toBe(false)
+    expect(s.setRelevant(999, true, NOW)).toBe('missing')
+  })
+  it('are refused for a number that names another finding than the page saw (audit L-21)', () => {
+    const s = setup()
+    const seq = seqOf(s, 'a1.exe')
+    const key = s.row(seq)!.key!
+    expect(s.setRelevant(seq, true, NOW, s.row(seqOf(s, 'a2.exe'))!.key)).toBe('changed')
+    expect(s.row(seq)?.relevant).toBeUndefined()
+    expect(s.setRelevant(seq, true, NOW, key)).toBe('ok')
+    expect(s.row(seq)?.relevant?.at).toBe(NOW)
   })
   it('belong to the finding, not to its place: a mark found by its identity lands on the same finding when the log is read in another order', () => {
     const s = setup()

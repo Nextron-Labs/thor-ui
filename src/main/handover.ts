@@ -15,6 +15,8 @@ export interface Handover {
   issues: IssueRow[]
   /** Scan issues beyond the ones listed (a handover lists the first 1,000). */
   issuesOmitted?: number
+  /** What the reader should know about the decisions in this handover: marks or notes that were not saved, or not read. */
+  caveats?: string[]
   findings: { key: string; row: FindingRow; note?: AnalystNote; record: unknown }[]
 }
 
@@ -187,6 +189,7 @@ export function handoverHtml(h: Handover): string {
     <div class="metrics"><div class="metric"><span class="metric-value">${h.findings.length}</span><span>Selected findings</span></div>${counts.map(([level, count]) => `<div class="metric ${levelClass(level)}"><span class="metric-value">${count}</span><span>${level}s</span></div>`).join('')}<div class="metric"><span class="metric-value">${notes}</span><span>Analyst notes</span></div></div>
   </header>
   ${incomplete || h.issues.length ? `<aside class="coverage"><h2>${incomplete ? 'Results may be incomplete' : 'Scan issues recorded'}</h2><p>${incomplete ? 'Interpret these findings with the scan’s coverage limitations.' : 'Review the recorded issues when assessing scan coverage.'}${h.scan.sourceCoverageUncertain ? ' Source availability changed or could not be confirmed during this scan.' : ''} ${plural(h.issues.length + (h.issuesOmitted ?? 0), 'scan issue')}. <a href="#scan-context">See scope and provenance</a>.</p></aside>` : ''}
+  ${h.caveats?.length ? `<aside class="coverage"><h2>About the decisions in this handover</h2><ul>${h.caveats.map(c => `<li>${esc(c)}</li>`).join('')}</ul></aside>` : ''}
   <nav class="finding-index" aria-label="Finding index"><div class="section-heading"><span class="eyebrow">At a glance</span><h2>${plural(h.findings.length, 'selected finding')}</h2></div>
     <table><thead><tr><th scope="col">#</th><th scope="col">Finding / location</th><th scope="col">THOR rating</th><th scope="col">Primary detection</th></tr></thead><tbody>${h.findings.map((f, i) => `<tr><td class="index-number">${String(i + 1).padStart(2, '0')}</td><th scope="row"><a href="#finding-${i + 1}">${esc(f.row.name)}</a><div class="index-path mono">${esc(f.row.path ?? f.row.dir)}</div>${f.note ? '<span class="note-label">Analyst note included</span>' : ''}</th><td>${badge(f.row.severity)}${f.row.score !== undefined ? `<div class="meta">Score ${esc(f.row.score)}</div>` : ''}</td><td><div class="mono">${esc(f.row.topRule ?? f.row.topSummary ?? f.row.module)}</div><div class="meta">${plural(f.row.reasonCount, 'reason')}</div></td></tr>`).join('')}</tbody></table>
   </nav>
