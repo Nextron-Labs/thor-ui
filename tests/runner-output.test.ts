@@ -9,8 +9,9 @@ import { standInThor } from './helpers/standin-thor'
 
 const dirs: string[] = []
 const managers: RunManager[] = []
+// Generous: several megabytes go through the pipes of a stand-in started by node, which takes longer on a busy Windows runner.
 const until = async (f: () => boolean) => {
-  const deadline = Date.now() + 4000
+  const deadline = Date.now() + 15000
   while (!f()) {
     if (Date.now() > deadline) throw new Error('scan did not finish')
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -92,7 +93,7 @@ describe('process output failures', () => {
       }) as fs.WriteStream
     })
     manager.enqueue(config('flush'))
-    await until(() => manager.get('flush')?.state === 'Completed')
+    // Completed, and Completed with issues once the late flush error has arrived (the first can be too short to be seen).
     await until(() => manager.get('flush')?.state === 'Completed with issues')
     const restored = new RunManager(() => ({ thorDir: dir, resultsDir: dir, maxConcurrent: 1, threadBudget: 1, auditTrail: false }))
     await restored.restore([path.join(dir, 'flush')])
