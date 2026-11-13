@@ -31,6 +31,12 @@ function stateNote(run: RunSummary): { icon: LucideIcon; tone: string; text: Rea
   const kept = totalFindings(run) > 0 ? ' Findings reported before it stopped are kept.' : ''
   // Coverage is part of what a stopped scan means: how far THOR had got when it last reported.
   const reached = hasTotal(run.progress) ? ` THOR had reached ${filesText(run.progress)} (${percentText(run.progress)}).` : ''
+  if (run.detached && ['Starting', 'Running', 'Cancelling'].includes(run.state))
+    return {
+      icon: Unplug,
+      tone: 'status--warn',
+      text: 'THOR kept running when THOR UI closed. This window follows its log and notices when it ends. The CPU limit and skipping an element are not available for it; Cancel stops THOR.'
+    }
   switch (run.state) {
     case 'Queued':
       return { icon: Clock, tone: '', text: 'Waiting for a free slot. It starts when a running scan finishes.' }
@@ -246,7 +252,14 @@ export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: Run
               </span>
             )}
           </div>
-        ) : (
+        ) : null}
+        {active && run.detached && note && (
+          <p className="notice-line" style={{ marginBottom: 'var(--s-3)' }}>
+            <Ic as={note.icon} size={16} className={note.tone} />
+            <span>{note.text}</span>
+          </p>
+        )}
+        {!active && (
           note && (
             <p className="notice-line" style={{ marginBottom: 'var(--s-3)' }}>
               <Ic as={note.icon} size={16} className={note.tone} />

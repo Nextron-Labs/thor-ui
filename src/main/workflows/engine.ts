@@ -1773,7 +1773,9 @@ export class WorkflowEngine extends EventEmitter {
     a.outcome = 'interrupted'
     exec.status = 'failed'
     exec.attention = true
-    exec.reason = `THOR UI ended during this scan, which is now “${s.state}”. THOR does not continue an interrupted scan: retry to run a new one${item ? ', skip the item' : ''} or stop the run.`
+    exec.reason = s.detached
+      ? `THOR kept scanning when THOR UI closed and is still running this scan (see the Scans page). Wait until it has ended before you decide: retrying${item ? ' or skipping the item' : ''} now runs the cleanup while THOR still reads the evidence.`
+      : `THOR UI ended during this scan, which is now “${s.state}”. THOR does not continue an interrupted scan: retry to run a new one${item ? ', skip the item' : ''} or stop the run.`
     if (item) item.status = 'attention'
     return true
   }

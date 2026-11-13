@@ -45,6 +45,7 @@ import { NotesStore } from './notes'
 import type { Handover } from './handover'
 import { localPathFor } from './localpath'
 import { checkManifest, writeManifest } from './manifest'
+import { logArgOf, processExists, thorStillRuns } from './thorProcess'
 import { JsonlTailer } from './tailer'
 import { newId, readTriage, writeTriage } from './triage'
 import { commandLineProblem, findBinary, supportsCommandPipe, supportsProgressOutput } from './thor'
@@ -110,6 +111,8 @@ interface Handle {
   persistError?: string
   /** Levels of findings this version does not know, each reported once (see events.ts). */
   unknownLevels?: Set<string>
+  /** The end of a scan whose THOR kept running after THOR UI closed is being recorded (see endDetached). */
+  ending?: boolean
 }
 
 export interface RunManagerOptions {
@@ -122,6 +125,10 @@ export interface RunManagerOptions {
   command?: boolean
   sourceCheck?: (path: string) => Promise<SourceHealth>
   sourceCheckMs?: number
+  /** How often the log of a scan whose THOR kept running after THOR UI closed is read, and THOR is looked for. */
+  followMs?: number
+  /** How long after such a THOR has gone its record is read: the window that started it records the end within 3 s of THOR's exit. */
+  followGraceMs?: number
 }
 
 export class RunManager extends EventEmitter {
@@ -222,7 +229,10 @@ export class RunManager extends EventEmitter {
         s.issueErrors = 0
         s.infoAssessments = 0
         const wasActive = ACTIVE.includes(s.state)
-        if (wasActive || s.state === 'Queued') {
+        // THOR keeps scanning when THOR UI is killed or crashes. While it does, the scan is not interrupted: it is followed (see follow()).
+        const live = wasActive && !!s.launch && (await thorStillRuns(s.thorPid, logArgOf(s.launch.args)))
+        if (live) s.detached = true
+        else if (wasActive || s.state === 'Queued') {
           s.state = 'Interrupted'
           s.partial = true
           // No end time was recorded. The last write to the log is the last known sign of life, so elapsed time stops there.
@@ -255,7 +265,8 @@ export class RunManager extends EventEmitter {
         } catch (e: any) {
           readError = e?.code ?? e?.message ?? String(e)
         }
-        this.checkRestoredLog(h, recorded, readError)
+        if (live) h.cancelRequested = s.state === 'Cancelling'
+        else this.checkRestoredLog(h, recorded, readError)
         // THOR keeps running when the app is killed or crashes. If its own completion message is in the log, it finished the scan by itself.
         if (wasActive && h.sawFinished) {
           s.partial = !!s.sourceCoverageUncertain
@@ -268,7 +279,8 @@ export class RunManager extends EventEmitter {
           await new ProgressReader(progressFile, (d) => applyProgress(h.summary.progress, d)).poll().catch(() => undefined)
           h.summary.progress.stale = true
         }
-        if (s.state !== stateBefore) this.persist(h)
+        if (live) this.follow(h)
+        else if (s.state !== stateBefore) this.persist(h)
       } catch (e: any) {
         const h = registered ? this.runs.get(checked.run.config.id) : undefined
         // 'parser': derived again at every start, so it is not stored with the scan.
@@ -276,6 +288,97 @@ export class RunManager extends EventEmitter {
         else this.unreadableScans.push({ dir: d, reason: `it could not be loaded (${e?.message ?? e})` })
       }
     }
+  }
+
+  /**
+   * A scan whose THOR kept running after THOR UI closed (killed, crashed): its log and progress are read as THOR writes them, and the end
+   * is noticed when THOR is gone. It counts as running (the concurrency limit, the one-at-a-time rule, delete and archive all see that), and
+   * Cancel stops THOR by its process id. What THOR UI cannot do without the process it started: the live command channel (CPU limit,
+   * skipping an element) and THOR's exit code.
+   */
+  private follow(h: Handle) {
+    const pid = h.summary.thorPid
+    const progressFile = runPaths(h.summary.config).progress
+    h.progress = new ProgressReader(progressFile, (d) => applyProgress(h.summary.progress, d))
+    h.summary.progress.stale = false
+    const tick = async () => {
+      await Promise.all([h.tailer?.poll().catch(() => undefined), h.progress?.poll().catch(() => undefined)])
+      this.markDirty(h)
+      if (!processExists(pid)) await this.endDetached(h)
+    }
+    h.timer = setInterval(() => void tick(), this.opts.followMs ?? 2000)
+    h.timer.unref?.()
+  }
+
+  private async endDetached(h: Handle) {
+    if (h.ending) return
+    h.ending = true
+    if (h.timer) clearInterval(h.timer)
+    h.timer = undefined
+    if (h.killTimer) clearTimeout(h.killTimer)
+    await new Promise((r) => setTimeout(r, this.opts.followGraceMs ?? 4000))
+    await Promise.all([h.tailer?.poll().catch(() => undefined), h.progress?.poll().catch(() => undefined)])
+    const s = h.summary
+    s.detached = undefined
+    s.progress = { ...s.progress, stale: true }
+    if (fs.existsSync(runPaths(s.config).html)) s.reportPath = runPaths(s.config).html
+    const now = new Date().toISOString()
+    if (h.tailer?.partial.trim()) this.addIssue(h, { origin: 'parser', level: 'Warning', message: 'Log ends with an incomplete record', detail: excerpt(h.tailer.partial), time: now })
+    // Another window of THOR UI (one with its own settings folder) may have started this scan and recorded its end: that record has what
+    // this one cannot know, THOR's exit code and the issues of its process. It is taken over instead of written over.
+    let recorded: ReturnType<typeof checkManifest> | undefined
+    try {
+      recorded = checkManifest(fs.readFileSync(path.join(s.config.outputDir, 'run.json'), 'utf8'))
+    } catch {
+      /* gone: then this window records the end */
+    }
+    if (recorded?.ok && !ACTIVE.includes(recorded.run.state)) {
+      const r = recorded.run
+      Object.assign(s, { state: r.state, endedAt: r.endedAt, exitCode: r.exitCode, signal: r.signal, partial: s.partial || r.partial })
+      for (const i of r.extraIssues ?? []) if (!h.issues.some((x) => x.message === i.message && x.time === i.time)) this.addIssue(h, i)
+      this.emit('update', s)
+    } else {
+      s.endedAt = now
+      if (h.cancelRequested) {
+        s.partial = true
+        this.setState(h, 'Cancelled')
+      } else if (h.sawFinished) {
+        s.partial = !!s.sourceCoverageUncertain
+        this.setState(h, h.issues.length > 0 ? 'Completed with issues' : 'Completed')
+      } else {
+        s.partial = true
+        this.addIssue(h, { origin: 'process', level: 'Warning', message: 'THOR ended while THOR UI was not the program that had started it. Its log has no completion message, so the scan did not finish.', time: now })
+        this.setState(h, 'Interrupted')
+      }
+    }
+    void this.measureFolder(h)
+    this.pump()
+  }
+
+  /** Cancel for a scan whose THOR kept running after THOR UI closed: THOR is asked to stop by its process id, as cancel() does otherwise. */
+  private stopDetached(h: Handle) {
+    const pid = h.summary.thorPid
+    if (!pid || !['Starting', 'Running'].includes(h.summary.state)) return
+    h.cancelRequested = true
+    this.setState(h, 'Cancelling')
+    const signal = (sig?: NodeJS.Signals) => {
+      try {
+        process.kill(pid, sig)
+      } catch {
+        /* already gone */
+      }
+    }
+    // Windows has no graceful signal for another process and the command channel ended with the THOR UI that started the scan.
+    signal(process.platform === 'win32' ? undefined : 'SIGINT')
+    h.killTimer = setTimeout(() => {
+      if (!processExists(pid)) return
+      signal('SIGTERM')
+      h.killTimer = setTimeout(() => {
+        if (!processExists(pid)) return
+        this.addIssue(h, { origin: 'process', level: 'Warning', message: 'THOR did not respond to cancellation and had to be force-terminated. Partial results may be incomplete.', time: new Date().toISOString() })
+        signal('SIGKILL')
+      }, 5000)
+    }, 15_000)
   }
 
   /**
@@ -523,7 +626,7 @@ export class RunManager extends EventEmitter {
       const resources = h.summary.resources ? { ...h.summary.resources, trail: undefined } : undefined
       const read = h.tailer?.bytesRead ?? 0
       if (read > (h.summary.logBytes ?? 0)) h.summary.logBytes = read
-      writeManifest(path.join(h.summary.config.outputDir, 'run.json'), { ...h.summary, resources, diskBytes: undefined, extraIssues: h.issues.filter(isOwnIssue) })
+      writeManifest(path.join(h.summary.config.outputDir, 'run.json'), { ...h.summary, resources, diskBytes: undefined, detached: undefined, extraIssues: h.issues.filter(isOwnIssue) })
       h.persistError = undefined
     } catch (e: any) {
       const why = e?.code ?? e?.message ?? String(e)
@@ -673,6 +776,8 @@ export class RunManager extends EventEmitter {
       return this.fail(h, `Could not launch THOR: ${e.message}`)
     }
     h.child = child
+    // Saved with the scan (at the state change that follows): after a crash of THOR UI it finds THOR again (see restore).
+    if (child.pid) h.summary.thorPid = child.pid
     if (channel) this.attachChannel(h, channel)
     h.usageOut = fs.createWriteStream(runPaths(cfg).usage, { flags: 'a' })
     h.usageOut.on('error', () => undefined)
@@ -1073,6 +1178,7 @@ export class RunManager extends EventEmitter {
       // A scan that waited behind this one may be able to start now.
       return this.pump()
     }
+    if (h.summary.detached) return this.stopDetached(h)
     if (h.summary.state === 'Starting' && !h.child) {
       h.cancelRequested = true // honoured as soon as the start sequence reaches the point of launching THOR
       return

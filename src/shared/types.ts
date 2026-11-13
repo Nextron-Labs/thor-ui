@@ -521,6 +521,13 @@ export interface RunSummary {
   archivedAt?: string
   /** Bytes in the results folder, everything in it; measured at start-up, every few seconds while the scan runs, and when it ends. Not saved. */
   diskBytes?: number
+  /** THOR's process id while the scan runs, saved so that THOR UI finds it again after it was closed or crashed (THOR keeps scanning). */
+  thorPid?: number
+  /**
+   * THOR kept running when THOR UI closed and this window follows its log: live controls (CPU limit, skipping an element) are not
+   * available, Cancel stops THOR by its process id. Not saved.
+   */
+  detached?: boolean
   /**
    * Bytes of THOR's log that had been read when this record was last written. A log that is shorter at a later start was cut (an
    * incomplete copy of a moved results folder); one that is missing although this is above 0 was removed or quarantined.
