@@ -114,13 +114,35 @@ export function saveScanForm(store: KeyValueStore, form: ScanForm): void {
  * null means; undefined leaves it to the main process, which follows Settings. A thread count that is not a whole number from 1 to 256 is
  * left out; the page says what is wrong with it.
  */
+/**
+ * A path as it was pasted: Windows' "Copy as path" puts it in double quotes, which are not part of it (they made the directory "unavailable",
+ * audit L-51). Quotes around the whole of it are taken off; the :NOWALK suffix may follow the closing quote.
+ */
+export function unquotePath(text: string): string {
+  const t = text.trim()
+  const m = /^"(.*)"(:NOWALK)?$/i.exec(t) ?? /^'(.*)'(:NOWALK)?$/i.exec(t)
+  return m ? `${m[1].trim()}${m[2] ? NOWALK : ''}` : t
+}
+
+/**
+ * Which row of the form each entry of the draft comes from: empty rows are left out of the draft, so an issue the main process reports
+ * for entry 2 can be about row 3 of the form (audit L-51).
+ */
+export function draftRows(f: ScanForm, opts: { pathRemap: boolean }): { roots: number[]; mappings: number[] } {
+  const rows = <T>(list: T[], keep: (x: T) => boolean) => list.flatMap((x, i) => (keep(x) ? [i] : []))
+  return {
+    roots: rows(f.roots, (r) => !!unquotePath(r)),
+    mappings: opts.pathRemap ? rows(f.mappings, (m) => !!(m.current.trim() || m.original.trim())) : []
+  }
+}
+
 export function scanFormToDraft(f: ScanForm, opts: { pathRemap: boolean; auditDefault?: boolean }): ScanDraft {
   const threads = f.threads
   const threadsOk = /^\d+$/.test(threads) && Number(threads) >= 1 && Number(threads) <= 256
   return {
     sourceHostname: f.host,
-    roots: f.roots.map((r) => r.trim()).filter(Boolean),
-    mappings: opts.pathRemap ? f.mappings.filter((m) => m.current.trim() || m.original.trim()) : [],
+    roots: f.roots.map(unquotePath).filter(Boolean),
+    mappings: opts.pathRemap ? f.mappings.filter((m) => m.current.trim() || m.original.trim()).map((m) => ({ ...m, current: unquotePath(m.current) })) : [],
     targetOs: f.targetOs,
     threads: threads !== '' && threadsOk ? Number(threads) : undefined,
     fileSizeLimit: f.sizeLimit.trim() || undefined,

@@ -72,12 +72,34 @@ export function validateScope(opts: {
   if (opts.roots.length === 0 || opts.roots.some((r) => !r.path.trim())) {
     issues.push({ field: 'roots', message: 'Choose at least one evidence directory to scan' })
   }
-  const seenRoots = new Set<string>()
+  // The same directory twice, also under another spelling or through a link, or one directory inside another that is scanned with its
+  // subdirectories: THOR would scan those files twice, with every finding listed twice (audit L-47). Compared by real path. A directory
+  // scanned without its subdirectories (:NOWALK) covers only its own files, so a subdirectory of it next to it is not twice.
+  const real = (index: number) => path.resolve(opts.realRoots?.[index] || opts.roots[index].path)
   opts.roots.forEach((r, index) => {
     if (!r.path.trim()) return
-    const k = path.resolve(r.path)
-    if (seenRoots.has(k)) issues.push({ field: 'roots', index, message: `This directory is already in the list: ${r.path}` })
-    seenRoots.add(k)
+    for (let j = 0; j < index; j++) {
+      const o = opts.roots[j]
+      if (!o.path.trim()) continue
+      const a = real(j)
+      const b = real(index)
+      if (a === b && path.resolve(o.path) === path.resolve(r.path) && !!o.withoutSubfolders === !!r.withoutSubfolders) {
+        issues.push({ field: 'roots', index, message: `This directory is already in the list: ${r.path}` })
+        break
+      }
+      if (a === b) {
+        issues.push({ field: 'roots', index, message: `This is the same directory as ${o.path}, which is already in the list${a !== path.resolve(r.path) || a !== path.resolve(o.path) ? ` (both are ${a})` : ''}. It would be scanned twice.` })
+        break
+      }
+      if (isInside(b, a) && !o.withoutSubfolders) {
+        issues.push({ field: 'roots', index, message: `This directory is inside ${o.path}, which is already scanned with its subdirectories. It would be scanned twice.` })
+        break
+      }
+      if (isInside(a, b) && !r.withoutSubfolders) {
+        issues.push({ field: 'roots', index, message: `${o.path}, further up the list, is inside this directory, which is scanned with its subdirectories. It would be scanned twice.` })
+        break
+      }
+    }
   })
   const seenOrig = new Map<string, string>()
   opts.mappings.forEach((m, index) => {

@@ -5,7 +5,8 @@ import { excludeIssues } from '../shared/excludes'
 import { rewritesHostname } from '../shared/mode'
 import { parseRoot } from '../shared/scanForm'
 import { clampThreads } from '../shared/resources'
-import type { RunConfig, ScanDraft, ScanOrigin, Settings, ValidationIssue } from '../shared/types'
+import { parseSize } from '../shared/sizelimit'
+import type { RunConfig, ScanDraft, ScanOrigin, Settings, SourceHealth, ValidationIssue } from '../shared/types'
 import { resolveReal } from './paths'
 import { inferTargetOs, validateScope } from './pathmap'
 import { sourceAvailable, sourceProbe } from './sourceHealth'
@@ -27,14 +28,22 @@ export interface PreparedScan {
  * exclusions must leave something to scan, THOR must accept the custom flags, and the license must cover what is asked for. The New scan
  * form and workflow scan steps both go through here, so a workflow scan is held to the same rules as any other.
  */
-export async function prepareScan(draft: ScanDraft, settings: Settings, opts: { origin?: ScanOrigin } = {}): Promise<PreparedScan> {
+/** A line break in a path, a pattern or a host name: THOR's lists and its command line would cut the value there (audit L-16). */
+const BREAK = /[\r\n]/
+
+/**
+ * `checkSource`: how an evidence directory is looked at. While the New scan form is being typed in, the answer of a few seconds ago is good
+ * enough (see scan:validate): each look starts a process, and the form asks again 250 ms after every key (audit L-42). Start looks again.
+ */
+export async function prepareScan(draft: ScanDraft, settings: Settings, opts: { origin?: ScanOrigin; checkSource?: (path: string) => Promise<SourceHealth> } = {}): Promise<PreparedScan> {
   // THOR's :NOWALK suffix (only the files directly in a directory) is kept apart from the path, which the checks below look at.
   const roots = draft.roots.map(parseRoot)
   const id = crypto.randomBytes(4).toString('hex')
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
   const safeHost = draft.sourceHostname.replace(/[^\w.-]+/g, '_').slice(0, 40) || 'evidence'
   const outputDir = path.join(settings.resultsDir, `${safeHost}_${stamp}_${id}`)
-  const sources = await Promise.all(roots.map((r) => sourceProbe.check(r.path)))
+  const check = opts.checkSource ?? ((p: string) => sourceProbe.check(p))
+  const sources = await Promise.all(roots.map((r) => check(r.path)))
   const issues = validateScope({
     roots,
     mappings: draft.mappings,
@@ -46,6 +55,16 @@ export async function prepareScan(draft: ScanDraft, settings: Settings, opts: { 
   sources.forEach((source, index) => {
     if (!sourceAvailable(source)) issues.push({ field: 'roots', index, message: `Source unavailable: ${source.path}. ${source.detail ?? ''}` })
   })
+  roots.forEach((r, index) => {
+    if (BREAK.test(r.path)) issues.push({ field: 'roots', index, message: 'This path contains a line break. THOR would cut it there; enter the path on one line.' })
+  })
+  draft.mappings.forEach((m, index) => {
+    if (BREAK.test(m.current) || BREAK.test(m.original)) issues.push({ field: 'mappings', index, message: 'This location contains a line break. THOR would cut it there; enter it on one line.' })
+  })
+  draft.excludePaths.forEach((p, index) => {
+    if (BREAK.test(p)) issues.push({ field: 'excludes', index, message: 'This pattern contains a line break; THOR would read it as two.' })
+  })
+  if (BREAK.test(draft.sourceHostname)) issues.push({ field: 'sourceHostname', message: 'The host name contains a line break. Enter it on one line.' })
   // THOR expands $NAME (on Windows %NAME%) in these values. THOR UI keeps them as they are where it can (thorEnv.ts); this is where it cannot.
   const kept = (value: string) => literalEnv([value], process.env).refused[0]
   roots.forEach((r, index) => {
@@ -63,6 +82,18 @@ export async function prepareScan(draft: ScanDraft, settings: Settings, opts: { 
   if (!flags.problems.length && flags.args.length && settings.thorDir && !utilRunning()) {
     const check = await checkCustomFlags(settings.thorDir, flags.args)
     if (check.status === 'rejected') issues.push({ field: 'customFlags', message: `THOR does not accept the custom flags in Settings → Advanced. ${thorSaid(check.message ?? '')}${check.hint ? ` ${check.hint}` : ''}` })
+  }
+  // The file size limit of this scan: a size THOR reads (200MB, 1GB, a number of bytes; 0 for none), and THOR has to accept it. Anything else
+  // reached THOR as it was typed and failed the scan only when it started, maybe hours later from the queue (audit M-26).
+  const sizeLimit = draft.fileSizeLimit?.trim()
+  if (sizeLimit) {
+    const bytes = parseSize(sizeLimit)
+    if (bytes === undefined || bytes < 0) {
+      issues.push({ field: 'fileSizeLimit', message: `“${sizeLimit}” is not a size THOR UI can read. Enter a size such as 200MB, 1GB or a number of bytes; 0 means no limit.` })
+    } else if (settings.thorDir && !utilRunning()) {
+      const said = await checkCustomFlags(settings.thorDir, ['--file-size-limit', sizeLimit])
+      if (said.status === 'rejected') issues.push({ field: 'fileSizeLimit', message: `THOR does not accept the file size limit “${sizeLimit}”. ${thorSaid(said.message ?? '')}` })
+    }
   }
   // A thread count chosen for this scan is used as given; without one, the scan gets the CPU budget. More threads than cores can
   // help on slow storage, so this only guards against nonsense.

@@ -813,7 +813,7 @@ export interface ScanDraft {
 }
 
 export interface ValidationIssue {
-  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads' | 'license' | 'excludes' | 'customFlags'
+  field: 'roots' | 'mappings' | 'outputDir' | 'sourceHostname' | 'threads' | 'license' | 'excludes' | 'customFlags' | 'fileSizeLimit'
   message: string
   /** Index of the affected evidence directory, mapping or exclusion pattern, when the issue concerns one entry. */
   index?: number

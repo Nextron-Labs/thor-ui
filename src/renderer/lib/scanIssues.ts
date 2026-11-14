@@ -17,6 +17,8 @@ export function issuePlace(field: ValidationIssue['field'], view: ScanFormView):
     case 'roots':
     case 'outputDir':
     case 'excludes':
+    // Under the file size limit, in the Advanced section (which opens for it).
+    case 'fileSizeLimit':
       return 'field'
     // The banner about the custom flags of Settings → Advanced.
     case 'customFlags':

@@ -1,7 +1,7 @@
 import { LoaderCircle, Plus } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BetaBadge, WORKFLOWS_BETA } from './ui/Badges'
-import { formatCount } from '../shared/format'
+import { formatBytes, formatCount } from '../shared/format'
 import { Banner } from './ui/Banner'
 import { Ic } from './ui/Ic'
 import { Button, LinkButton } from './ui/Button'
@@ -23,7 +23,7 @@ import { WorkflowsPage } from './pages/WorkflowsPage'
 function Shell({ covered }: { covered: boolean }) {
   const route = useRoute()
   useEffect(() => window.lab.onOpenRun(id => navigate({ name: 'run', id, tab: 'findings' })), [])
-  const { loaded, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, setupDialog, setSetupDialog } = useLab()
+  const { loaded, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, setupDialog, setSetupDialog, lowDisk } = useLab()
   const main = useRef<HTMLElement>(null)
   const section = route.name === 'run' ? 'scans' : route.name === 'workflow' || route.name === 'workflow-run' ? 'workflows' : route.name
 
@@ -64,7 +64,7 @@ function Shell({ covered }: { covered: boolean }) {
   // Not under the start logo: a key that skips the logo would reach it (audit M-22).
   const showSetup = !covered && (setupDialog === 'auto' || setupDialog === 'asked')
   return (
-    <div className={`shell ${settingsProblem ? 'shell--notice' : ''}`} aria-busy={restoring || undefined} inert={covered || undefined}>
+    <div className={`shell ${settingsProblem || lowDisk ? 'shell--notice' : ''}`} aria-busy={restoring || undefined} inert={covered || undefined}>
       <button className="skip" onClick={() => main.current?.focus()}>
         Skip to content
       </button>
@@ -90,21 +90,29 @@ function Shell({ covered }: { covered: boolean }) {
           New scan
         </LinkButton>
       </header>
-      {settingsProblem && (
-        <div className="appnotice">
-          <Banner
-            tone="warning"
-            title="Settings"
-            actions={
-              <>
-                <Button size="sm" onClick={() => void window.lab.reveal('settings')}>Show the file</Button>
-                <LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>
-                <Button size="sm" variant="ghost" onClick={dismissSettingsProblem}>Dismiss</Button>
-              </>
-            }
-          >
-            {settingsProblem}
-          </Banner>
+      {(settingsProblem || lowDisk) && (
+        <div className="appnotice appnotice--stack">
+          {settingsProblem && (
+            <Banner
+              tone="warning"
+              title="Settings"
+              actions={
+                <>
+                  <Button size="sm" onClick={() => void window.lab.reveal('settings')}>Show the file</Button>
+                  <LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>
+                  <Button size="sm" variant="ghost" onClick={dismissSettingsProblem}>Dismiss</Button>
+                </>
+              }
+            >
+              {settingsProblem}
+            </Banner>
+          )}
+          {lowDisk && (
+            <Banner tone="warning" title="The results drive is running out of space">
+              {formatBytes(lowDisk.free)} are free where scans are writing ({lowDisk.folder}), less than {formatBytes(lowDisk.limit)}. A scan that fills the drive stops, and its records can be
+              left damaged. Free some space, or move results elsewhere. The limit is the low disk threshold under Settings › Notifications.
+            </Banner>
+          )}
         </div>
       )}
       <main className={`main ${route.name === 'run' || route.name === 'workflow' ? 'main--fill' : ''}`} id="main" tabIndex={-1} ref={main}>

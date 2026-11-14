@@ -85,6 +85,10 @@
 .appnotice {
   padding: var(--s-3) var(--s-6) 0;
 }
+.appnotice--stack {
+  display: grid;
+  gap: var(--s-2);
+}
 .main {
   min-height: 0;
   overflow: auto;

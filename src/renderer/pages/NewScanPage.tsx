@@ -1,7 +1,10 @@
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, Eraser, FolderOpen, Plus, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { takeFileSizeLimit } from '../../shared/customFlags'
-import { hasAdvancedValues, isEmptyForm, parseRoot, scanFormToDraft, type ScanForm } from '../../shared/scanForm'
+import { draftRows, hasAdvancedValues, isEmptyForm, parseRoot, scanFormToDraft, unquotePath, type ScanForm } from '../../shared/scanForm'
+import { notificationSettings } from '../../shared/notifications'
+import { formatBytes } from '../../shared/format'
+import { useAsync } from '../lib/useAsync'
 import { DEEP_FILE_SIZE_LIMIT, SIZE_LIMIT_HELP } from '../../shared/sizelimit'
 import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
 import { unavailableReason } from '../../shared/mode'
@@ -99,8 +102,30 @@ export function NewScanPage() {
   const draft = useMemo<ScanDraft>(() => scanFormToDraft(form, { pathRemap: view.pathRemap, auditDefault: settings.auditTrail }), [form, view.pathRemap, settings.auditTrail])
   // Kept as it changes, so leaving the page, starting a scan or closing the application loses nothing.
   useEffect(() => writeScanForm(form), [form])
+  // What Clear form took away, for Undo, until the form is changed again (audit L-68).
+  const [cleared, setCleared] = useState<ScanForm>()
+  const restoreForm = (f: ScanForm) => {
+    setHost(f.host)
+    setRoots(f.roots.length ? f.roots : [''])
+    setMappings(f.mappings)
+    setTargetOs(f.targetOs)
+    setThreads(f.threads)
+    setSizeLimit(f.sizeLimit)
+    setExcludes(f.excludes)
+    setAudit(f.audit ?? settings.auditTrail)
+    setAdvanced(hasAdvancedValues(f))
+    setCleared(undefined)
+  }
+  // Free space where the results go: a scan that fills the drive stops with damaged records (audit L-31). The same limit as the low disk
+  // notification.
+  const free = useAsync(() => (settings.resultsDir ? window.lab.freeSpace(settings.resultsDir) : Promise.resolve(undefined)), [settings.resultsDir])
+  const lowLimit = notificationSettings(settings.notifications).lowDiskGiB * 1024 ** 3
+  const lowSpace = free.data !== undefined && free.data < lowLimit
+  // Which row of the form each entry the main process talks about came from (empty rows are not sent).
+  const rows = useMemo(() => draftRows(form, { pathRemap: view.pathRemap }), [form, view.pathRemap])
 
   const clearForm = () => {
+    setCleared(form)
     setHost('')
     setRoots([''])
     setMappings([])
@@ -117,6 +142,10 @@ export function NewScanPage() {
     // The button goes away with the content it clears; keep the keyboard where the form starts.
     hostRef.current?.focus()
   }
+
+  useEffect(() => {
+    if (cleared && !isEmptyForm(form)) setCleared(undefined)
+  }, [cleared, form])
 
   // After the first attempt, keep messages current while the user fixes things.
   useEffect(() => {
@@ -137,8 +166,15 @@ export function NewScanPage() {
   }, [attempted, draft])
 
   const blocked = !scanner?.ok ? 'scanner' : license.status === 'invalid' ? 'license' : null
-  /** Message for one entry (matched by index) or for a single field; group-level messages are shown once, below the group. */
-  const err = (field: ValidationIssue['field'], index?: number) => issues.find((i) => i.field === field && i.index === index)?.message
+  /**
+   * Message for one row (matched by its entry in what was sent: empty rows are left out of that, audit L-51) or for a single field;
+   * group-level messages are shown once, below the group.
+   */
+  const err = (field: ValidationIssue['field'], index?: number) => {
+    const sent = index === undefined ? undefined : field === 'roots' ? rows.roots.indexOf(index) : field === 'mappings' ? rows.mappings.indexOf(index) : index
+    if (index !== undefined && sent === -1) return undefined
+    return issues.find((i) => i.field === field && i.index === sent)?.message
+  }
   const groupErr = (field: ValidationIssue['field']) => issues.filter((i) => i.field === field && i.index === undefined && field !== 'sourceHostname' && field !== 'outputDir')
 
   const pick = async (title: string) => window.lab.pickFolder(title)
@@ -164,12 +200,17 @@ export function NewScanPage() {
     } finally {
       setBusy(false)
     }
-    if (r.summary) navigate({ name: 'run', id: r.summary.config.id, tab: 'findings' })
-    else {
+    if (r.summary) {
+      // The next scan is of another system: its host name and evidence are not taken over, everything else is (audit M-13, decision D5).
+      // A host name written into the results cannot be corrected afterwards.
+      writeScanForm({ ...form, host: '', roots: [''], mappings: [] })
+      navigate({ name: 'run', id: r.summary.config.id, tab: 'findings' })
+    } else {
       setIssues(r.issues)
-      if (r.issues.some((i) => i.field === 'sourceHostname')) hostRef.current?.focus()
-      // The exclusions are in the Advanced section, which would otherwise hide what is wrong.
-      if (r.issues.some((i) => i.field === 'excludes')) setAdvanced(true)
+      // The exclusions and the file size limit are in the Advanced section, which would otherwise hide what is wrong.
+      if (r.issues.some((i) => i.field === 'excludes' || i.field === 'fileSizeLimit')) setAdvanced(true)
+      // The keyboard goes to the first field that is marked, wherever it is (audit L-51; it used to be the host name only).
+      window.requestAnimationFrame(() => document.querySelector<HTMLElement>('.page--form [aria-invalid="true"]')?.focus())
       if (bannerIssues(r.issues, { mappings: view.pathRemap }).length > 0) showAtTop(refusedRef)
       else if (r.issues.some((i) => i.field === 'customFlags')) showAtTop(flagsRef)
     }
@@ -193,14 +234,30 @@ export function NewScanPage() {
       </a>
       <div className="page-head">
         <h1 className="h1">New scan</h1>
-        {restored && <span className="meta">Filled in with your last entries</span>}
+        {restored && <span className="meta">Filled in with your last entries; the host name and the evidence are cleared after each start</span>}
         {!isEmptyForm(form) && (
           <Button size="sm" variant="ghost" icon={Eraser} onClick={clearForm}>
             Clear form
           </Button>
         )}
+        {cleared && (
+          <span className="meta" role="status">
+            Form cleared.{' '}
+            <button type="button" className="linkbtn" onClick={() => restoreForm(cleared)}>
+              Undo
+            </button>
+          </span>
+        )}
       </div>
 
+      {lowSpace && (
+        <div style={{ marginBottom: 'var(--s-4)' }}>
+          <Banner tone="warning" title="Little free space for the results">
+            The results folder has {formatBytes(free.data!)} free, less than {formatBytes(lowLimit)}. A scan that fills the drive stops, and its records can be left damaged. Free some space, or choose
+            another results folder in Settings.
+          </Banner>
+        </div>
+      )}
       {blocked === 'scanner' && (
         <div style={{ marginBottom: 'var(--s-4)' }}>
           <Banner
@@ -284,7 +341,16 @@ export function NewScanPage() {
           <Field key={i} label={roots.length > 1 ? `Evidence directory ${i + 1}` : 'Evidence directory'} error={err('roots', i)} invalid={i === 0 && groupErr('roots').length > 0}>
             {(p) => (
               <div className="input-row">
-                <input {...p} className="input input--mono" value={r} onChange={(e) => setRoots(roots.map((x, j) => (j === i ? e.target.value : x)))} placeholder="/Volumes/image1" spellCheck={false} />
+                <input
+                  {...p}
+                  className="input input--mono"
+                  value={r}
+                  onChange={(e) => setRoots(roots.map((x, j) => (j === i ? e.target.value : x)))}
+                  // Quotes from "Copy as path" are not part of the path.
+                  onBlur={() => unquotePath(r) !== r.trim() && setRoots(roots.map((x, j) => (j === i ? unquotePath(x) : x)))}
+                  placeholder="/Volumes/image1"
+                  spellCheck={false}
+                />
                 <Button icon={FolderOpen} onClick={async () => {
                   const d = await pick('Evidence directory')
                   if (d) setRoots(roots.map((x, j) => (j === i ? d : x)))
@@ -332,7 +398,7 @@ export function NewScanPage() {
                 <Field label="Local evidence directory">
                   {(p) => (
                     <div className="input-row">
-                      <input {...p} className="input input--mono" list="map-roots" value={m.current} onChange={(ev) => setMappings(mappings.map((x, j) => (j === i ? { ...x, current: ev.target.value } : x)))} spellCheck={false} />
+                      <input {...p} className="input input--mono" list="map-roots" value={m.current} onChange={(ev) => setMappings(mappings.map((x, j) => (j === i ? { ...x, current: ev.target.value } : x)))} onBlur={() => unquotePath(m.current) !== m.current.trim() && setMappings(mappings.map((x, j) => (j === i ? { ...x, current: unquotePath(x.current) } : x)))} spellCheck={false} />
                       <Button iconOnly icon={FolderOpen} aria-label="Choose local evidence directory" onClick={async () => {
                         const d = await pick('Local evidence directory')
                         if (d) setMappings(mappings.map((x, j) => (j === i ? { ...x, current: d } : x)))
@@ -431,7 +497,7 @@ export function NewScanPage() {
             >
               {(p) => <input {...p} className="input input--num input--num-wide" inputMode="numeric" value={threads} onChange={(e) => setThreads(e.target.value)} placeholder={`Automatic (${share})`} />}
             </Field>
-            <Field label="File size limit" optional help={SIZE_LIMIT_HELP}>
+            <Field label="File size limit" optional help={SIZE_LIMIT_HELP} error={err('fileSizeLimit')}>
               {(p) => <input {...p} className="input input--num" value={sizeLimit} onChange={(e) => setSizeLimit(e.target.value)} placeholder={settingsSizeLimit ? `${settingsSizeLimit} (Settings)` : `${DEEP_FILE_SIZE_LIMIT} (default)`} />}
             </Field>
             <Field

@@ -118,8 +118,19 @@ export function expandedValues(cfg: RunConfig): string[] {
   ]
 }
 
-export function redactedCommand(binary: string, cfg: RunConfig, opts: LaunchOptions = {}): string {
-  return formatCommand(binary, buildArgs(cfg, opts), process.platform, literalEnv(expandedValues(cfg), process.env).env)
+export function redactedCommand(binary: string, cfg: RunConfig, opts: LaunchOptions = {}, form: 'shell' | 'powershell' = 'shell'): string {
+  const args = buildArgs(cfg, opts)
+  return form === 'powershell' ? formatPowerShell(binary, args) : formatCommand(binary, args, process.platform, literalEnv(expandedValues(cfg), process.env).env)
+}
+
+/**
+ * The command for PowerShell, which Windows opens by default: every argument a single-quoted string, in which $, ( ) and backticks are
+ * plain characters. The form for the Command Prompt (formatCommand) pasted into PowerShell ran $(…) in a path (audit L-16). PowerShell
+ * 7.3 and later hand an argument with double quotes in it (a list value with a comma) to THOR as it is; Windows PowerShell 5.1 drops them.
+ */
+export const powerShellQuote = (arg: string) => `'${arg.replace(/['\u2018\u2019\u201a\u201b]/g, (q) => q + q)}'`
+export function formatPowerShell(binary: string, args: string[]): string {
+  return ['&', ...[binary, ...args].map(powerShellQuote)].join(' ')
 }
 
 /**

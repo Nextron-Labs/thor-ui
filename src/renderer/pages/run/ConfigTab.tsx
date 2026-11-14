@@ -6,6 +6,7 @@ import { WITHOUT_SUBFOLDERS } from '../../../shared/scanForm'
 import { describeSizeLimit, SIZE_LIMIT_COVERAGE, type SizeLimitInfo } from '../../../shared/sizelimit'
 import type { RunSummary } from '../../../shared/types'
 import { useAsync } from '../../lib/useAsync'
+import { useLab } from '../../lib/store'
 import { Button } from '../../ui/Button'
 import { CopyButton, CopyValue } from '../../ui/CopyButton'
 
@@ -44,6 +45,9 @@ export function ConfigTab({ run }: { run: RunSummary }) {
   const c = run.config
   // Asked again when the state changes: a queued scan has a preview; once it has started, the command THOR was given (audit L-54).
   const cmd = useAsync(() => window.lab.command(c.id), [c.id, run.state])
+  // On Windows a form for PowerShell too: the one above is for the Command Prompt, and PowerShell runs $(…) in a path in it (audit L-16).
+  const windows = /^win32/.test(useLab().capabilities.platform)
+  const ps = useAsync(() => (windows ? window.lab.command(c.id, 'powershell') : Promise.resolve(undefined)), [c.id, run.state, windows])
   const sizeLimit = describeSizeLimit(c.fileSizeLimit)
   const reduces = sizeLimit.reduces || c.excludePaths.length > 0
   return (
@@ -161,8 +165,19 @@ export function ConfigTab({ run }: { run: RunSummary }) {
             {cmd.data && <CopyButton className="copy" text={cmd.data} label="Copy command" />}
           </div>
           <p className="meta" style={{ marginTop: 6 }}>
-            Shown without secrets, so the scan can be reproduced.
+            Shown without secrets, so the scan can be reproduced.{windows ? ' This is the command for the Command Prompt.' : ''}
           </p>
+          {windows && ps.data && (
+            <>
+              <div className="codeblock" style={{ marginTop: 8 }}>
+                {ps.data}
+                <CopyButton className="copy" text={ps.data} label="Copy command for PowerShell" />
+              </div>
+              <p className="meta" style={{ marginTop: 6 }}>
+                The same command for PowerShell: every argument is a literal string, so a $ or ( ) in a path stays as it is.
+              </p>
+            </>
+          )}
         </section>
       </div>
     </div>

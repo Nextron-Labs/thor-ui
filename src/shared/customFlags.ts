@@ -124,38 +124,50 @@ interface Refusal {
 }
 
 /**
- * What cannot be added, and why (the flag names are the ones of THOR 11). Three kinds: flags THOR UI sets from its own controls, so that
+ * What cannot be added, and why: THOR 11's names with the aliases its --fullhelp lists (THOR 10's spellings among them), which used to pass
+ * (audit L-01). Three kinds: flags THOR UI sets from its own controls, so that
  * the checks and the record of a scan stay right; flags that make THOR do something other than scan the evidence or leave THOR UI
  * without results; and flags that carry secrets, which THOR UI keeps out of its settings file and the record of every scan.
  */
 const REFUSALS: Refusal[] = [
   { flags: ['--path', '-p'], why: 'The evidence directories are entered on the New scan page.' },
-  { flags: ['--path-remap'], why: 'Original locations are entered on the New scan page.' },
+  { flags: ['--path-remap', '--virtual-map'], why: 'Original locations are entered on the New scan page.' },
   { flags: ['--exclude-path'], why: 'Exclusions are entered on the New scan page, under Advanced. It also checks that a pattern does not match the evidence directory itself.' },
   { flags: ['--target-os'], why: 'The source operating system is chosen on the New scan page, under Advanced.' },
   { flags: ['--overwrite-hostname', '-j'], why: 'The source host name is entered on the New scan page.' },
   { flags: ['--scan-id', '-i'], why: 'THOR UI gives every scan an ID of its own.' },
   { flags: ['--lab'], why: 'THOR UI uses lab mode whenever the license includes it.' },
   { flags: ['--threads'], why: 'Threads are chosen for a scan on the New scan page, under Advanced; without a choice a scan follows the CPU budget under Performance.' },
-  { flags: ['--cpu-limit', '-c'], why: 'THOR UI sets the CPU limit from the CPU budget under Performance, and changes it while scans run.' },
+  { flags: ['--cpu-limit', '-c', '--cpulimit'], why: 'THOR UI sets the CPU limit from the CPU budget under Performance, and changes it while scans run.' },
   { flags: ['--audit-trail'], why: 'The audit trail is switched on under Audit trail, or for one scan on the New scan page.' },
   {
-    flags: ['--json', '--no-json', '--html', '--text', '-l', '--csv', '-o', '--output-directory', '-e'],
+    flags: ['--json', '--jsonfile', '--no-json', '--html', '--htmlfile', '--text', '-l', '--log', '--csv', '-o', '--csvfile', '--output-directory', '-e', '--rebase-dir'],
     why: 'THOR UI reads the results from files it names itself in the scan’s results folder, the JSON log above all. To leave out the HTML report or the CSV, add --no-html or --no-csv.'
   },
   { flags: ['--progress-output', '--command-pipe'], why: 'THOR UI uses this to follow the scan while it runs.' },
-  { flags: ['--encryption-key'], why: 'THOR UI could not read an encrypted log.' },
+  { flags: ['--encryption-key', '--pubkey'], why: 'THOR UI could not read an encrypted log.' },
   {
-    flags: ['--help', '-h', '--version', '--list-licenses', '--list-signatures', '--list-signatures-json', '--list-deepscan-criteria', '--completions', '--describe-object-type', '--config-preview', '--collector-config-preview', '--collector-preview'],
+    flags: [
+      '--help', '-h', '--fullhelp', '--version', '--list-licenses',
+      '--list-signatures', '--print-signatures', '--list-signatures-json', '--print-signatures-json', '--list-deepscan-criteria', '--print-deepscan-criteria',
+      '--completions', '--describe-object-type',
+      '--config-preview', '--generate-config', '--collector-config-preview', '--collector-print-config', '--collector-preview', '--collector-dry-run'
+    ],
     why: 'THOR prints information with this flag and stops without scanning.'
   },
   {
-    flags: ['--vt-key', '--management-center-token', '--portal-api-key', '--remote-password'],
+    flags: ['--vt-key', '--management-center-token', '--asgard-token', '--portal-api-key', '--portal-key', '--remote-password'],
     why: 'THOR UI keeps no keys, tokens or passwords: here they would be saved as plain text and recorded with every scan. THOR reads them from its own configuration, config/thor.yml, too.'
   }
 ]
 
 const REFUSED = new Map<string, string>(REFUSALS.flatMap((r) => r.flags.map((f) => [f, r.why] as const)))
+
+/** A flag that carries a secret by its name, whether THOR knows it today or not (a key of another service, a later THOR's token). */
+const SECRET_NAME = /(?:token|password|passwd|secret|api-?key|apikey)$/i
+const SECRET_WHY = REFUSALS[REFUSALS.length - 1].why
+/** Why a flag is refused, when it is. */
+const refusedWhy = (flag: string) => REFUSED.get(flag) ?? (flag.startsWith('--') && SECRET_NAME.test(flag) ? SECRET_WHY : undefined)
 
 const chars = (...codes: number[]) => codes.map((c) => String.fromCharCode(c)).join('')
 /** The dashes a word processor or a web page puts where a hyphen was typed: hyphen, non-breaking hyphen, figure dash, en dash, em dash, horizontal bar, minus sign. */
@@ -215,8 +227,18 @@ export function flagProblems(args: string[]): string[] {
       add(`“${arg}” has a curly quote at its start or end. Keep an argument together with plain quotes (" or ').`)
     }
     const flag = flagOf(arg)
-    const why = flag && REFUSED.get(flag)
+    const why = flag && refusedWhy(flag)
     if (flag && why) add(`${flag} is not accepted here. ${why}`)
+    // Short flags written together (-xp is -x -p): a refused one among them is refused too.
+    if (flag && !why && /^-[A-Za-z]{2,}/.test(arg) && !arg.includes('=')) {
+      for (const c of arg.slice(2).match(/^[A-Za-z]+/)?.[0] ?? '') {
+        const w = REFUSED.get(`-${c}`)
+        if (w) {
+          add(`-${c} (written together with ${flag} in ${arg}) is not accepted here. ${w}`)
+          break
+        }
+      }
+    }
   })
   return problems
 }

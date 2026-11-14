@@ -37,7 +37,7 @@ contextBridge.exposeInMainWorld('lab', {
   issues: (id: string) => call('run:issues', id),
   issueGroups: (id: string) => call('run:issueGroups', id),
   issuePaths: (id: string, key: string) => call('run:issuePaths', id, key),
-  command: (id: string) => call('run:command', id),
+  command: (id: string, form?: 'shell' | 'powershell') => call('run:command', id, form),
   finding: (id: string, seq: number) => call('run:finding', id, seq),
   triage: (id: string) => call('run:triage', id),
   addFilter: (id: string, text: string) => call('run:filter:add', id, text),
@@ -65,6 +65,13 @@ contextBridge.exposeInMainWorld('lab', {
     const h = (_e: unknown, p: { done: number; total: number }) => cb(p)
     ipcRenderer.on('app:restoreProgress', h)
     return () => ipcRenderer.removeListener('app:restoreProgress', h)
+  },
+  /** The drive of the results folder is low while scans write to it (null: no longer). */
+  lowDisk: () => call('app:lowDisk'),
+  onLowDisk: (cb: (low: { folder: string; free: number; limit: number } | null) => void) => {
+    const h = (_e: unknown, low: { folder: string; free: number; limit: number } | null) => cb(low)
+    ipcRenderer.on('app:lowDisk', h)
+    return () => ipcRenderer.removeListener('app:lowDisk', h)
   },
   onRestored: (cb: () => void) => {
     const h = () => cb()
