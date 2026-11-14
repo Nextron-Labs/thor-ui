@@ -6,6 +6,7 @@ import type { CleanupStep, ForEachNode, Step, StepKind, WorkflowDefinition, Work
 import { errorsOf, validateDefinition } from '../../shared/workflow/validate'
 import { cleanError } from '../lib/hooks'
 import { hrefFor, leaveTo, navigate, setLeaveGuard } from '../lib/router'
+import { useUnsavedWork } from '../lib/unsaved'
 import { useLab } from '../lib/store'
 import { useShells } from '../lib/workflows'
 import { Banner } from '../ui/Banner'
@@ -164,6 +165,8 @@ export function WorkflowEditorPage({ id }: { id: string }) {
     setLeaveGuard(dirty ? (to) => (setLeaving(to), false) : undefined)
     return () => setLeaveGuard(undefined)
   }, [dirty])
+  // And closing the window, quitting or reloading ask too (audit M-28).
+  useUnsavedWork(dirty ? `The workflow “${def?.name || 'Untitled workflow'}”` : undefined)
 
   if (loadError) return <div className="page"><EmptyState icon={CircleAlert} title="This workflow cannot be opened" actions={<Button onClick={() => navigate({ name: 'workflows' })}>Back to workflows</Button>}>{loadError}</EmptyState></div>
   if (!def) return null

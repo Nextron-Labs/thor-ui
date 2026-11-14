@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { notificationSettings } from '../shared/notifications'
-import { clampThreads } from '../shared/resources'
+import { clampThreads, MAX_CONCURRENT_SCANS } from '../shared/resources'
 import type { Settings } from '../shared/types'
 import { writeJsonAtomic } from './workflows/store'
 
@@ -60,7 +60,7 @@ export function normaliseSettings(raw: Record<string, unknown>, defaults: Settin
   const settings: Settings = {
     thorDir: pick('thorDir', (v) => typeof v === 'string', String, defaults.thorDir),
     resultsDir: pick('resultsDir', (v) => typeof v === 'string' && v.trim() !== '', String, defaults.resultsDir),
-    maxConcurrent: pick('maxConcurrent', (v) => finite(v) && (v as number) >= 1, (v: number) => Math.floor(v), defaults.maxConcurrent),
+    maxConcurrent: pick('maxConcurrent', (v) => finite(v) && (v as number) >= 1, (v: number) => Math.min(MAX_CONCURRENT_SCANS, Math.floor(v)), defaults.maxConcurrent),
     // A budget above the cores of this computer is not wrong: settings travel with a portable drive. It is lowered, not reported.
     threadBudget: pick('threadBudget', finite, (v: number) => clampThreads(v, cores), clampThreads(defaults.threadBudget, cores)),
     auditTrail: pick('auditTrail', (v) => typeof v === 'boolean', Boolean, defaults.auditTrail),

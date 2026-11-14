@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('lab', {
   utilRun: (action: string, development: boolean) => call('util:run', action, development),
   utilCancel: () => call('util:cancel'),
   setupCancel: () => call('setup:cancel'),
+  /** What the page has not saved (undefined: nothing), so that closing, quitting and reloading ask first. */
+  setUnsaved: (what: string | undefined) => call('app:unsaved', what ?? ''),
   checkFlags: (text: string) => call('flags:check', text),
   validate: (d: unknown) => call('scan:validate', d),
   start: (d: unknown) => call('scan:start', d),

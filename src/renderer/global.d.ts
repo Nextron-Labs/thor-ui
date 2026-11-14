@@ -39,6 +39,8 @@ import type { ExecTarget, ParamValue, RetryPlan, RunListEntry, ShellInfo, Workfl
 export interface LabApi {
   testNotification(): Promise<{ ok: boolean; error?: string }>
   notificationStatus(): Promise<{ supported: boolean; error?: string }>
+  /** What the page has not saved (undefined: nothing): closing, quitting and reloading ask first. */
+  setUnsaved(what: string | undefined): Promise<void>
   onOpenRun(cb: (id: string) => void): () => void
   getSettings(): Promise<Settings>
   setSettings(s: Settings): Promise<Settings>

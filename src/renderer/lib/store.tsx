@@ -253,6 +253,8 @@ export function LabProvider({ children }: { children: ReactNode }) {
       if (s.thorDir !== prev.thorDir) folderChanges.current++
       const saved = await window.lab.setSettings(s)
       setSettingsProblem(undefined)
+      // Another results folder: the main process has read its scans; the list is now that folder's (audit M-14).
+      if (prev.resultsDir !== saved.resultsDir) setRuns(await window.lab.runs())
       try {
         if (prev.thorDir !== saved.thorDir) {
           // What was learned about the old folder (the program, its license) goes with it, in one step with the folder itself, so the

@@ -334,7 +334,8 @@ function probeKey(thorDir: string, bin: string): string {
   const stamp = (f: string) => {
     try {
       const st = fs.statSync(f)
-      return `${path.basename(f)}:${st.size}:${st.mtimeMs}`
+      // The mode too: a program made executable again (or no longer) is another answer, though its contents did not change (audit L-50).
+      return `${path.basename(f)}:${st.size}:${st.mtimeMs}:${st.mode}`
     } catch {
       return path.basename(f)
     }

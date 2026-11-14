@@ -236,8 +236,24 @@ function showNotification(n: ScanNotification): Promise<{ ok: boolean; error?: s
   })
 }
 
-/** Closing the window and quitting ask first while scans or workflows run (see quitGuard.ts). */
+/** What the page has not saved, as it says (see app:unsaved): "Settings", "The workflow “Triage”". */
+let unsavedWork: string | undefined
+
+/** Closing the window and quitting ask first while scans or workflows run, or while the page has unsaved changes (see quitGuard.ts). */
 const quitGuard = createQuitGuard({
+  unsaved: () => unsavedWork,
+  askUnsaved: async (what) => {
+    const options = {
+      type: 'warning' as const,
+      message: `${what} ${/^Settings$/.test(what) ? 'have' : 'has'} unsaved changes.`,
+      detail: 'Exiting discards them. Keep editing to save them first.',
+      buttons: ['Keep editing', 'Exit without saving'],
+      defaultId: 0,
+      cancelId: 0
+    }
+    const r = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)
+    return r.response === 1
+  },
   activeCount: () => (runs?.activeCount() ?? 0) + (workflows?.activeCount() ?? 0) + (utilRunning() ? 1 : 0),
   ask: async () => {
     const scans = runs?.activeCount() ?? 0
@@ -317,6 +333,20 @@ async function createWindow() {
   win.on('close', (e) => {
     if (!quitGuard.allow()) e.preventDefault()
   })
+  // The page holds its unload while it has unsaved changes (useUnsavedWork). Closing has asked already (the quit guard); a reload has not.
+  win.webContents.on('will-prevent-unload', (e) => {
+    if (quitGuard.discarded() || !win || win.isDestroyed()) return e.preventDefault()
+    const what = unsavedWork ?? 'This page'
+    const r = dialog.showMessageBoxSync(win, {
+      type: 'warning',
+      message: `${what} ${/^Settings$/.test(what) ? 'have' : 'has'} unsaved changes.`,
+      detail: 'Leaving the page discards them.',
+      buttons: ['Keep editing', 'Discard changes'],
+      defaultId: 0,
+      cancelId: 0
+    })
+    if (r === 1) e.preventDefault()
+  })
   win.on('closed', () => {
     win = null
   })
@@ -341,7 +371,8 @@ async function createWindow() {
   else await win.loadFile(path.join(__dirname, '../renderer/index.html'), splash ? { query: { splash: '1' } } : undefined)
 }
 
-function restoreRuns(onProgress?: (done: number, total: number) => void) {
+/** The scan folders of the results folder: those with a run.json. */
+function scanDirs(): string[] {
   const dirs: string[] = []
   try {
     for (const d of fs.readdirSync(settings.resultsDir)) {
@@ -351,7 +382,11 @@ function restoreRuns(onProgress?: (done: number, total: number) => void) {
   } catch {
     /* results dir not created yet */
   }
-  return runs.restore(dirs, onProgress)
+  return dirs
+}
+
+function restoreRuns(onProgress?: (done: number, total: number) => void) {
+  return runs.restore(scanDirs(), onProgress)
 }
 
 /** The page this application loads: its own file, or in development the dev server that ELECTRON_RENDERER_URL names. */
@@ -497,6 +532,29 @@ app.whenReady().then(async () => {
     restoring = false
     send('app:restored')
   }
+  /**
+   * The results folder was changed in Settings: its scans and workflow runs are listed instead of the old folder's, at once, not at the
+   * next start (audit M-14). Nothing is queued or running (settings:set makes sure). The page shows how far the reading has got.
+   */
+  const reloadResults = async () => {
+    restoring = true
+    restoreProgress = { done: 0, total: 0 }
+    try {
+      await runs.reload(scanDirs(), (done, total) => {
+        restoreProgress = { done, total }
+        send('app:restoreProgress', restoreProgress)
+      })
+      try {
+        runProblems = engine.restore()
+      } catch (e: any) {
+        log('error', 'Workflow runs could not be listed', e)
+      }
+      notifications.seed(runs.list())
+      log('info', `Results folder changed to ${settings.resultsDir}: listed ${plural(runs.list().length, 'scan')}`)
+    } finally {
+      restoring = false
+    }
+  }
   let checkingDisk = false
   const diskTimer = setInterval(async () => {
     if (checkingDisk || !notificationSettings(settings.notifications).enabled) return
@@ -513,13 +571,29 @@ app.whenReady().then(async () => {
   handle('notifications:status', () => ({ supported: Notification.isSupported(), error: notificationProblem }))
 
   handle('settings:get', () => settings)
-  handle('settings:set', (_e, s: unknown) => {
+  // The page says what it has not saved, so that closing, quitting and reloading ask first (audit M-28).
+  handle('app:unsaved', (_e, what: unknown) => {
+    unsavedWork = typeof what === 'string' && what.trim() ? what.trim().slice(0, 200) : undefined
+  })
+  handle('settings:set', async (_e, s: unknown) => {
     // The application runs the program in the THOR folder: another folder is taken only when the person chose it in the application's
     // dialog (or the application downloaded THOR into it), not because the page named it.
     const next = s && typeof s === 'object' ? (s as { thorDir?: unknown }).thorDir : undefined
     if (typeof next === 'string' && next && next !== settings.thorDir && !grants.has(next) && path.resolve(next) !== path.resolve(defaultThorDir()))
       throw new Error('Another THOR folder is only taken when it is chosen in the folder dialog.')
+    // Another results folder: its scans are listed instead (audit M-14). Not while scans or workflows run or wait, nor while the list is
+    // still being read: they belong to the folder they started in.
+    const nextResults = s && typeof s === 'object' ? (s as { resultsDir?: unknown }).resultsDir : undefined
+    const switching = typeof nextResults === 'string' && !!nextResults && path.resolve(nextResults) !== path.resolve(settings.resultsDir)
+    if (switching) {
+      if (restoring) throw new Error('The scans of the results folder are still being read. Change the results folder when that has finished.')
+      const busy = runs.busyCount()
+      if (busy) throw new Error(`${busy === 1 ? 'A scan is' : `${plural(busy, 'scan')} are`} queued or running. The results folder can be changed when ${busy === 1 ? 'it has' : 'they have'} finished or ${busy === 1 ? 'was' : 'were'} cancelled.`)
+      const flows = workflows?.activeCount() ?? 0
+      if (flows) throw new Error(`${flows === 1 ? 'A workflow is' : `${plural(flows, 'workflow')} are`} running. The results folder can be changed when ${flows === 1 ? 'it has' : 'they have'} finished.`)
+    }
     saveSettings(s)
+    if (switching) await reloadResults()
     // The CPU budget also governs scans that are already running, and a higher concurrency limit starts scans that wait.
     runs.settingsChanged()
     return settings

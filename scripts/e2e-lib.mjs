@@ -265,6 +265,13 @@ export async function closeApp(app, page) {
   } catch {
     /* closing anyway */
   }
+  // Unsaved changes on the page (Settings, the workflow editor) make closing ask first: a test that ends with some leaves without saving.
+  await app
+    .evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false })
+      dialog.showMessageBoxSync = () => 1
+    })
+    .catch(() => undefined)
   // With a scan still running the app asks before it quits, and nobody answers in a test: the close is bounded, then the app is ended.
   // (The process is taken first: once close() has been called, Playwright no longer hands it out.)
   const proc = app.process()
