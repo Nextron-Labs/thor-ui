@@ -21,7 +21,7 @@ export const SUBDIRECTORY_LIMIT = 10000
 export const EXAMPLES: ExampleInfo[] = [
   { key: 'subdirectories', name: 'Scan every subdirectory', description: 'One scan for each folder below a directory (up to 10,000), named after the folder, and one for the files directly in the directory. With a higher depth every file is still scanned once. Starts on all of them without asking. Works as it is.' },
   { key: 'images', name: 'Process disk images', description: 'Finds images, makes each readable with your command, scans it, publishes the report and releases the image. Replace the two example commands.' },
-  { key: 'remote', name: 'Scan remote file systems', description: 'Connects to each host of a list with your command, scans the share and disconnects. Replace the two example commands.' }
+  { key: 'remote', name: 'Scan remote file systems', description: 'Connects to each host of a list with your command (a Windows share, or a folder over SSH), scans it and disconnects. Replace the two example commands.' }
 ]
 
 const command = (key: string, title: string, config: Partial<CommandConfig> & { shell: ShellKind; script: string }, extra: Partial<Step> = {}): Step =>
@@ -123,14 +123,23 @@ echo "dir=$M" >> "$THOR_UI_OUTPUT"`,
   }
 ]
 
+/**
+ * What the sshfs ways have in common. Over SSH the host's /proc and /sys are ordinary files to THOR: it leaves out its own by the type of
+ * file system, not by name. Scanning / through sshfs as root, THOR read /proc/kcore (279 TB on the test host) and the x86 build died under
+ * Rosetta trying to map it; with the two folders left out the same scan finished in 34 s. /dev stays in: its devices are not files THOR
+ * reads, and /dev/shm is where malware likes to sit.
+ */
+const SSHFS_ABOUT =
+  "a Linux or Unix host over SSH, without root on this computer. SHARE is the folder on the host, / for all of it: then the host's /proc and /sys are reported as exclude and left out of the scan, because they are its running kernel, not files (/proc/kcore alone is hundreds of terabytes). THOR reads only what the account may read, so a whole system needs root. A host seen for the first time is trusted and added to ~/.ssh/known_hosts, one whose key has changed is refused, and with an SSH key of the account THOR UI runs as the password is not used. A host that stops answering is given up after about a minute."
+const SSH_OPTIONS = 'StrictHostKeyChecking=accept-new,ServerAliveInterval=15,ServerAliveCountMax=3'
+
 export const SHARE_COMMANDS: SystemCommands[] = [
   {
     id: 'linux-cifs',
     name: 'cifs-utils',
     system: 'linux',
     shell: 'bash',
-    about:
-      'a Windows share (cifs-utils). mount needs root, and sudo would drop the password variable: run THOR UI as root. A Linux host over SSH with a key instead: sshfs -o ro "$USER_NAME@$HOST:/" "$M", released with fusermount -u "$M".',
+    about: 'a Windows share (cifs-utils). mount needs root, and sudo would drop the password variable: run THOR UI as root.',
     setUp: String.raw`M="$THOR_UI_WORK_DIR/mnt"
 mkdir -p "$M"
 PASSWD="$PASSWORD" mount -t cifs "//$HOST/$SHARE" "$M" -o ro,username="$USER_NAME" || { rmdir "$M"; exit 1; }
@@ -139,6 +148,28 @@ echo "dir=$M" >> "$THOR_UI_OUTPUT"`,
 [ -d "$M" ] || exit 0
 if mountpoint -q "$M"; then umount "$M" || exit 1; fi
 rmdir "$M"`
+  },
+  {
+    id: 'linux-sshfs',
+    name: 'sshfs',
+    system: 'linux',
+    shell: 'bash',
+    about: `${SSHFS_ABOUT} sshfs 3 (fuse3): -v passes on why ssh could not connect, and sshfs's own "read: Connection reset by peer" after it is left out, so the reason is the last line of the output.`,
+    // ssh keeps the error output it was started with for as long as the host is mounted: a file, removed at once, rather than the step's
+    // own output, whose end the workflow would otherwise wait for (3 s) before it takes the step as finished.
+    setUp: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+mkdir -p "$M"
+printf '%s\n' "$PASSWORD" | sshfs -v "$USER_NAME@$HOST:$SHARE" "$M" -o ro,password_stdin,${SSH_OPTIONS} 2>"$M.err"
+R=$?
+grep -v '^read: Connection reset by peer$' "$M.err" >&2; rm -f "$M.err"
+[ $R = 0 ] || { rmdir "$M"; exit 1; }
+echo "dir=$M" >> "$THOR_UI_OUTPUT"
+[ "$SHARE" != / ] || echo 'exclude=/work/mnt/(proc|sys)(/|$)' >> "$THOR_UI_OUTPUT"`,
+    // A connection that broke leaves the mount point unreadable ("Transport endpoint is not connected"), so mountpoint and [ -d ] both say
+    // there is nothing to release: fusermount is always tried, and rmdir says whether the folder is free again.
+    tearDown: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+fusermount3 -u "$M" 2>/dev/null || fusermount -u "$M" 2>/dev/null
+[ ! -d "$M" ] || rmdir "$M"`
   },
   {
     id: 'windows-smb',
@@ -165,6 +196,21 @@ echo "dir=$M" >> "$THOR_UI_OUTPUT"`,
 [ -d "$M" ] || exit 0
 if [ "$(stat -f %d "$M")" != "$(stat -f %d "$M/..")" ]; then umount "$M" || exit 1; fi
 rmdir "$M"`
+  },
+  {
+    id: 'macos-sshfs',
+    name: 'sshfs',
+    system: 'darwin',
+    shell: 'bash',
+    about: `${SSHFS_ABOUT} Needs macFUSE and its SSHFS. When it fails with nothing but "Connection reset by peer", ssh to the host in Terminal shows why.`,
+    setUp: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+mkdir -p "$M"
+printf '%s\n' "$PASSWORD" | sshfs "$USER_NAME@$HOST:$SHARE" "$M" -o ro,password_stdin,${SSH_OPTIONS} || { rmdir "$M"; exit 1; }
+echo "dir=$M" >> "$THOR_UI_OUTPUT"
+[ "$SHARE" != / ] || echo 'exclude=/work/mnt/(proc|sys)(/|$)' >> "$THOR_UI_OUTPUT"`,
+    tearDown: String.raw`M="$THOR_UI_WORK_DIR/mnt"
+umount "$M" 2>/dev/null
+[ ! -d "$M" ] || rmdir "$M"`
   }
 ]
 
@@ -262,7 +308,7 @@ export function exampleDefinition(key: ExampleInfo['key'], platform: string): Wo
   }
 
   def.parameters = [
-    { name: 'hosts', label: 'Hosts and the share to scan', type: 'table', required: true, columns: ['host', 'share'], default: [['WKS001', 'C$']] },
+    { name: 'hosts', label: 'Hosts and the share or folder to scan', type: 'table', required: true, columns: ['host', 'share'], default: [['WKS001', 'C$']] },
     { name: 'user', label: 'User name', type: 'text', required: true },
     { name: 'password', label: 'Password', type: 'secret', required: true }
   ]
@@ -270,7 +316,7 @@ export function exampleDefinition(key: ExampleInfo['key'], platform: string): Wo
     shell,
     platform,
     'connects to the host and makes its file system readable',
-    'The host, the share and the account are in the inputs HOST, SHARE, USER_NAME and PASSWORD ($HOST in Bash, $env:HOST in PowerShell). Report the folder or path THOR should scan as dir. Ways to do it on each system, in the shell named with it:',
+    'The host, the share (over SSH: the folder on the host) and the account are in the inputs HOST, SHARE, USER_NAME and PASSWORD ($HOST in Bash, $env:HOST in PowerShell). Report the folder or path THOR should scan as dir, and, if the scan has to leave something in it out, a pattern for its Exclusions as exclude. Ways to do it on each system, in the shell named with it:',
     setUps(SHARE_COMMANDS)
   )
   const disconnectScript = placeholder(shell, platform, 'disconnects from the host', 'It gets HOST and SHARE. The ways that go with those of "Connect to the host":', tearDowns(SHARE_COMMANDS))
@@ -281,9 +327,13 @@ export function exampleDefinition(key: ExampleInfo['key'], platform: string): Wo
         shell,
         script: connectScript,
         inputs: [{ name: 'HOST', value: '{{ item.host }}' }, { name: 'SHARE', value: '{{ item.share }}' }, { name: 'USER_NAME', value: '{{ params.user }}' }, { name: 'PASSWORD', value: '{{ params.password }}' }],
-        outputs: [{ name: 'dir', kind: 'path', required: true }]
+        outputs: [{ name: 'dir', kind: 'path', required: true }, { name: 'exclude', kind: 'text', required: false }]
       }, { onFailure: 'skip-item', retry: { count: 1, delaySec: 15 } }),
-      { id: newId(), key: 'scan', kind: 'thor-scan', title: 'Scan the share', config: { scan: { ...emptyScanForm(), host: '{{ item.host }}', roots: ['{{ steps.connect.dir }}'] }, incompleteCoverage: 'warn' }, retry: { count: 0, delaySec: 10 }, onFailure: 'skip-item' } as Step
+      {
+        id: newId(), key: 'scan', kind: 'thor-scan', title: 'Scan the share',
+        description: 'Its Exclusions (under Advanced) take what "Connect to the host" reports as exclude: the host\'s /proc and /sys when sshfs mounted all of it, nothing for a Windows share.',
+        config: { scan: { ...emptyScanForm(), host: '{{ item.host }}', roots: ['{{ steps.connect.dir }}'], excludes: '{{ steps.connect.exclude ?? "" }}' }, incompleteCoverage: 'warn' }, retry: { count: 0, delaySec: 10 }, onFailure: 'skip-item'
+      } as Step
     ],
     cleanup: [asCleanup(command('disconnect', 'Disconnect', { shell, script: disconnectScript, inputs: [{ name: 'HOST', value: '{{ item.host }}' }, { name: 'SHARE', value: '{{ item.share }}' }] }, { retry: { count: 2, delaySec: 10 } }), ['connect'])]
   }
