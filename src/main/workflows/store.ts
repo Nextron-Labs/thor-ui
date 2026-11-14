@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { checkDefinitionShape, checkRunShape } from '../../shared/workflow/schema'
 import type { WorkflowDefinition, WorkflowRun } from '../../shared/workflow/types'
 
 /**
@@ -50,6 +51,11 @@ export const RUN_FILE = 'workflow-run.json'
 export class WorkflowStore {
   /** Run id → its folder (the folder name holds the start time and the workflow's name, so it is found by id here). */
   private folders = new Map<string, string>()
+  /**
+   * Definition files set aside in this session. They are reported with every listing, not only with the one that found them: a lookup by id
+   * (Save, Duplicate) lists the folder too, and its report used to be lost.
+   */
+  private setAsideNotes: DefinitionFile[] = []
 
   constructor(
     private definitionsDir: string,
@@ -78,13 +84,15 @@ export class WorkflowStore {
           out.push({ file, problem: `${n} was saved by a newer version of THOR UI (format ${def.schema}). It is left as it is.` })
           continue
         }
+        // The full shape: a file that only looks like a workflow broke the page that lists them (audit M-48).
+        checkDefinitionShape(def)
         out.push({ definition: def, file })
       } catch (e: any) {
         const aside = setAside(file)
-        out.push({ file: aside, problem: `${n} could not be read (${e?.message ?? e}). It was set aside as ${path.basename(aside)}.` })
+        this.setAsideNotes.push({ file: aside, problem: `${n} could not be read (${e?.message ?? e}). It was set aside as ${path.basename(aside)}.` })
       }
     }
-    return out
+    return [...out, ...this.setAsideNotes]
   }
 
   saveDefinition(def: WorkflowDefinition) {
@@ -124,12 +132,9 @@ export class WorkflowStore {
       const file = path.join(folder, RUN_FILE)
       if (!fs.existsSync(file)) continue
       try {
-        const run = JSON.parse(fs.readFileSync(file, 'utf8')) as WorkflowRun
-        if (run?.format !== 'thor-ui-workflow-run' || typeof run.id !== 'string' || run.schema !== 1) throw new Error('not a workflow run of this version')
-        const shaped =
-          !!run.definition && Array.isArray(run.definition.steps) && Array.isArray(run.definition.cleanup) && Array.isArray(run.nodes) && Array.isArray(run.cleanup) &&
-          run.nodes.length === run.definition.steps.length && run.cleanup.length === run.definition.cleanup.length && !!run.control && Array.isArray(run.actions)
-        if (!shaped) throw new Error('its content is incomplete')
+        const run: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
+        // Every record the run view and the engine read (audit M-48: one damaged run file broke the list of runs).
+        checkRunShape(run)
         this.folders.set(run.id, folder)
         runs.push(run)
       } catch (e: any) {

@@ -1,6 +1,6 @@
-import { ArrowDown, ArrowUp, ChevronRight, CircleAlert, Copy, Plus, Repeat, Save, Settings2, Trash2, Play, TriangleAlert, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronRight, CircleAlert, Copy, LogIn, LogOut, Plus, Repeat, Save, Settings2, Trash2, Play, TriangleAlert, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { duplicateStep, insertNode, moveNode, removeNode, renameKey, renameParam, updateStep, type Section } from '../../shared/workflow/edit'
+import { duplicateStep, insertNode, moveIntoLoop, moveNode, moveOutOfLoop, removeNode, renameKey, renameParam, updateStep, type Section } from '../../shared/workflow/edit'
 import { allKeys, clone, keyFor, newCleanupStep, newDefinition, newForEach, newId, newStep, placedSteps, STEP_KINDS, STEP_TYPES } from '../../shared/workflow/steps'
 import type { CleanupStep, ForEachNode, Step, StepKind, WorkflowDefinition, WorkflowIssue } from '../../shared/workflow/types'
 import { errorsOf, validateDefinition } from '../../shared/workflow/validate'
@@ -16,6 +16,7 @@ import { EmptyState } from '../ui/EmptyState'
 import { Ic } from '../ui/Ic'
 import { STEP_ICONS } from './workflow/icons'
 import { StartDialog } from './workflow/StartDialog'
+import { needsReview, NOT_REVIEWED, ReviewDialog } from './workflow/WorkflowCommands'
 import { LoopPanel, StepPanel, WorkflowPanel } from './workflow/StepPanel'
 import { closeWhenFocusLeaves, menuKeyDown } from '../ui/menuKeys'
 
@@ -83,7 +84,8 @@ function StepRow({
   onSelect,
   onMove,
   onDuplicate,
-  onRemove
+  onRemove,
+  loopMove
 }: {
   step: Step | CleanupStep
   marker: string
@@ -95,6 +97,8 @@ function StepRow({
   onMove: (by: -1 | 1) => void
   onDuplicate: () => void
   onRemove: () => void
+  /** Into or out of the For each (audit L-61). */
+  loopMove?: { into: boolean; run: () => void }
 }) {
   const errors = issues.filter((i) => i.severity === 'error').length
   const warnings = issues.length - errors
@@ -113,6 +117,17 @@ function StepRow({
       <span className="wf-step__tools">
         <Button variant="ghost" size="sm" iconOnly icon={ArrowUp} aria-label={`Move ${step.title} up`} title="Move up" disabled={first} onClick={() => onMove(-1)} />
         <Button variant="ghost" size="sm" iconOnly icon={ArrowDown} aria-label={`Move ${step.title} down`} title="Move down" disabled={last} onClick={() => onMove(1)} />
+        {loopMove && (
+          <Button
+            variant="ghost"
+            size="sm"
+            iconOnly
+            icon={loopMove.into ? LogIn : LogOut}
+            aria-label={`Move ${step.title} ${loopMove.into ? 'into' : 'out of'} the For each`}
+            title={loopMove.into ? 'Move into the For each: it then runs for every item' : 'Move out of the For each: it then runs once'}
+            onClick={loopMove.run}
+          />
+        )}
         <Button variant="ghost" size="sm" iconOnly icon={Copy} aria-label={`Duplicate ${step.title}`} title="Duplicate" onClick={onDuplicate} />
         <Button variant="ghost" size="sm" iconOnly icon={Trash2} aria-label={`Remove ${step.title}`} title="Remove" onClick={onRemove} />
       </span>
@@ -134,6 +149,19 @@ export function WorkflowEditorPage({ id }: { id: string }) {
   const [starting, setStarting] = useState<WorkflowDefinition | null>(null)
   const [leaving, setLeaving] = useState<string>()
   const [undo, setUndo] = useState<{ text: string; def: WorkflowDefinition }>()
+  const [reviewing, setReviewing] = useState(false)
+  /** Cmd/Ctrl+S: what the Save button does now (audit L-61). */
+  const saveKey = useRef<(() => void) | undefined>(undefined)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        saveKey.current?.()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
 
   useEffect(() => {
     let stale = false
@@ -148,7 +176,8 @@ export function WorkflowEditorPage({ id }: { id: string }) {
         if (!r.def) return setLoadError('This workflow is not available. It may have been deleted.')
         setDef(r.def)
         setIsNew(r.isNew)
-        setSaved(r.isNew ? undefined : JSON.stringify(r.def))
+        // A new workflow nobody has changed yet has nothing to lose (audit L-61: leaving it asked "Leave without saving?").
+        setSaved(JSON.stringify(r.def))
       },
       (e) => !stale && setLoadError(cleanError(e))
     )
@@ -205,6 +234,8 @@ export function WorkflowEditorPage({ id }: { id: string }) {
 
   const rowFor = (step: Step | CleanupStep, list: (Step | CleanupStep | ForEachNode)[], marker: string) => {
     const i = list.findIndex((x) => x.id === step.id)
+    const inLoop = !!loop && list === loop.steps
+    const onceStep = !!loop && list === def.steps
     return (
       <StepRow
         key={step.id}
@@ -226,6 +257,7 @@ export function WorkflowEditorPage({ id }: { id: string }) {
           edit(removeNode(def, step.id))
           setSelected({ kind: 'workflow' })
         }}
+        loopMove={inLoop ? { into: false, run: () => edit(moveOutOfLoop(def, step.id)) } : onceStep ? { into: true, run: () => edit(moveIntoLoop(def, step.id)) } : undefined}
       />
     )
   }
@@ -253,6 +285,15 @@ export function WorkflowEditorPage({ id }: { id: string }) {
 
   const selectedNode = sel ? (def.steps.find((n) => n.id === sel) ?? placedSteps(def).find((p) => p.step.id === sel)?.step) : undefined
   const firstError = errors[0]
+  saveKey.current = dirty || isNew ? () => void save() : undefined
+  const unreviewed = needsReview(def)
+  /** Start, after a review when the workflow came from a file and has not been reviewed (audit M-47). */
+  const startNow = async () => {
+    const d = dirty || isNew ? await save() : def
+    if (!d) return
+    if (needsReview(d)) setReviewing(true)
+    else setStarting(d)
+  }
 
   return (
     <div className="wfedit">
@@ -265,6 +306,7 @@ export function WorkflowEditorPage({ id }: { id: string }) {
         <div className="runhead__title">
           <h1 className="h1">{def.name || 'Untitled workflow'}</h1>
           {dirty && <span className="badge badge--outline">Unsaved changes</span>}
+          {unreviewed && <span className="badge badge--warning">{NOT_REVIEWED}</span>}
           <div className="runhead__actions">
             {errors.length > 0 ? (
               <button type="button" className="linkbtn status--err wf-problems" onClick={() => setSelected(firstError.stepId ? { kind: 'node', id: firstError.stepId } : { kind: 'workflow' })}>
@@ -282,12 +324,9 @@ export function WorkflowEditorPage({ id }: { id: string }) {
               icon={Play}
               disabled={errors.length > 0 || busy}
               title={errors.length ? 'Solve the problems listed first' : undefined}
-              onClick={async () => {
-                const d = dirty || isNew ? await save() : def
-                if (d) setStarting(d)
-              }}
+              onClick={() => void startNow()}
             >
-              {dirty || isNew ? 'Save and start' : 'Start'}
+              {dirty || isNew ? 'Save and start' : unreviewed ? 'Review and start' : 'Start'}
             </Button>
           </div>
         </div>
@@ -429,9 +468,34 @@ export function WorkflowEditorPage({ id }: { id: string }) {
       )}
       {starting && <StartDialog definition={starting} onClose={() => setStarting(null)} onStarted={(rid) => leaveTo(hrefFor({ name: 'workflow-run', id: rid }))} />}
       {leaving && (
-        <ConfirmDialog title="Leave without saving?" confirmLabel="Discard changes" cancelLabel="Keep editing" onClose={() => setLeaving(undefined)} onConfirm={() => leaveTo(leaving)}>
-          The changes to “{def.name || 'Untitled workflow'}” since it was last saved are lost.
+        <ConfirmDialog
+          title="Leave with unsaved changes?"
+          tone="primary"
+          confirmLabel="Save and leave"
+          alt={{ label: 'Discard changes', onClick: () => leaveTo(leaving) }}
+          cancelLabel="Keep editing"
+          onClose={() => setLeaving(undefined)}
+          onConfirm={async () => {
+            const to = leaving
+            setLeaving(undefined)
+            if (await save()) leaveTo(to)
+          }}
+        >
+          Save the changes to “{def.name || 'Untitled workflow'}” first, or discard them. A workflow with problems can be saved; it cannot start until they are solved.
         </ConfirmDialog>
+      )}
+      {reviewing && (
+        <ReviewDialog
+          def={def}
+          thenStart
+          onClose={() => setReviewing(false)}
+          onReviewed={(d) => {
+            setReviewing(false)
+            setDef(d)
+            setSaved(JSON.stringify(d))
+            setStarting(d)
+          }}
+        />
       )}
     </div>
   )

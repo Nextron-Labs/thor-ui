@@ -5,6 +5,7 @@ import { plural } from '../../shared/format'
 import { scanFormToDraft, type ScanForm } from '../../shared/scanForm'
 import type { IssueRow, RunConfig, RunState, RunSummary, ScanDraft, ScanOrigin } from '../../shared/types'
 import { parseTemplate, refName, resolveText, resolveValue, type Lookup, type Ref } from '../../shared/workflow/refs'
+import { checkDefinitionShape } from '../../shared/workflow/schema'
 import { allExecs, deriveStatus, finalStatus, hasActiveWork, listEntry, loopOf, needsAttention, onlyCleanupLeft, outstanding, type RunView } from '../../shared/workflow/status'
 import { clone, isCleanup, newId, placedSteps, SHELLS, templateFields } from '../../shared/workflow/steps'
 import {
@@ -76,6 +77,8 @@ type StepResult =
   | { kind: 'blocked'; reason: string }
   | { kind: 'cancelled'; reason?: string; external?: boolean }
   | { kind: 'uncertain'; reason: string }
+
+const RESULT_KINDS: StepResult['kind'][] = ['succeeded', 'failed', 'blocked', 'cancelled', 'uncertain']
 
 type ExecOutcome = 'succeeded' | 'failed' | 'blocked' | 'cancelled' | 'external-cancel' | 'uncertain'
 
@@ -197,7 +200,16 @@ export class WorkflowEngine extends EventEmitter {
   }
 
   list(): RunListEntry[] {
-    return [...this.lives.values()].map((l) => listEntry(l.run)).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    const out: RunListEntry[] = []
+    for (const l of this.lives.values()) {
+      // One run that cannot be summed up does not take the list of runs with it (audit M-48).
+      try {
+        out.push(listEntry(l.run))
+      } catch (e: any) {
+        console.error(`The workflow run ${l.run.id} could not be listed: ${e?.message ?? e}`)
+      }
+    }
+    return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
 
   get(id: string): RunView | undefined {
@@ -247,6 +259,14 @@ export class WorkflowEngine extends EventEmitter {
 
   start(def: WorkflowDefinition, params: Record<string, ParamValue>, secrets: Record<string, string>): { run: WorkflowRun } | { issues: WorkflowIssue[] } {
     if (this.closing) return { issues: [{ message: CLOSING, severity: 'error' }] }
+    // The full shape first: a step of a kind this version does not know never starts (audit M-49).
+    try {
+      checkDefinitionShape(def)
+    } catch (e: any) {
+      return { issues: [{ message: e?.message ?? String(e), severity: 'error' }] }
+    }
+    // A workflow from a file starts once the person has looked at what it runs (audit M-47).
+    if (def.imported && !def.imported.reviewedAt) return { issues: [{ message: `“${def.name}” was imported and has not been reviewed yet. Review the commands it runs and where it publishes first.`, severity: 'error' }] }
     const issues = errorsOf(validateDefinition(def, { shells: this.deps.shells() }))
     const values: WorkflowRun['params'] = {}
     const secretMap = new Map<string, string>()
@@ -799,6 +819,8 @@ export class WorkflowEngine extends EventEmitter {
         let r: StepResult
         try {
           r = await this.runKind(live, step, exec, attempt, ctrl.signal, item)
+          // Every result is one the switch below knows: anything else would go round it for ever.
+          if (!r || typeof r !== 'object' || !RESULT_KINDS.includes(r.kind)) throw new Error('the step gave no result')
         } catch (e: any) {
           r = { kind: 'failed', error: `THOR UI could not run this step: ${e?.message ?? e}` }
         }
@@ -880,6 +902,9 @@ export class WorkflowEngine extends EventEmitter {
         return this.runInputList(live, step, item)
       case 'publish-reports':
         return this.runPublish(live, step, exec, attempt, signal, item)
+      default:
+        // Not reached with a checked definition; a step of a kind this version does not know fails instead of hanging the run (audit M-49).
+        return Promise.resolve({ kind: 'failed', notLaunched: true, error: `THOR UI does not know steps of the kind “${(step as { kind: string }).kind}”.` })
     }
   }
 
@@ -898,8 +923,9 @@ export class WorkflowEngine extends EventEmitter {
       if (r.problems.length) return { kind: 'failed', notLaunched: true, error: r.problems.join(' ') }
       const sensitive = this.usesSecret(live, input.value)
       if (Array.isArray(r.value)) {
-        // A list goes into a file, one entry per line (a record as JSON): an environment variable has a size limit on Windows.
-        const file = `${base}.${input.name}.txt`
+        // A list goes into a file, one entry per line (a record as JSON): an environment variable has a size limit on Windows. Its name
+        // cannot be that of the outputs file (audit L-63: an input OUTPUTS was emptied as the outputs file on Windows and macOS).
+        const file = `${base}.input-${input.name}.txt`
         fs.writeFileSync(file, r.value.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join('\n') + '\n', { mode: 0o600 })
         env[input.name] = file
         inputs.push({ name: input.name, value: `${r.value.length} entries, one per line, in ${file}` })

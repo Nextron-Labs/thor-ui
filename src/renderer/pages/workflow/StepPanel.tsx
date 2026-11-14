@@ -246,7 +246,8 @@ export function WorkflowPanel({ def, issues, onChange, onRenameParam }: { def: W
         <h3 className="h3">Parameters</h3>
         <p className="field__help">Values asked for when the workflow starts, used as {'{{ params.<name> }}'}. The run keeps them, secrets excepted.</p>
         {def.parameters.map((p, i) => (
-          <div key={`${i}:${p.name}`} className="wf-param">
+          // By position: a key with the name made a renamed parameter's fields start over (audit L-62).
+          <div key={i} className="wf-param">
             <div className="wf-row">
               <CommitField
                 label="Name"
@@ -299,7 +300,18 @@ export function WorkflowPanel({ def, issues, onChange, onRenameParam }: { def: W
           </div>
         ))}
         <div>
-          <Button size="sm" icon={Plus} onClick={() => onChange((d) => void d.parameters.push({ name: `param${d.parameters.length + 1}`, label: '', type: 'path', required: true }))}>
+          <Button
+            size="sm"
+            icon={Plus}
+            onClick={() =>
+              onChange((d) => {
+                // A name no other parameter has (audit L-62: param3 could be given twice after a removal).
+                let n = d.parameters.length + 1
+                while (d.parameters.some((x) => x.name === `param${n}`)) n++
+                d.parameters.push({ name: `param${n}`, label: '', type: 'path', required: true })
+              })
+            }
+          >
             Add parameter
           </Button>
         </div>

@@ -72,6 +72,35 @@ export function moveNode(def: WorkflowDefinition, id: string, by: -1 | 1): Workf
   return next
 }
 
+/**
+ * Moves a step that runs once into the For each: a step before the For each becomes its first step, one after it its last (audit L-61: a
+ * step could only be removed and built again). References that no longer fit (a value the For each step needs from a step that now runs for
+ * every item) are said by the checks of the workflow.
+ */
+export function moveIntoLoop(def: WorkflowDefinition, id: string): WorkflowDefinition {
+  const next = clone(def)
+  const at = next.steps.findIndex((n) => n.id === id)
+  const loopAt = next.steps.findIndex((n) => n.kind === 'for-each')
+  if (at < 0 || loopAt < 0 || next.steps[at].kind === 'for-each') return next
+  const loop = next.steps[loopAt] as ForEachNode
+  const [step] = next.steps.splice(at, 1) as Step[]
+  if (at < loopAt) loop.steps.unshift(step)
+  else loop.steps.push(step)
+  return next
+}
+
+/** Moves a step of the For each out of it: the first step goes just before the For each, any other just after it. */
+export function moveOutOfLoop(def: WorkflowDefinition, id: string): WorkflowDefinition {
+  const next = clone(def)
+  const loopAt = next.steps.findIndex((n) => n.kind === 'for-each')
+  const loop = next.steps[loopAt] as ForEachNode | undefined
+  const at = loop ? loop.steps.findIndex((s) => s.id === id) : -1
+  if (!loop || at < 0) return next
+  const [step] = loop.steps.splice(at, 1)
+  next.steps.splice(at === 0 ? loopAt : loopAt + 1, 0, step)
+  return next
+}
+
 export function removeNode(def: WorkflowDefinition, id: string): WorkflowDefinition {
   const next = clone(def)
   const list = holder(next, id)

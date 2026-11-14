@@ -1,9 +1,10 @@
-import { FolderOpen, Plus, X } from 'lucide-react'
+import { FileText, FolderOpen, Plus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ParamValue, WorkflowDefinition, WorkflowIssue, WorkflowParameter } from '../../../shared/workflow/types'
 import { cleanError } from '../../lib/hooks'
 import { Button } from '../../ui/Button'
 import { Field } from '../../ui/Field'
+import { commandsShort, WorkflowCommands } from './WorkflowCommands'
 
 /** The value a parameter starts with in the form: its saved default, or empty. */
 function initial(p: WorkflowParameter): ParamValue {
@@ -72,12 +73,20 @@ export function ParamInput({ p, value, onChange, error }: { p: WorkflowParameter
         <div className="input-row">
           <input {...a} className={`input ${p.type === 'path' ? 'input--mono' : ''}`} type={p.type === 'secret' ? 'password' : 'text'} autoComplete="off" value={value as string} onChange={(e) => onChange(e.target.value)} />
           {p.type === 'path' && (
-            <Button icon={FolderOpen} onClick={async () => {
-              const dir = await window.lab.pickFolder(label)
-              if (dir) onChange(dir)
-            }}>
-              Choose…
-            </Button>
+            <>
+              <Button icon={FolderOpen} aria-label={`Choose a folder for ${label}`} onClick={async () => {
+                const dir = await window.lab.pickFolder(label)
+                if (dir) onChange(dir)
+              }}>
+                Folder…
+              </Button>
+              <Button icon={FileText} aria-label={`Choose a file for ${label}`} onClick={async () => {
+                const file = await window.lab.pickFile(label)
+                if (file) onChange(file)
+              }}>
+                File…
+              </Button>
+            </>
           )}
         </div>
       )}
@@ -160,6 +169,11 @@ export function StartDialog({ definition, onClose, onStarted }: { definition: Wo
           Start “{definition.name}”
         </h2>
         <div className="wf-start" ref={first}>
+          {/* What it runs, at every start (audit M-47). */}
+          <details className="wf-details">
+            <summary>What it runs: {commandsShort(definition)}</summary>
+            <WorkflowCommands def={definition} />
+          </details>
           {definition.parameters.length === 0 ? <p className="muted">This workflow has no parameters. It starts with the steps as they are saved.</p> : <p className="muted">The run keeps these values and the steps as they are now. Editing the workflow later does not change it.</p>}
           {definition.parameters.map((p) => (
             <ParamInput

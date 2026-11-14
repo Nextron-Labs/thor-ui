@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { emptyScanForm, scanFormToDraft } from '../src/shared/scanForm'
 import { duplicateStep, moveNode, removeNode, renameKey, renameParam } from '../src/shared/workflow/edit'
-import { globToRegExp, matcher, splitPatterns } from '../src/shared/workflow/glob'
+import { compileGlob as globToRegExp, matcher, splitPatterns } from '../src/shared/workflow/glob'
 import { parseTemplate, renameStepRefs, resolveText, resolveValue, soleRef } from '../src/shared/workflow/refs'
 import { collectionsFor, itemShape, scopeFor } from '../src/shared/workflow/scope'
 import { keyFor, PLACEHOLDER, placedSteps } from '../src/shared/workflow/steps'

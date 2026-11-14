@@ -1,3 +1,4 @@
+import { globProblem } from './glob'
 import { parseTemplate, refName, soleRef } from './refs'
 import { collectionsFor, itemShape, scopeAtNode, scopeFor, type ScopeValue } from './scope'
 import { isCleanup, PLACEHOLDER, placedSteps, SHELLS, STEP_TYPES, stepOutputs, templateFields, type Placed } from './steps'
@@ -13,8 +14,14 @@ export const KEY = /^[A-Za-z_][A-Za-z0-9_-]*$/
 /** Each item keeps its work folder at items/<n>/work, beside the folders of its steps: a step may not take that name. */
 export const RESERVED_KEYS = ['work']
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
-/** Names the application sets itself, or that the shells need to work. */
-const RESERVED_ENV = /^(PATH|PATHEXT|COMSPEC|SYSTEMROOT|WINDIR|HOME|USERPROFILE|TEMP|TMP|THOR_UI_.*)$/i
+/**
+ * Names the application sets itself, that the shells need to work, or that an interpreter reads when it starts, so that an input of that name
+ * would change what runs rather than hand over a value (audit L-63: PYTHONHOME, LD_PRELOAD and IFS were taken).
+ */
+const RESERVED_ENV =
+  /^(PATH|PATHEXT|COMSPEC|SYSTEMROOT|WINDIR|HOME|USERPROFILE|TEMP|TMP|TMPDIR|SHELL|IFS|PS4|ENV|BASH_ENV|BASHOPTS|SHELLOPTS|PROMPT_COMMAND|CDPATH|GLOBIGNORE|LD_.*|DYLD_.*|PYTHON.*|PERL5?LIB|PERL5OPT|NODE_OPTIONS|RUBYOPT|RUBYLIB|PSMODULEPATH|POWERSHELL_.*|THOR_UI_.*)$/i
+/** A reference to a workflow value, as opposed to braces a script uses for itself (a Python f-string, docker inspect -f '{{.State}}'). */
+const WORKFLOW_REF = /\{\{\s*(params|item|steps|run)\b/
 const CREDENTIAL_NAME = /(PASS(WORD)?|PWD|SECRET|TOKEN|API_?KEY|PRIVATE_?KEY|CREDENTIAL)/i
 
 export interface ValidateOptions {
@@ -42,24 +49,31 @@ export function validateDefinition(def: WorkflowDefinition, opts: ValidateOption
   if (loops.length > 1) err('A workflow can have one For each. Put the steps for every item into it.')
   if (def.steps.length === 0) err('Add at least one step.')
 
+  // Keys name folders in the run folder: Prepare and prepare are the same folder on Windows and macOS (audit L-63).
   const keys = new Map<string, number>()
-  for (const n of def.steps) if (n.kind === 'for-each') keys.set(n.key, (keys.get(n.key) ?? 0) + 1)
+  const count = (k: string) => keys.set(k.toLowerCase(), (keys.get(k.toLowerCase()) ?? 0) + 1)
+  for (const n of def.steps) if (n.kind === 'for-each') count(n.key)
   const placed = placedSteps(def)
-  for (const p of placed) keys.set(p.step.key, (keys.get(p.step.key) ?? 0) + 1)
+  for (const p of placed) count(p.step.key)
+  const twice = (k: string) => (keys.get(k.toLowerCase()) ?? 0) > 1
 
   def.steps.forEach((n, nodeIndex) => {
     if (n.kind !== 'for-each') return
     validateLoop(def, n, nodeIndex, err, warn)
     if (!KEY.test(n.key)) err('The key of the For each must start with a letter and use letters, digits, - and _.', n.id, 'key')
-    else if ((keys.get(n.key) ?? 0) > 1) err(`The key “${n.key}” is used more than once. Keys have to be unique.`, n.id, 'key')
+    else if (twice(n.key)) err(`The key “${n.key}” is used more than once (letter case does not count). Keys have to be unique.`, n.id, 'key')
   })
 
   for (const p of placed) {
     const s = p.step
+    if (!STEP_TYPES[s.kind]) {
+      err(`This version of THOR UI does not know steps of the kind “${s.kind}”.`, s.id)
+      continue
+    }
     if (!s.title.trim()) err('Give the step a title.', s.id, 'title')
     if (!KEY.test(s.key)) err('The key must start with a letter and use letters, digits, - and _.', s.id, 'key')
     else if (RESERVED_KEYS.includes(s.key.toLowerCase())) err(`The key “${s.key}” is the name of each item's work folder. Choose another.`, s.id, 'key')
-    else if ((keys.get(s.key) ?? 0) > 1) err(`The key “${s.key}” is used more than once. Keys have to be unique.`, s.id, 'key')
+    else if (twice(s.key)) err(`The key “${s.key}” is used more than once (letter case does not count). Keys have to be unique.`, s.id, 'key')
     if ((p.section === 'cleanup' || p.section === 'loop-cleanup') && !STEP_TYPES[s.kind].cleanup) err(`A ${STEP_TYPES[s.kind].label} step cannot be a cleanup step.`, s.id)
     if (!isCleanup(s)) {
       if (s.onFailure === 'skip-item' && p.section !== 'loop') err('“Skip the item” is only possible for a step inside the For each.', s.id, 'onFailure')
@@ -118,6 +132,13 @@ function validateConfig(def: WorkflowDefinition, p: Placed, err: Report, warn: R
       if (!c.directory.trim()) err('Enter the directory to look in.', s.id, 'directory')
       if (!c.include.length && !(s.kind === 'find-folders' && s.config.split)) err('Enter at least one name pattern, such as * for everything.', s.id, 'include')
       if (!(Number.isInteger(c.limit) && c.limit >= 1 && c.limit <= 100000)) err('Most matches: use a whole number from 1 to 100,000.', s.id, 'limit')
+      // A pattern that cannot work is said here, not when the run is under way (audit L-37).
+      for (const field of ['include', 'exclude'] as const) {
+        for (const pattern of c[field]) {
+          const problem = globProblem(pattern.trim())
+          if (problem) err(`${field === 'include' ? 'Names to include' : 'Names to leave out'}: ${problem}`, s.id, field)
+        }
+      }
       if (s.kind === 'find-folders' && !(Number.isInteger(s.config.depth) && s.config.depth >= 1 && s.config.depth <= 32)) err('Depth: use a whole number from 1 to 32.', s.id, 'depth')
       break
     }
@@ -132,8 +153,9 @@ function validateConfig(def: WorkflowDefinition, p: Placed, err: Report, warn: R
       if (info && !info.available) err(`${shell.label} is not available on this computer${info.note ? `: ${info.note}` : ''}.`, s.id, 'shell')
       if (!c.script.trim()) err('Enter the command or script.', s.id, 'script')
       if (c.script.includes(PLACEHOLDER) || c.checks.verifyScript?.includes(PLACEHOLDER)) err('This command is an example: replace it with your own before starting.', s.id, 'script')
+      // Only a reference to a workflow value is refused: {{ in a script of its own (a Python f-string, a Go template) is the script's (audit L-63).
       for (const [field, text] of [['script', c.script], ['checks.verifyScript', c.checks.verifyScript ?? '']] as const) {
-        if (text.includes('{{')) err('Workflow values cannot be written into the script. Add the value as an input and use it as an environment variable.', s.id, field)
+        if (WORKFLOW_REF.test(text)) err('Workflow values cannot be written into the script. Add the value as an input and use it as an environment variable.', s.id, field)
       }
       const names = new Set<string>()
       c.inputs.forEach((input, i) => {
@@ -146,6 +168,10 @@ function validateConfig(def: WorkflowDefinition, p: Placed, err: Report, warn: R
         }
         if (c.shell === 'cmd' && new RegExp(`%${input.name}%`, 'i').test(c.script)) {
           warn(`In cmd, write !${input.name}! instead of %${input.name}%: characters such as & and | in the value would otherwise be read as commands.`, s.id, 'script')
+        }
+        // An input the script does not mention is most likely one that was renamed in the list and not in the script (audit L-62).
+        if (ENV_NAME.test(input.name) && !mentions(`${c.script}\n${c.checks.verifyScript ?? ''}`, input.name, c.shell)) {
+          warn(`Input ${input.name}: the script does not use it. If it was renamed, change it in the script too (${SHELLS[c.shell].varSyntax(input.name)}).`, s.id, `inputs.${i}`)
         }
       })
       const outs = new Set<string>()
@@ -251,3 +277,9 @@ function validateCleanup(def: WorkflowDefinition, p: Placed, s: CleanupStep, err
 }
 
 export const errorsOf = (issues: WorkflowIssue[]) => issues.filter((i) => i.severity === 'error')
+
+/** Whether a script names an environment variable, as a whole word (case-insensitive on Windows' shells, whose variables are). */
+function mentions(script: string, name: string, shell: string): boolean {
+  const flags = shell === 'cmd' || shell === 'powershell' || shell === 'pwsh' ? 'i' : ''
+  return new RegExp(`(^|[^A-Za-z0-9_])${name}([^A-Za-z0-9_]|$)`, flags).test(script)
+}
