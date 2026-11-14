@@ -1,4 +1,4 @@
-import { Download } from 'lucide-react'
+import { Download, FolderOpen } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { plural } from '../../../shared/format'
 import type { TriageState } from '../../../shared/types'
@@ -21,6 +21,7 @@ export function HandoverButton({ runId }: { runId: string }) {
   const [open, setOpen] = useState(false)
   const [format, setFormat] = useState<'html' | 'json'>('html')
   const [includeNoted, setIncludeNoted] = useState(false)
+  const [savedPath, setSavedPath] = useState<string>()
   const [state, setState] = useState<TriageState | undefined>()
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -41,9 +42,13 @@ export function HandoverButton({ runId }: { runId: string }) {
     setBusy(true)
     setError('')
     setMessage('')
+    setSavedPath(undefined)
     try {
       const result = await window.lab.exportHandover(runId, format, { includeNoted })
-      if (result.ok) setMessage(`Saved: ${result.path}`)
+      if (result.ok) {
+        setMessage(`Saved: ${result.path}`)
+        setSavedPath(result.path)
+      }
       else if (result.error) setError(result.error)
     } catch (e) {
       setError((e as Error).message)
@@ -113,6 +118,12 @@ export function HandoverButton({ runId }: { runId: string }) {
               <p role="status" className="handover-path">
                 {message}
               </p>
+            )}
+            {/* And then to the file (audit L-71). */}
+            {savedPath && (
+              <Button size="sm" variant="ghost" icon={FolderOpen} onClick={() => void window.lab.revealHandover(savedPath)}>
+                Show in folder
+              </Button>
             )}
           </div>
         </ConfirmDialog>

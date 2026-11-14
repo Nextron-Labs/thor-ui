@@ -730,6 +730,7 @@ app.whenReady().then(async () => {
   handle('run:findings', (_e, id: unknown, q: unknown) => runs.findings(checkedText(id, 64, 'a scan'), findingQuery(q)))
   handle('run:issues', (_e, id: string) => runs.issues(id))
   handle('run:issueGroups', (_e, id: unknown) => (typeof id === 'string' ? runs.issueGroups(id) : []))
+  handle('run:issuePaths', (_e, id: unknown, key: unknown) => (typeof id === 'string' && typeof key === 'string' && key.length <= 10_000 ? runs.issuePaths(id, key) : []))
   handle('run:command', (_e, id: string) => runs.command(id))
   handle('run:finding', (_e, id: string, seq: number) => runs.finding(id, seq))
   // What the reader decides about the findings (hide by text, mark relevant). Saved with the scan; see main/triage.ts.
@@ -761,6 +762,11 @@ app.whenReady().then(async () => {
       }
     })
   })
+  // Handover files written in this session: only those can be shown in their folder (the page names the file).
+  const exported = new Set<string>()
+  handle('run:revealHandover', (_e, file: unknown) => {
+    if (typeof file === 'string' && exported.has(file) && fs.existsSync(file)) shell.showItemInFolder(file)
+  })
   handle('run:handover', async (_e, id: string, format: string, opts: unknown) => {
     if (format !== 'html' && format !== 'json') return { ok: false, error: 'Unknown export format.' }
     try {
@@ -778,6 +784,7 @@ app.whenReady().then(async () => {
       const tmp = `${dest}.${crypto.randomBytes(6).toString('hex')}.tmp`
       try { await fs.promises.writeFile(tmp, body, { flag: 'wx' }); await fs.promises.rename(tmp, dest) }
       finally { await fs.promises.rm(tmp, { force: true }).catch(() => undefined) }
+      exported.add(dest)
       return { ok: true, path: dest }
     } catch (e: any) { return { ok: false, error: e.message } }
   })

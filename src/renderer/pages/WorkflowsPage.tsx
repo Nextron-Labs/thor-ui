@@ -215,7 +215,7 @@ export function WorkflowsPage() {
                         <Button variant="ghost" size="sm" iconOnly icon={Download} aria-label={`Export workflow ${d.name}`} title="Export to a file" onClick={() => void exportOne(d)} />
                         <Button variant="ghost" size="sm" iconOnly icon={Copy} aria-label={`Duplicate workflow ${d.name}`} title="Duplicate" onClick={() => void duplicate(d)} />
                         <LinkButton variant="ghost" size="sm" iconOnly icon={Pencil} aria-label={`Edit workflow ${d.name}`} title="Edit" href={hrefFor({ name: 'workflow', id: d.id })} />
-                        <Button size="sm" icon={Play} aria-label={`Start workflow ${d.name}`} disabled={problems > 0} title={problems ? `Open the workflow to solve ${plural(problems, 'problem')} first.` : undefined} onClick={() => setStarting(d)}>
+                        <Button size="sm" icon={Play} aria-label={`Start workflow ${d.name}`} disabled={problems > 0} reason={problems ? `Open the workflow to solve ${plural(problems, 'problem')} first.` : undefined} onClick={() => setStarting(d)}>
                           Start
                         </Button>
                       </div>

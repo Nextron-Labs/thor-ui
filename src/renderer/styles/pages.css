@@ -2174,3 +2174,11 @@
 .reason__refs li > span {
   min-width: 0;
 }
+
+/* Scan issues: every affected object of a group, in a box that scrolls (only the rows in view are drawn). */
+.issuepaths {
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  padding: 0 var(--s-2);
+}

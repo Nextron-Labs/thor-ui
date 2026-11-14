@@ -26,7 +26,7 @@ try {
   assert.equal(await page.getByLabel('Search text', { exact: true }).inputValue(), 'MAL_Evil_Loader')
   assert.equal(await page.locator('.search-results tbody tr').count(), 12)
   await page.getByLabel('Search selected scans only', { exact: true }).check()
-  await page.getByLabel(/HOST-ONE · first/).check()
+  await page.getByLabel(/^HOST-ONE · .* · first/).check()
   await page.getByRole('button', { name: 'Search', exact: true }).click()
   await waitFor(async () => (await page.locator('.search-results tbody tr').count()) === 6, { timeout: 5000, interval: 100 })
   const href = await page.locator('.search-results tbody a').first().getAttribute('href')

@@ -367,12 +367,10 @@ export function NewScanPage() {
           </div>
         ))}
         <div>
-          {/* The tooltip sits on the wrapper: a switched-off button gets no pointer events. */}
-          <span title={mappingOff} style={{ display: 'inline-block' }}>
-            <Button size="sm" icon={Plus} disabled={!view.pathRemap} onClick={() => setMappings([...mappings, { current: rootsForMap.length === 1 ? rootsForMap[0] : '', original: '' }])}>
-              Add original location
-            </Button>
-          </span>
+          {/* Switched off with its reason, reachable by the keyboard too (audit M-58). */}
+          <Button size="sm" icon={Plus} disabled={!view.pathRemap} reason={mappingOff} onClick={() => setMappings([...mappings, { current: rootsForMap.length === 1 ? rootsForMap[0] : '', original: '' }])}>
+            Add original location
+          </Button>
         </div>
       </section>
 

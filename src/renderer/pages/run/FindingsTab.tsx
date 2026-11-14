@@ -163,7 +163,11 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
   const [selected, setSelected] = useState<number | null>(initialFinding === undefined ? (saved?.selected ?? null) : null)
   const [linkError, setLinkError] = useState('')
   const [panelTab, setPanelTab] = useState<PanelTab>(saved?.panelTab ?? 'object')
-  const place = useRef<GridPlace>(initialFinding === undefined && saved ? saved.place : { anchor: null, activeSeq: null })
+  // A link to one finding (from Search) starts the list at that finding, with the cursor on it: the panel used to open with the list
+  // wherever it was (audit L-70). The grid finds the row by the finding, wherever the sort puts it.
+  const place = useRef<GridPlace>(
+    initialFinding !== undefined ? { anchor: { seq: initialFinding, offset: 0 }, activeSeq: initialFinding } : saved ? saved.place : { anchor: null, activeSeq: null }
+  )
   const [bodyW, setBodyW] = useState(1200)
   const [panelW, setPanelW] = useState(readPanelWidth)
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -573,6 +577,21 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
   return (
     <section className="findings" aria-label="Findings" ref={sectionRef}>
       {linkError && <Banner tone="warning">{linkError}</Banner>}
+      {pages.loadError && (
+        <div className="fsave" data-noselmenu>
+          <Banner
+            tone="error"
+            title="Findings could not be read"
+            actions={
+              <Button size="sm" onClick={pages.retry}>
+                Try again
+              </Button>
+            }
+          >
+            {pages.loadError}
+          </Banner>
+        </div>
+      )}
       {/* Decisions and notes that are not saved: said above the list for as long as it is so, not only in the Hidden panel. */}
       {triage.state?.saveError && (
         <div className="fsave" data-noselmenu>

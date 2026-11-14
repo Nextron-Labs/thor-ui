@@ -241,6 +241,13 @@ function OutstandingPanel({ run, items, act, onRetry }: { run: WorkflowRun; item
         {waits ? 'Waiting for you' : 'Open actions'}
       </h2>
       {lead && <p className="meta wf-outstanding__lead">{lead}</p>}
+      {/* Every button below is switched off until then: the way on is said where it is seen, not only in their tooltips (audit M-58). */}
+      {held && (
+        <p className="status status--warn wf-outstanding__lead" role="status">
+          <Ic as={CircleAlert} />
+          {held}
+        </p>
+      )}
       <ul>
         {items.map((o) => (
           <li key={o.key} className={`wf-out wf-out--${o.kind}`}>
@@ -254,37 +261,37 @@ function OutstandingPanel({ run, items, act, onRetry }: { run: WorkflowRun; item
             </div>
             <div className="wf-out__actions">
               {o.actions.includes('retry') && (
-                <Button size="sm" icon={RotateCcw} disabled={!!held} title={held} onClick={() => onRetry(target(o), o.title, o.kind === 'cleanup' || !!(stepOf(o) && 'when' in stepOf(o)!))}>
+                <Button size="sm" icon={RotateCcw} disabled={!!held} reason={held} onClick={() => onRetry(target(o), o.title, o.kind === 'cleanup' || !!(stepOf(o) && 'when' in stepOf(o)!))}>
                   {o.kind === 'cleanup' || (o.kind === 'uncertain' && stepOf(o) && 'when' in stepOf(o)!) ? 'Retry cleanup' : 'Retry'}
                 </Button>
               )}
               {o.actions.includes('run-again') && (
-                <Button size="sm" disabled={!!held} title={held} onClick={() => ask({ title: `Run “${o.title}” again?`, body: 'If the earlier attempt is still running or did part of its work, running it again can do that work twice (mount an image a second time, copy files again). Check first.', confirm: 'Run it again', run: () => window.lab.resolveStep(run.id, target(o), 'run-again') })}>
+                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Run “${o.title}” again?`, body: 'If the earlier attempt is still running or did part of its work, running it again can do that work twice (mount an image a second time, copy files again). Check first.', confirm: 'Run it again', run: () => window.lab.resolveStep(run.id, target(o), 'run-again') })}>
                   Run it again
                 </Button>
               )}
               {o.actions.includes('treat-failed') && (
-                <Button size="sm" disabled={!!held} title={held} onClick={() => ask({ title: `Treat “${o.title}” as failed?`, body: failedMeans(stepOf(o), labelOf(o)), confirm: 'Treat as failed', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-failed') })}>
+                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Treat “${o.title}” as failed?`, body: failedMeans(stepOf(o), labelOf(o)), confirm: 'Treat as failed', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-failed') })}>
                   Treat as failed
                 </Button>
               )}
               {o.actions.includes('treat-done') && (
-                <Button size="sm" disabled={!!doneOff(o)} title={doneOff(o)} onClick={() => ask({ title: `Treat “${o.title}” as done?`, body: 'Do this only when you have checked that it did its work. The steps after it then go on as if it had succeeded.', confirm: 'Treat as done', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-done') })}>
+                <Button size="sm" disabled={!!doneOff(o)} reason={doneOff(o)} onClick={() => ask({ title: `Treat “${o.title}” as done?`, body: 'Do this only when you have checked that it did its work. The steps after it then go on as if it had succeeded.', confirm: 'Treat as done', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-done') })}>
                   Treat as done
                 </Button>
               )}
               {o.actions.includes('run-anyway') && (
-                <Button size="sm" disabled={!!held} title={held} onClick={() => ask({ title: `Run “${o.title}” anyway?`, body: `${o.message} If that command is still running, the cleanup may release what it is still using.`, confirm: 'Run cleanup anyway', run: () => window.lab.runCleanupAnyway(run.id, target(o)) })}>
+                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Run “${o.title}” anyway?`, body: `${o.message} If that command is still running, the cleanup may release what it is still using.`, confirm: 'Run cleanup anyway', run: () => window.lab.runCleanupAnyway(run.id, target(o)) })}>
                   Run cleanup anyway
                 </Button>
               )}
               {o.actions.includes('mark-handled') && (
-                <Button size="sm" disabled={!!held} title={held} onClick={() => ask({ title: `Mark “${o.title}” as handled?`, body: 'Do this when you have checked what it should have done, or done it by hand. THOR UI does not run it again; your decision is recorded with the run, and the entry leaves the open actions.', confirm: 'Mark as handled', run: () => window.lab.markCleanupHandled(run.id, target(o)) })}>
+                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Mark “${o.title}” as handled?`, body: 'Do this when you have checked what it should have done, or done it by hand. THOR UI does not run it again; your decision is recorded with the run, and the entry leaves the open actions.', confirm: 'Mark as handled', run: () => window.lab.markCleanupHandled(run.id, target(o)) })}>
                   Mark as handled
                 </Button>
               )}
               {o.actions.includes('skip-item') && o.item !== undefined && (
-                <Button size="sm" disabled={!!held} title={held} onClick={() => ask({ title: `Skip the item ${labelOf(o) ?? ''}?`, body: 'Its remaining steps do not run, its cleanup runs, and the failure stays recorded with the item. The next item starts.', confirm: 'Skip the item', run: () => window.lab.skipItem(run.id, o.item!) })}>
+                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Skip the item ${labelOf(o) ?? ''}?`, body: 'Its remaining steps do not run, its cleanup runs, and the failure stays recorded with the item. The next item starts.', confirm: 'Skip the item', run: () => window.lab.skipItem(run.id, o.item!) })}>
                   Skip the item
                 </Button>
               )}

@@ -41,7 +41,8 @@ function SizeLimitValue({ limit }: { limit: SizeLimitInfo }) {
 
 export function ConfigTab({ run }: { run: RunSummary }) {
   const c = run.config
-  const cmd = useAsync(() => window.lab.command(c.id), [c.id])
+  // Asked again when the state changes: a queued scan has a preview; once it has started, the command THOR was given (audit L-54).
+  const cmd = useAsync(() => window.lab.command(c.id), [c.id, run.state])
   const sizeLimit = describeSizeLimit(c.fileSizeLimit)
   const reduces = sizeLimit.reduces || c.excludePaths.length > 0
   return (

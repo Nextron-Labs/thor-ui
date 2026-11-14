@@ -392,7 +392,7 @@ export function SettingsPage() {
           {(p) => (
             <div className="input-row">
               <input {...p} className="input input--mono" readOnly value={settings.thorDir} placeholder="No folder selected" />
-              <Button icon={FolderOpen} disabled={!!util.busy} title={util.busy ? 'thor-util is working in this folder' : undefined} onClick={chooseThorDir}>
+              <Button icon={FolderOpen} disabled={!!util.busy} reason={util.busy ? 'thor-util is working in this folder' : undefined} onClick={chooseThorDir}>
                 Choose…
               </Button>
               {settings.thorDir && (

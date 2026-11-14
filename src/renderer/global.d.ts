@@ -95,6 +95,8 @@ export interface LabApi {
   issues(id: string): Promise<IssueRow[]>
   /** The issues grouped as the Scan issues tab shows them, at most 50 occurrences per group (counts complete). */
   issueGroups(id: string): Promise<IssueGroup[]>
+  /** Every distinct path the issues of one group name. */
+  issuePaths(id: string, key: string): Promise<string[]>
   diagnostics(id: string): Promise<RunDiagnostics | undefined>
   progress(id: string): Promise<ProgressDetail | undefined>
   usage(id: string): Promise<UsageSeries | undefined>
@@ -112,6 +114,8 @@ export interface LabApi {
   capabilities(): Promise<Capabilities>
   /** Shows the settings file in the file manager. */
   reveal(what: 'settings' | 'log'): Promise<void>
+  /** Shows a handover file this session exported in its folder. */
+  revealHandover(file: string): Promise<void>
   /** Versions, folders, what was found, and the end of the application's log: for support. */
   appDiagnostics(): Promise<string>
   /** How far the reading of the results folder after the start has got; and that it has finished (see Capabilities.restoring). */

@@ -183,8 +183,9 @@ export function SelectionMenu({ scope, onFilterOut }: { scope: RefObject<HTMLEle
       <button
         type="button"
         className="btn btn--sm btn--ghost"
-        onClick={filterOut}
-        disabled={!!shown.error}
+        // Switched off with its reason, but reachable: a disabled button shows no tooltip (audit M-58).
+        onClick={() => !shown.error && filterOut()}
+        aria-disabled={!!shown.error || undefined}
         title={shown.error ?? 'Hide every finding that contains this text, now and as new ones arrive'}
       >
         <Ic as={EyeOff} />

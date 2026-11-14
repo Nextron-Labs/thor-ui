@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FindingQuery, FindingRow } from '../../shared/types'
+import { cleanError } from './hooks'
 
 export const PAGE = 100
 export type BaseQuery = Omit<FindingQuery, 'offset' | 'limit' | 'upTo'>
@@ -45,6 +46,8 @@ export function useFindingPages(runId: string, base: BaseQuery, upTo: number, re
   const inflight = useRef(new Set<string>())
   /** The pages the grid asked for last, so that a new revision reads those first and not only the top. */
   const range = useRef<[number, number]>([0, 0])
+  /** Why the last page could not be read: placeholder rows that never fill in are said, with a way to try again (audit L-74). */
+  const [loadError, setLoadError] = useState<string>()
 
   const load = useCallback(
     (page: number) => {
@@ -56,6 +59,7 @@ export function useFindingPages(runId: string, base: BaseQuery, upTo: number, re
         .findings(runId, { ...baseRef.current, upTo, offset: page * PAGE, limit: PAGE })
         .then((res) => {
           inflight.current.delete(id)
+          setLoadError(undefined)
           setData((d) => {
             if (keyRef.current !== k) return d
             const meta = { filtered: res.filtered, snapshotTotal: res.snapshotTotal, modules: res.modules, relevant: res.relevant, hidden: res.hidden, ready: true }
@@ -70,7 +74,10 @@ export function useFindingPages(runId: string, base: BaseQuery, upTo: number, re
             return { ...d, ...meta, list: listOf, key: k, pages: new Map([[page, res.rows]]), stale: sameList ? new Map([...d.stale, ...d.pages]) : NONE }
           })
         })
-        .catch(() => inflight.current.delete(id))
+        .catch((e) => {
+          inflight.current.delete(id)
+          setLoadError(cleanError(e))
+        })
     },
     [runId, upTo]
   )
@@ -108,9 +115,17 @@ export function useFindingPages(runId: string, base: BaseQuery, upTo: number, re
     },
     [data, load]
   )
+  /** Reads the pages in view again (after a page could not be read). */
+  const retry = useCallback(() => {
+    setLoadError(undefined)
+    const [a, b] = range.current
+    for (let p = Math.floor(Math.max(0, a) / PAGE); p <= Math.floor(Math.max(0, b) / PAGE); p++) load(p)
+  }, [load])
   return {
     getRow,
     ensure,
+    loadError,
+    retry,
     filtered: sameList ? data.filtered : 0,
     snapshotTotal: data.snapshotTotal,
     modules: data.modules,
