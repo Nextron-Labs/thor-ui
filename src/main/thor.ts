@@ -52,6 +52,16 @@ export function findBinary(thorDir: string): string | undefined {
   return [...(fromManifest ? [fromManifest] : []), ...BINARY_NAMES].map((n) => path.join(thorDir, n)).find((p) => fs.existsSync(p))
 }
 
+/**
+ * The top-level entries of a THOR folder that come with the package and are replaced by a new download: the programs (under the names
+ * of every system's package), the signatures, the documentation (with the manifest) and the bundled tools. Everything else in the folder
+ * is the person's (licenses, custom signatures, configuration, plugins, reports THOR wrote there) and is taken over.
+ */
+export function isPackagePart(name: string): boolean {
+  const n = name.toLowerCase()
+  return ['signatures', 'docs', 'tools'].includes(n) || /^thor(-lite)?(-util|64|-arm64|-macosx|-linux-64|-linux-arm64)?(-lite)?(\.exe)?$/.test(n) || /^thor(-lite)?-util(\.exe)?$/.test(n)
+}
+
 /** thor-util updates the signatures and upgrades THOR; the THOR Lite package calls it thor-lite-util. The manifest, when there is one, comes first. */
 const UTIL_NAMES = process.platform === 'win32' ? ['thor-util.exe', 'thor-lite-util.exe'] : ['thor-util', 'thor-lite-util']
 

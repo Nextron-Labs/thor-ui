@@ -157,6 +157,7 @@ export function SetupDialog({ onClose }: { onClose: () => void }) {
             </div>
           </Step>
           <Step n={2} title="License" state={licenseState}>
+            {folderOk && lab.pendingLicense?.result && <p className={lab.pendingLicense.result.tone === 'error' ? 'status status--err' : 'meta'}>{lab.pendingLicense.result.text}</p>}
             {!folderOk ? (
               <>
                 <p className="muted">Choose the THOR folder first; if it already holds a license for this workstation, nothing more is needed. Without a THOR folder, choose a license file and download THOR for it.</p>

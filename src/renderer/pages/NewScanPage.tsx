@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, Eraser, FolderOpen, Plus, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, Eraser, FolderOpen, Plus, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { takeFileSizeLimit } from '../../shared/customFlags'
 import { hasAdvancedValues, isEmptyForm, scanFormToDraft, type ScanForm } from '../../shared/scanForm'
@@ -202,8 +202,16 @@ export function NewScanPage() {
 
       {blocked === 'scanner' && (
         <div style={{ marginBottom: 'var(--s-4)' }}>
-          <Banner tone="error" title="THOR isn’t set up" actions={<LinkButton size="sm" href={hrefFor({ name: 'settings' })}>Open Settings</LinkButton>}>
-            Choose the folder that contains THOR before starting a scan.
+          <Banner
+            tone="error"
+            title="THOR isn’t set up"
+            actions={
+              <Button size="sm" icon={Wrench} onClick={lab.openSetup}>
+                Set up THOR…
+              </Button>
+            }
+          >
+            A scan needs the THOR program and a license for this workstation. Set up THOR can download both, or use a THOR folder you already have.
           </Banner>
         </div>
       )}

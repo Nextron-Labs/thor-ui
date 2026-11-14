@@ -1,6 +1,6 @@
 import { notificationSettings } from '../../shared/notifications'
 import { NotificationOptions } from './settings/NotificationOptions'
-import { CircleAlert, CircleArrowUp, CircleCheck, ChevronDown, ChevronRight, ClipboardCopy, ExternalLink, FolderOpen, LoaderCircle, RefreshCw, RotateCcw, Upload } from 'lucide-react'
+import { CircleAlert, CircleArrowUp, CircleCheck, ChevronDown, ChevronRight, ClipboardCopy, ExternalLink, FolderOpen, LoaderCircle, RefreshCw, RotateCcw, Upload, Wrench } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { LicenseCapabilities, Settings, UtilAction } from '../../shared/types'
 import { cleanError } from '../lib/hooks'
@@ -368,6 +368,14 @@ export function SettingsPage() {
           </div>
         ) : null}
         {scanner?.download && <DownloadedLine download={scanner.download} />}
+        {!scannerReady && (
+          <div className="input-row" style={{ justifyContent: 'flex-start' }}>
+            <Button variant="primary" icon={Wrench} onClick={lab.openSetup}>
+              Set up THOR…
+            </Button>
+            <span className="meta">Without a working THOR: download THOR and a license with a Customer Portal API key, download THOR for a license file, or choose a THOR folder you have.</span>
+          </div>
+        )}
       </Section>
 
       <Section title="Results">

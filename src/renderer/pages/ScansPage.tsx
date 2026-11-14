@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, ChevronRight, CircleAlert, CircleCheck, CircleX, FolderOpen, Plus, Radar, Settings as SettingsIcon, Trash2, Workflow, X } from 'lucide-react'
+import { Archive, ArchiveRestore, ChevronRight, CircleAlert, CircleCheck, CircleX, FolderOpen, Plus, Radar, Trash2, Workflow, Wrench, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { formatBytes, formatMiB, formatShortDateTime, formatThreads, plural } from '../../shared/format'
 import type { RunSummary, UnreadableScan } from '../../shared/types'
@@ -133,7 +133,7 @@ function UnreadableScans() {
 }
 
 export function ScansPage({ workflowRun }: { workflowRun?: string }) {
-  const { runs: allRuns, scanner, reloadRuns } = useLab()
+  const { runs: allRuns, scanner, reloadRuns, openSetup } = useLab()
   // Scans of one workflow run, when the page was opened for one (from the run, or with the filter below).
   const runs = workflowRun ? allRuns.filter((r) => r.config.origin?.workflowRunId === workflowRun) : allRuns
   const origins = [...new Map(allRuns.filter((r) => r.config.origin).map((r) => [r.config.origin!.workflowRunId, r])).values()]
@@ -190,13 +190,15 @@ export function ScansPage({ workflowRun }: { workflowRun?: string }) {
                 New scan
               </LinkButton>
             ) : (
-              <LinkButton variant="primary" icon={SettingsIcon} href={hrefFor({ name: 'settings' })}>
-                Open Settings
-              </LinkButton>
+              <Button variant="primary" icon={Wrench} onClick={openSetup}>
+                Set up THOR…
+              </Button>
             )
           }
         >
-          {ready ? 'Scan a mounted image or an extracted directory. Results appear here while the scan runs.' : 'Choose the THOR folder in Settings before starting a scan.'}
+          {ready
+            ? 'Scan a mounted image or an extracted directory. Results appear here while the scan runs.'
+            : 'THOR UI needs the THOR program and a license for this workstation. Set up THOR can download both with a Customer Portal API key, download THOR for a license file you have, or use a THOR folder you already have.'}
         </EmptyState>
       </div>
     )

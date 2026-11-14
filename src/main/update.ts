@@ -1,6 +1,9 @@
 import fs from 'node:fs'
+import path from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { formatBytes } from '../shared/format'
+import { freeBytes, httpFetch, withTimeout } from './http'
 import { reason, SetupError } from './portal'
 
 export const UPDATE_URL = 'https://update1.nextron-systems.com'
@@ -56,6 +59,23 @@ export interface DownloadOptions {
   signal?: AbortSignal
 }
 
+/**
+ * Before a license is issued on a contract: whether the update server can be reached at all. A license is spent the moment it is
+ * issued, and the download that needs it comes afterwards (audit M-20); a proxy or a firewall that keeps the update server away is the
+ * likely failure and can be found out first. Any HTTP answer counts: only a connection that fails does not.
+ */
+export async function checkUpdateServer(base: string, signal?: AbortSignal, timeoutMs = 20_000): Promise<void> {
+  const t = withTimeout(signal, timeoutMs)
+  try {
+    const r = await httpFetch(new URL('/', base), { method: 'HEAD', signal: t.signal })
+    await r.arrayBuffer().catch(() => undefined)
+  } catch (e) {
+    if (signal?.aborted) throw e
+    const why = t.timedOut() ? `no answer within ${Math.round(timeoutMs / 1000)} seconds` : reason(e)
+    throw new SetupError(`The update server ${new URL(base).host} cannot be reached (${why}), so THOR could not be downloaded. No license was issued.`)
+  }
+}
+
 /** What the update server answers when it does not hand out this download for this license: the next one is tried. */
 const REFUSED = new Set([401, 403, 404])
 
@@ -72,7 +92,7 @@ export async function downloadProgram(o: DownloadOptions): Promise<DownloadedPro
       url.search = new URLSearchParams({ product: p.product, channel, version, with: p.signatures, lic: o.lic }).toString()
       let r: Response
       try {
-        r = await fetch(url, { signal: o.signal })
+        r = await httpFetch(url, { signal: o.signal })
       } catch (e) {
         if (o.signal?.aborted) throw e
         throw new SetupError(`The update server could not be reached (${reason(e)}).`)
@@ -86,6 +106,12 @@ export async function downloadProgram(o: DownloadOptions): Promise<DownloadedPro
       }
       if (!r.body) throw new SetupError('The update server sent no data.')
       const total = Number(r.headers.get('content-length')) || undefined
+      // The package is unpacked next to it afterwards: room for both, roughly.
+      const free = freeBytes(path.dirname(o.dest))
+      if (total && free !== undefined && free < total * 4) {
+        await r.body.cancel().catch(() => undefined)
+        throw new SetupError(`There is not enough free disk space for THOR: the download is ${formatBytes(total)} and needs about ${formatBytes(total * 4)} with its unpacked files; ${formatBytes(free)} are free on that drive.`)
+      }
       let done = 0
       const count = new Transform({
         transform(chunk: Buffer, _enc, cb) {
@@ -94,7 +120,14 @@ export async function downloadProgram(o: DownloadOptions): Promise<DownloadedPro
           cb(null, chunk)
         }
       })
-      await pipeline(Readable.fromWeb(r.body as never), count, fs.createWriteStream(o.dest), { signal: o.signal })
+      try {
+        await pipeline(Readable.fromWeb(r.body as never), count, fs.createWriteStream(o.dest), { signal: o.signal })
+      } catch (e) {
+        if (o.signal?.aborted) throw e
+        // Node says "terminated" for a connection that broke off (audit L-67).
+        throw new SetupError(`The download from the update server stopped before it was complete (${reason(e)}${total ? `, after ${formatBytes(done)} of ${formatBytes(total)}` : ''}). Try again.`)
+      }
+      if (total && done < total) throw new SetupError(`The download from the update server stopped before it was complete (${formatBytes(done)} of ${formatBytes(total)}). Try again.`)
       return { product: p.product, name: r.headers.get('x-pretty-name') ?? undefined, version: r.headers.get('x-version') ?? undefined, channel }
     }
   }
