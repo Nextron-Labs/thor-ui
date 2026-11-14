@@ -833,6 +833,8 @@ export interface CrossScanMatch {
   key: string
   hidden: boolean
   finding: FindingRow
+  /** The hash of the file that the search text was found in, when it was found nowhere else in the row. */
+  matchedHash?: string
 }
 export interface CrossScanResult {
   rows: CrossScanMatch[]

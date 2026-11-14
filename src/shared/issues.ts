@@ -11,9 +11,14 @@ export interface IssueGroup {
   firstTime: string
   lastTime: string
   items: IssueRow[]
-  /** Distinct file system paths mentioned by the occurrences. */
+  /** Distinct file system paths mentioned by the occurrences: the first AFFECTED_SAMPLE of them (all of them: affectedPaths). */
   affected: string[]
+  /** How many distinct paths there are, all of them (audit M-36: the count used to stop at 200). */
+  affectedCount: number
 }
+
+/** How many affected paths a group carries with it; the page asks for the rest (affectedPaths) when they are to be shown or copied. */
+export const AFFECTED_SAMPLE = 200
 
 const PATH_PLACEHOLDER = '…'
 
@@ -41,21 +46,44 @@ export function templateOf(message: string): { template: string; paths: string[]
 
 const LEVEL_RANK: Record<string, number> = { Error: 0, Alert: 0, Warning: 1, Notice: 2 }
 
+/** The group an issue belongs to (see groupIssues), and the paths its message names. */
+export function issueKey(i: IssueRow): { key: string; template: string; paths: string[] } {
+  const { template, paths } = templateOf(i.message)
+  return { key: [i.origin, i.level, i.module ?? '', template].join('\u0001'), template, paths }
+}
+
+/** Every distinct path the issues of one group name, in the order they came. */
+export function affectedPaths(issues: IssueRow[], key: string): string[] {
+  const seen = new Set<string>()
+  for (const i of issues) {
+    const k = issueKey(i)
+    if (k.key === key) for (const p of k.paths) seen.add(p)
+  }
+  return [...seen]
+}
+
 export function groupIssues(issues: IssueRow[]): IssueGroup[] {
   const groups = new Map<string, IssueGroup>()
+  const distinct = new Map<string, Set<string>>()
   for (const i of issues) {
-    const { template, paths } = templateOf(i.message)
-    const key = [i.origin, i.level, i.module ?? '', template].join('\u0001')
+    const { key, template, paths } = issueKey(i)
     let g = groups.get(key)
     if (!g) {
-      g = { key, level: i.level, origin: i.origin, module: i.module, title: template, count: 0, firstTime: i.time, lastTime: i.time, items: [], affected: [] }
+      g = { key, level: i.level, origin: i.origin, module: i.module, title: template, count: 0, firstTime: i.time, lastTime: i.time, items: [], affected: [], affectedCount: 0 }
       groups.set(key, g)
+      distinct.set(key, new Set())
     }
     g.count++
     g.items.push(i)
     if (i.time && (!g.firstTime || i.time < g.firstTime)) g.firstTime = i.time
     if (i.time && i.time > g.lastTime) g.lastTime = i.time
-    for (const p of paths) if (!g.affected.includes(p) && g.affected.length < 200) g.affected.push(p)
+    const seen = distinct.get(key)!
+    for (const p of paths) {
+      if (seen.has(p)) continue
+      seen.add(p)
+      if (g.affected.length < AFFECTED_SAMPLE) g.affected.push(p)
+    }
+    g.affectedCount = seen.size
   }
   const out = [...groups.values()]
   // A group whose occurrences share one exact message keeps that message verbatim.

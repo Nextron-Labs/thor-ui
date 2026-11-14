@@ -34,7 +34,7 @@ import type {
   WorkersSnapshot
 } from '../shared/types'
 import { buildArgs, expandedValues, formatCommand, redactedCommand, runPaths } from './args'
-import { groupIssues, type IssueGroup } from '../shared/issues'
+import { affectedPaths, groupIssues, type IssueGroup } from '../shared/issues'
 import { CommandChannel } from './command/channel'
 import { detectProtocol } from './command/protocol'
 import { buildDetail, buildReasons, readRecordText, RecordCache, RecordMismatch } from './detail'
@@ -627,6 +627,12 @@ export class RunManager extends EventEmitter {
     const value = groupIssues(h.issues).map((g) => (g.items.length > ISSUE_ITEMS_SHOWN ? { ...g, items: g.items.slice(0, ISSUE_ITEMS_SHOWN) } : g))
     h.groups = { seq: h.issueSeq, length: h.issues.length, value }
     return value
+  }
+
+  /** Every distinct path that the issues of one group name (Scan issues → Show all, Copy all paths; audit M-36). */
+  issuePaths(id: string, key: string): string[] {
+    const h = this.runs.get(id)
+    return h ? affectedPaths(h.issues, key) : []
   }
 
   private recountIssues(h: Handle) {
@@ -1416,7 +1422,7 @@ export class RunManager extends EventEmitter {
         result.matched += matches.length
         for (const hit of matches) {
           if (result.rows.length >= 5000) break
-          result.rows.push({ runId: h.summary.config.id, hostname: h.summary.config.sourceHostname, state, archived: !!h.summary.archivedAt, key: hit.key, hidden: hit.hidden, finding: structuredClone(hit.row) })
+          result.rows.push({ runId: h.summary.config.id, hostname: h.summary.config.sourceHostname, state, archived: !!h.summary.archivedAt, key: hit.key, hidden: hit.hidden, finding: structuredClone(hit.row), ...(hit.matchedHash ? { matchedHash: hit.matchedHash } : {}) })
         }
       }
     }
@@ -1660,6 +1666,8 @@ export class RunManager extends EventEmitter {
       { label: 'Resource samples', path: p.usage },
       { label: 'Skipped elements', path: p.skipped },
       { label: 'Hidden and relevant findings (triage)', path: p.triage },
+      { label: 'Analyst notes', path: path.join(cfg.outputDir, 'analyst-notes.json') },
+      ...(h.summary.progressFile ? [{ label: 'Progress stream', path: h.summary.progressFile }] : []),
       { label: 'Process output', path: p.stdout },
       { label: 'Run manifest', path: path.join(cfg.outputDir, 'run.json') }
     ].map((f) => ({ ...f, ...stat(f.path) }))

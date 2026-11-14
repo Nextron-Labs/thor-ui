@@ -308,12 +308,16 @@ export class FindingStore {
 
   /** A bounded, unsorted slice of the existing index for cross-scan search. */
   searchChunk(terms: string[], severity: Severity | 'all', includeHidden: boolean, start: number, end: number) {
-    const hits: { row: FindingRow; key: string; hidden: boolean }[] = []
+    const hits: { row: FindingRow; key: string; hidden: boolean; matchedHash?: string }[] = []
     for (let i = start; i < Math.min(end, this.entries.length); i++) {
       const e = this.entries[i]
       const hidden = e.hid > 0 && !this.marks.has(e.key)
       if ((!includeHidden && hidden) || (severity !== 'all' && e.row.severity !== severity)) continue
-      if (terms.every(t => containsPart(e.search, e.hashes, t))) hits.push({ row: this.row(i)!, key: e.key, hidden })
+      if (!terms.every(t => containsPart(e.search, e.hashes, t))) continue
+      // A term found only in the file's hashes: the row shows none of them, so the hash goes with it (audit L-70).
+      const inHash = terms.find(t => !e.search.includes(t))
+      const matchedHash = inHash ? e.hashes.split(/[^0-9a-z]+/).find(h => h.includes(inHash)) : undefined
+      hits.push({ row: this.row(i)!, key: e.key, hidden, ...(matchedHash ? { matchedHash } : {}) })
     }
     return hits
   }

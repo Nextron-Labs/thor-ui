@@ -17,15 +17,39 @@ interface Common {
 const cls = (v: Variant, size: string, iconOnly?: boolean, extra?: string) =>
   ['btn', v !== 'secondary' && `btn--${v === 'dangerOutline' ? 'danger-outline' : v}`, size === 'sm' && 'btn--sm', iconOnly && 'btn--icon', extra].filter(Boolean).join(' ')
 
-export function Button({ variant = 'secondary', size = 'md', icon, iconOnly, loading, children, className, onClick, ref, ...rest }: Common & { loading?: boolean; ref?: Ref<HTMLButtonElement> } & ButtonHTMLAttributes<HTMLButtonElement>) {
+/**
+ * `reason`: why the button is switched off. With it, a switched-off button stays reachable: it is marked aria-disabled instead of
+ * disabled, so the keyboard can reach it, a screen reader reads the reason as its description and the pointer shows it as a tooltip. A
+ * `disabled` button gets no pointer events and no focus, so a reason put in its `title` was never seen (audit M-58). Where the reason is
+ * the way out of a dead end, the page says it in visible text as well.
+ */
+export function Button({
+  variant = 'secondary',
+  size = 'md',
+  icon,
+  iconOnly,
+  loading,
+  children,
+  className,
+  onClick,
+  ref,
+  reason,
+  disabled,
+  title,
+  ...rest
+}: Common & { loading?: boolean; ref?: Ref<HTMLButtonElement>; reason?: string } & ButtonHTMLAttributes<HTMLButtonElement>) {
+  const held = !!disabled && !!reason
   return (
     <button
       ref={ref}
       type="button"
       className={cls(variant, size, iconOnly, className)}
       aria-busy={loading || undefined}
+      disabled={held ? undefined : disabled}
+      aria-disabled={held || undefined}
+      title={held ? reason : title}
       onClick={(e) => {
-        if (loading) return
+        if (loading || held) return
         onClick?.(e)
       }}
       {...rest}

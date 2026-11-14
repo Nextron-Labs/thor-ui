@@ -41,6 +41,8 @@ function stateNote(run: RunSummary): { icon: LucideIcon; tone: string; text: Rea
     case 'Queued':
       return { icon: Clock, tone: '', text: 'Waiting for a free slot. It starts when a running scan finishes.' }
     case 'Cancelled':
+      // Cancelled while it waited in the queue: THOR never ran, so there are no findings to keep (audit L-54).
+      if (!run.startedAt) return { icon: Ban, tone: '', text: 'Cancelled while it was queued. THOR did not start, so nothing was scanned.' }
       return { icon: Ban, tone: '', text: `Cancelled before it finished. Findings reported before it stopped are kept; files not yet reached were not scanned.${reached}` }
     case 'Failed':
       return { icon: CircleX, tone: 'status--err', text: <>THOR stopped with an error.{kept}{reached}</> }

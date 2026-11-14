@@ -1,3 +1,4 @@
+import { cleanError } from '../../lib/hooks'
 import { Hourglass, SkipForward } from 'lucide-react'
 import { useState } from 'react'
 import { formatBytes, formatDuration } from '../../../shared/format'
@@ -54,6 +55,9 @@ export function WorkersPanel({ run }: { run: RunSummary }) {
     try {
       const r = await window.lab.skip(id, level.taskId)
       setOutcome(r.ok ? { ok: true, text: `Skipping ${level.element}. THOR is stopping its work on it; the scan continues.` } : { ok: false, text: r.error ?? 'THOR could not skip it.' })
+    } catch (e) {
+      // A refused request is said, not swallowed with the dialog (audit L-74).
+      setOutcome({ ok: false, text: `${level.element} could not be skipped: ${cleanError(e)}` })
     } finally {
       setBusy(false)
       setTarget(null)

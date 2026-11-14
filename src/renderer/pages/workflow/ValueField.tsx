@@ -34,7 +34,7 @@ export function InsertValueMenu({ values, onPick, label = 'Insert value', disabl
       onKeyDown={(e) => menuKeyDown(e, open, box, trigger, () => setOpen(false))}
       onBlur={(e) => closeWhenFocusLeaves(e, open, box, () => setOpen(false))}
     >
-      <Button ref={trigger} size="sm" icon={Braces} aria-expanded={open} aria-controls={open ? listId : undefined} title={reason ?? 'Insert a workflow value'} disabled={!!reason} onClick={() => setOpen((o) => !o)}>
+      <Button ref={trigger} size="sm" icon={Braces} aria-expanded={open} aria-controls={open ? listId : undefined} title={reason ? undefined : 'Insert a workflow value'} reason={reason} disabled={!!reason} onClick={() => setOpen((o) => !o)}>
         {label}
       </Button>
       {open && (

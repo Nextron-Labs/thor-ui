@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('lab', {
   findings: (id: string, q: unknown) => call('run:findings', id, q),
   issues: (id: string) => call('run:issues', id),
   issueGroups: (id: string) => call('run:issueGroups', id),
+  issuePaths: (id: string, key: string) => call('run:issuePaths', id, key),
   command: (id: string) => call('run:command', id),
   finding: (id: string, seq: number) => call('run:finding', id, seq),
   triage: (id: string) => call('run:triage', id),
@@ -58,6 +59,7 @@ contextBridge.exposeInMainWorld('lab', {
   copy: (text: string) => call('app:copy', text),
   capabilities: () => call('app:capabilities'),
   reveal: (what: 'settings' | 'log') => call('app:reveal', what),
+  revealHandover: (file: string) => call('run:revealHandover', file),
   appDiagnostics: () => call('app:diagnostics'),
   onRestoreProgress: (cb: (p: { done: number; total: number }) => void) => {
     const h = (_e: unknown, p: { done: number; total: number }) => cb(p)

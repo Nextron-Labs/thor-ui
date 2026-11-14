@@ -77,7 +77,19 @@
 .btn[aria-disabled='true'] {
   opacity: 0.45;
   cursor: not-allowed;
+}
+.btn[disabled] {
   pointer-events: none;
+}
+/* Switched off with a reason (Button's reason): it keeps its pointer events, so its tooltip shows, and its focus ring; it does not light up. */
+.btn[aria-disabled='true']:not(.btn--primary):hover,
+.btn[aria-disabled='true']:not(.btn--primary):active {
+  background: transparent;
+}
+.btn--primary[aria-disabled='true']:hover,
+.btn--primary[aria-disabled='true']:active {
+  background: var(--accent);
+  border-color: var(--accent);
 }
 .btn[aria-busy='true'] {
   cursor: progress;

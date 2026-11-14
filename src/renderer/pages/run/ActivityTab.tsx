@@ -165,7 +165,15 @@ export function ActivityTab({ run }: { run: RunSummary }) {
           )}
           {!view ? (
             <p className="muted" style={{ marginTop: 8 }}>
-              {live && !r?.samplingFailed ? 'The first measurements arrive within a few seconds.' : r?.samplingFailed ? '' : 'No measurements were recorded for this scan.'}
+              {live && !r?.samplingFailed
+                ? 'The first measurements arrive within a few seconds.'
+                : r?.samplingFailed
+                  ? ''
+                  : run.state === 'Queued'
+                    ? 'The scan has not started yet.'
+                    : !run.startedAt
+                      ? 'THOR was not started for this scan, so nothing was measured.'
+                      : 'No measurements were recorded for this scan.'}
             </p>
           ) : (
             <>

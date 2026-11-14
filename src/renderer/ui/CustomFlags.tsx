@@ -142,7 +142,7 @@ export function CustomFlagsField({ value, onChange, canAsk, again }: { value: st
                     Added
                   </span>
                 ) : (
-                  <Button size="sm" icon={Plus} disabled={unreadable} title={unreadable ? 'Correct the text above first.' : undefined} aria-label={`Add ${text}`} onClick={() => add(s)}>
+                  <Button size="sm" icon={Plus} disabled={unreadable} reason={unreadable ? 'Correct the text above first.' : undefined} aria-label={`Add ${text}`} onClick={() => add(s)}>
                     Add
                   </Button>
                 )}
