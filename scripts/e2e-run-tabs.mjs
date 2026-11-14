@@ -8,7 +8,7 @@
 //  - L-71: after an export, Show in folder.  M-58: a switched-off button with a reason is reachable and says why.
 import fs from 'node:fs'
 import path from 'node:path'
-import { closeApp, FAKE_THOR, go, launch, makeSandbox, setSize, sleep, waitFor } from './e2e-lib.mjs'
+import { closeApp, FAKE_THOR, go, launch, makeSandbox, setSize, showOnVirtualDisplay, sleep, waitFor } from './e2e-lib.mjs'
 import { fixtureFindings, writeFixtureRun } from './triage-fixture.mjs'
 
 if (process.platform === 'win32') {
@@ -60,6 +60,8 @@ const sha = hashed.subject.hashes.sha256
 let ok = false
 const { app, page } = await launch(sb, { env: { FAKE_MS: '60000', FAKE_COMMAND_DELAY: '200' } })
 try {
+  // The path list and the findings list draw what is scrolled into view: a hidden window on xvfb does not always report scrolling.
+  await showOnVirtualDisplay(app, page)
   await setSize(app, 1400, 900)
 
   await section('Scan issues: every affected object (M-36)', async () => {
@@ -72,8 +74,11 @@ try {
     await group.getByRole('button', { name: 'Show all 2,000' }).click()
     const list = group.locator('.issuepaths')
     await list.waitFor({ timeout: 5000 })
-    await list.evaluate((el) => (el.scrollTop = el.scrollHeight))
-    await sleep(300)
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await waitFor(async () => (await list.getByText('/mnt/image/data/file1999.bin').count()) === 1, { timeout: 5000, interval: 100, label: 'the last path' }).catch(() => undefined)
     check((await list.getByText('/mnt/image/data/file1999.bin').count()) === 1, 'Show all lists them all: the last one is there at the end of the list')
     check((await list.locator('[role=listitem]').count()) < 60, 'and only the rows in view are drawn')
     await group.getByRole('button', { name: 'Copy all paths' }).click()
