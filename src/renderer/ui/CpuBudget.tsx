@@ -1,7 +1,7 @@
 import { Check, Cpu, Minus, Plus, TriangleAlert } from 'lucide-react'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { formatThreads, plural } from '../../shared/format'
-import { cpuCeiling, fairShare, oversubscribed } from '../../shared/resources'
+import { cpuCeiling, cpuFloor, fairShare, oversubscribed } from '../../shared/resources'
 import { cleanError } from '../lib/hooks'
 import { runningTotals } from '../lib/resources'
 import { useLab } from '../lib/store'
@@ -36,7 +36,9 @@ export function CpuBudget() {
         const reached = runningTotals(latest.current.runs).connected.length
         setNote({ tone: 'ok', text: reached > 0 ? `Applied to ${plural(reached, 'running scan')}` : 'Saved' })
       } catch (e) {
-        setNote({ tone: 'err', text: cleanError(e) })
+        // Not saved: the field shows the budget that applies, not the one that was refused (audit L-48).
+        setText(String(latest.current.settings.threadBudget))
+        setNote({ tone: 'err', text: `Not changed: ${cleanError(e)}` })
       }
     }, 500)
     return () => window.clearTimeout(t)
@@ -59,6 +61,7 @@ export function CpuBudget() {
   const { running, cpuInUse, fixed } = runningTotals(runs)
   const over = oversubscribed(running.map((r) => r.config.threads), cores)
   const ceiling = cpuCeiling(budget, cores)
+  const floor = cpuFloor(budget, cores)
 
   return (
     <section className="budget" aria-label="CPU budget">
@@ -101,6 +104,11 @@ export function CpuBudget() {
               <span className="status status--warn" role="status">
                 <Ic as={TriangleAlert} />
                 {over.threads} threads are set across {plural(over.scans, 'running scan')}, but this computer has {over.cores} {over.cores === 1 ? 'core' : 'cores'}. The scans share the CPU budget, so each runs slower than it would alone.
+              </span>
+            )}
+            {floor && (
+              <span className="meta">
+                THOR cannot be held below {floor.limit}% of the CPU, so up to {formatThreads(Math.round(floor.cores * 10) / 10)} threads’ worth is used, more than the budget.
               </span>
             )}
             {fixed.length > 0 && (

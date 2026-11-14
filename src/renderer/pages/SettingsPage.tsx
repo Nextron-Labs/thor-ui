@@ -2,6 +2,9 @@ import { notificationSettings } from '../../shared/notifications'
 import { NotificationOptions } from './settings/NotificationOptions'
 import { CircleAlert, CircleArrowUp, CircleCheck, ChevronDown, ChevronRight, ClipboardCopy, ExternalLink, FolderOpen, LoaderCircle, RefreshCw, RotateCcw, Upload, Wrench } from 'lucide-react'
 import { useEffect, useState } from 'react'
+import { leaveTo, setLeaveGuard } from '../lib/router'
+import { useUnsavedWork } from '../lib/unsaved'
+import { ConfirmDialog } from '../ui/Dialog'
 import type { LicenseCapabilities, Settings, UtilAction } from '../../shared/types'
 import { cleanError } from '../lib/hooks'
 import { useLab, useLicenseView } from '../lib/store'
@@ -14,7 +17,7 @@ import { Ic } from '../ui/Ic'
 import { LicenseFirst } from '../ui/LicenseFirst'
 import { DevelopmentOption, DownloadedLine, DownloadOptions, LicenseOriginNote, PortalSetup } from '../ui/PortalSetup'
 import { checkFlagsText } from '../../shared/customFlags'
-import { cpuCeiling } from '../../shared/resources'
+import { cpuCeiling, cpuFloor, MAX_CONCURRENT_SCANS } from '../../shared/resources'
 import { versionWarning } from '../../shared/version'
 import { formatBytes } from '../../shared/format'
 import { useAsync } from '../lib/useAsync'
@@ -30,9 +33,11 @@ const isPositiveInt = (v: string) => /^\d+$/.test(v) && Number(v) >= 1
 
 /** The age of the signature set, and the two ways to refresh it: thor-util update (signatures) and thor-util upgrade (program and signatures). */
 function SignatureUpdate() {
-  const { scanner, runs, util, runUtil } = useLab()
+  const { scanner, runs, util, runUtil, settings, developmentRelease } = useLab()
   const sig = signatureInfo(scanner)
   const [output, setOutput] = useState(false)
+  // Upgrade replaces the program; it is not done on one click next to "Update signatures" (audit L-69).
+  const [confirmUpgrade, setConfirmUpgrade] = useState(false)
   const scanning = runs.some((r) => isActive(r.state))
   const missing = scanner?.utilAvailable === false
   const off = !!util.busy || scanning || missing
@@ -68,8 +73,8 @@ function SignatureUpdate() {
         <Button variant={stale ? 'primary' : 'secondary'} icon={RefreshCw} disabled={off} onClick={() => go('update')}>
           Update signatures
         </Button>
-        <Button icon={CircleArrowUp} disabled={off} onClick={() => go('upgrade')}>
-          Upgrade THOR and signatures
+        <Button icon={CircleArrowUp} disabled={off} onClick={() => setConfirmUpgrade(true)}>
+          Upgrade THOR and signatures…
         </Button>
         {util.busy && (
           <Button variant="ghost" onClick={() => void window.lab.utilCancel()}>
@@ -93,6 +98,23 @@ function SignatureUpdate() {
           <Ic as={LoaderCircle} className="spinner" />
           {util.busy === 'upgrade' ? 'Upgrading' : 'Updating'}… {util.lines.length ? util.lines[util.lines.length - 1] : ''}
         </p>
+      )}
+      {confirmUpgrade && (
+        <ConfirmDialog
+          title="Upgrade THOR?"
+          tone="primary"
+          confirmLabel="Upgrade"
+          cancelLabel="Cancel"
+          onClose={() => setConfirmUpgrade(false)}
+          onConfirm={() => {
+            setConfirmUpgrade(false)
+            go('upgrade')
+          }}
+        >
+          <span className="mono">thor-util upgrade</span> replaces {scanner?.lite ? 'THOR Lite' : 'THOR'} {scanner?.version ?? ''} in <BreakablePath className="mono" value={settings.thorDir} /> with the newest THOR 11 of the{' '}
+          <strong>{developmentRelease ? 'development release' : 'tech preview'}</strong>, and updates the signatures. Licenses, configuration and custom signatures are kept. THOR UI keeps no copy of the
+          program it replaces: to go back, THOR has to be downloaded again.
+        </ConfirmDialog>
       )}
       {util.result && (
         <>
@@ -209,6 +231,14 @@ export function SettingsPage() {
   const [details, setDetails] = useState(false)
   const [licDetails, setLicDetails] = useState(false)
   const [licMsg, setLicMsg] = useState<{ tone: 'success' | 'error' | 'warning'; text: string }>()
+  // Leaving the page with unsaved changes: where to (audit M-24).
+  const [leaving, setLeaving] = useState<string>()
+  // Another results folder is about to be saved: the consequence is said first (audit M-14).
+  const [confirmResults, setConfirmResults] = useState(false)
+  // Another THOR folder while scans are queued: they would start with that THOR (audit L-50).
+  const [confirmThorDir, setConfirmThorDir] = useState<string>()
+  const [saving, setSaving] = useState(false)
+  const [thorMsg, setThorMsg] = useState<string>()
 
   // The license is checked when the scanner starts to work and again when another THOR program takes its place: switching from one
   // working folder to another does not change `ok`, only the program.
@@ -219,24 +249,50 @@ export function SettingsPage() {
 
   const cores = capabilities.cpuCores
   const draftErrors = {
-    maxConcurrent: isPositiveInt(maxConcurrent) ? undefined : 'Enter a whole number of 1 or more',
+    maxConcurrent: isPositiveInt(maxConcurrent) && Number(maxConcurrent) <= MAX_CONCURRENT_SCANS ? undefined : `Enter a whole number from 1 to ${MAX_CONCURRENT_SCANS}`,
     threadBudget: isPositiveInt(threadBudget) && Number(threadBudget) <= cores ? undefined : `Enter a whole number from 1 to ${cores}`
   }
+  // A number is compared as a number: "02" is the 2 that is saved (audit L-69).
+  const sameNumber = (text: string, saved: number) => (isPositiveInt(text) ? Number(text) === saved : text === String(saved))
   // The THOR folder is not part of this: it takes effect when it is chosen (see chooseThorDir), so the license, the signatures and the
   // buttons below always belong to the folder in the field.
-  const dirty =
-    resultsDir !== settings.resultsDir ||
-    maxConcurrent !== String(settings.maxConcurrent) ||
-    threadBudget !== String(settings.threadBudget) ||
-    auditTrail !== settings.auditTrail ||
-    customFlags.trim() !== (settings.customFlags ?? '') ||
-    JSON.stringify(notifications) !== JSON.stringify(notificationSettings(settings.notifications))
+  const changed = [
+    resultsDir !== settings.resultsDir && 'the results folder',
+    auditTrail !== settings.auditTrail && 'the audit trail',
+    JSON.stringify(notifications) !== JSON.stringify(notificationSettings(settings.notifications)) && 'notifications',
+    (!sameNumber(threadBudget, settings.threadBudget) || !sameNumber(maxConcurrent, settings.maxConcurrent)) && 'performance',
+    customFlags.trim() !== (settings.customFlags ?? '') && 'the custom flags'
+  ].filter((c): c is string => !!c)
+  const dirty = changed.length > 0
+  // Unsaved changes hold navigation (the person is asked: Save, Discard, Keep editing), and closing, quitting and reloading ask too.
+  useEffect(() => {
+    setLeaveGuard(dirty ? (to) => (setLeaving(to), false) : undefined)
+    return () => setLeaveGuard(undefined)
+  }, [dirty])
+  useUnsavedWork(dirty ? 'Settings' : undefined)
   const free = useAsync(() => window.lab.freeSpace(resultsDir), [resultsDir])
   // Without lab mode scans run one at a time, whatever the setting says.
   const together = view.oneAtATime ? 1 : Math.max(1, Number(maxConcurrent) || 1)
   const lowSpace = free.data !== undefined && free.data < AUDIT_MAX_BYTES * together
-  // What THOR UI itself refuses in the custom flags blocks saving; THOR's own opinion does not (it can only be had for a saved THOR folder).
-  const invalid = !!draftErrors.maxConcurrent || !!draftErrors.threadBudget || !settings.thorDir || !resultsDir || checkFlagsText(customFlags).problems.length > 0
+  // What blocks saving, in the order of the page, each said in words (audit M-25). What THOR UI itself refuses in the custom flags is
+  // one; THOR's own opinion is not (it can only be had for a saved THOR folder). A missing THOR folder is not: Save does not write it.
+  const flagProblem = checkFlagsText(customFlags).problems[0]
+  const blockers = [
+    !resultsDir && 'choose a results folder',
+    draftErrors.threadBudget && `CPU budget: ${draftErrors.threadBudget.toLowerCase()}`,
+    !view.oneAtATime && draftErrors.maxConcurrent && `Maximum concurrent scans: ${draftErrors.maxConcurrent.toLowerCase()}`,
+    flagProblem && `Custom flags: ${flagProblem}`
+  ].filter((b): b is string => !!b)
+  const invalid = blockers.length > 0
+  /** The first field that is marked invalid gets the keyboard, and is scrolled into view. */
+  const showFirstProblem = () => {
+    const el = document.querySelector<HTMLElement>('.page [aria-invalid="true"]')
+    el?.scrollIntoView({ block: 'center' })
+    el?.focus()
+  }
+  const switchingResults = resultsDir !== settings.resultsDir
+  const busyScans = lab.runs.filter((r) => r.state === 'Queued' || isActive(r.state)).length
+  const queuedScans = lab.runs.filter((r) => r.state === 'Queued').length
 
   const pick = async (title: string, set: (v: string) => void) => {
     const p = await window.lab.pickFolder(title)
@@ -246,26 +302,57 @@ export function SettingsPage() {
    * Another THOR folder is used from the moment it is chosen, as in the set-up dialog. Settings that wait for Save stay as they are, and
    * a license is imported into, and checked in, the folder that the field shows.
    */
-  const chooseThorDir = async () => {
-    const p = await window.lab.pickFolder('Choose the THOR folder')
-    if (!p || p === settings.thorDir) return
+  const applyThorDir = async (p: string) => {
+    setConfirmThorDir(undefined)
     setLicMsg(undefined)
     setSaveError(undefined)
+    setThorMsg(undefined)
     try {
       await lab.saveSettings({ ...settings, thorDir: p })
     } catch (e) {
       setSaveError(cleanError(e))
     }
   }
-  const save = async () => {
+  /** The same folder again is checked again: what was wrong with it may have been put right meanwhile (audit L-50). */
+  const checkThorAgain = async () => {
+    setThorMsg('Checking…')
+    const info = await lab.refreshScanner()
+    if (info.ok) void lab.ensureLicense(true)
+    setThorMsg(info.ok ? `Checked again: ${info.lite ? 'THOR Lite' : 'THOR'} ${info.version ?? ''} starts.` : `Checked again: ${info.error ?? 'THOR does not start.'}`)
+  }
+  const chooseThorDir = async () => {
+    const p = await window.lab.pickFolder('Choose the THOR folder')
+    if (!p) return
+    if (p === settings.thorDir) return void checkThorAgain()
+    // Queued scans start with the THOR of the folder that is set when they start.
+    if (queuedScans > 0) return setConfirmThorDir(p)
+    await applyThorDir(p)
+  }
+  /** Saves; true when it was saved. Another results folder is confirmed first (see confirmResults). */
+  const save = async (confirmed = false): Promise<boolean> => {
     setSaveError(undefined)
+    if (invalid) {
+      showFirstProblem()
+      return false
+    }
+    if (switchingResults && !confirmed) {
+      setConfirmResults(true)
+      return false
+    }
+    setSaving(true)
     try {
       const s: Settings = { thorDir: settings.thorDir, resultsDir, maxConcurrent: Number(maxConcurrent), threadBudget: Number(threadBudget), auditTrail, notifications, customFlags: customFlags.trim() }
       await lab.saveSettings(s)
+      setMaxConcurrent(String(Number(maxConcurrent)))
+      setThreadBudget(String(Number(threadBudget)))
       setSaved(true)
       window.setTimeout(() => setSaved(false), 4000)
+      return true
     } catch (e) {
       setSaveError(cleanError(e))
+      return false
+    } finally {
+      setSaving(false)
     }
   }
   const discard = () => {
@@ -309,6 +396,11 @@ export function SettingsPage() {
                 Choose…
               </Button>
               {settings.thorDir && (
+                <Button variant="ghost" icon={RotateCcw} disabled={!!util.busy} onClick={() => void checkThorAgain()}>
+                  Check folder again
+                </Button>
+              )}
+              {settings.thorDir && (
                 <Button variant="ghost" icon={ExternalLink} onClick={() => window.lab.openThorFolder()}>
                   Open
                 </Button>
@@ -316,6 +408,11 @@ export function SettingsPage() {
             </div>
           )}
         </Field>
+        {thorMsg && (
+          <p className="meta" role="status">
+            {thorMsg}
+          </p>
+        )}
         {scannerReady ? (
           <div>
             {vwarn ? (
@@ -383,8 +480,8 @@ export function SettingsPage() {
           label="Results folder"
           help={
             capabilities.portableDataDir
-              ? `Each scan is saved in its own subfolder here, with THOR’s original log files. Portable mode: settings and results are kept in ${capabilities.portableDataDir}, beside the application.`
-              : 'Each scan is saved in its own subfolder here, together with THOR’s original log files.'
+              ? `Each scan is saved in its own subfolder here, with THOR’s original log files. Portable mode: settings and results are kept in ${capabilities.portableDataDir}, beside the application. The Scans page lists the scans of this folder; another folder takes effect when you save.`
+              : 'Each scan is saved in its own subfolder here, together with THOR’s original log files. The Scans page lists the scans of this folder; another folder takes effect when you save.'
           }
         >
           {(p) => (
@@ -435,10 +532,27 @@ export function SettingsPage() {
         <div className="row2">
           <Field
             label="CPU budget (threads)"
-            help={`Threads all scans may use together. A new scan starts with its share of them (all of them when it runs alone), and running scans share the budget: while scans run, THOR is held to ${isPositiveInt(threadBudget) && Number(threadBudget) <= cores ? cpuCeiling(Number(threadBudget), cores) : 100}% of this computer's CPU. This computer has ${cores} ${cores === 1 ? 'core' : 'cores'}.`}
+            help={(() => {
+              const ok = isPositiveInt(threadBudget) && Number(threadBudget) <= cores
+              const floor = ok ? cpuFloor(Number(threadBudget), cores) : undefined
+              return (
+                `Threads all scans may use together. A new scan starts with its share of them (all of them when it runs alone), and running scans share the budget: while scans run, THOR is held to ${ok ? cpuCeiling(Number(threadBudget), cores) : 100}% of this computer's CPU. This computer has ${cores} ${cores === 1 ? 'core' : 'cores'}.` +
+                // THOR cannot be held lower (audit L-48).
+                (floor ? ` THOR cannot be held below ${floor.limit}%: with this budget it uses up to ${Math.round(floor.cores * 10) / 10} cores, more than ${threadBudget}.` : '')
+              )
+            })()}
             error={draftErrors.threadBudget}
           >
-            {(p) => <input {...p} className="input input--num" inputMode="numeric" value={threadBudget} onChange={(e) => setThreadBudget(e.target.value)} />}
+            {(p) => (
+              <input
+                {...p}
+                className="input input--num"
+                inputMode="numeric"
+                value={threadBudget}
+                onChange={(e) => setThreadBudget(e.target.value)}
+                onBlur={() => isPositiveInt(threadBudget.trim()) && setThreadBudget(String(Number(threadBudget.trim())))}
+              />
+            )}
           </Field>
           {view.oneAtATime ? (
             <Field label="Maximum concurrent scans" title={concurrencyOff} help={<Unavailable>{concurrencyOff} Further scans wait in the queue.</Unavailable>}>
@@ -446,7 +560,16 @@ export function SettingsPage() {
             </Field>
           ) : (
             <Field label="Maximum concurrent scans" help="More scans than this wait in the queue." error={draftErrors.maxConcurrent}>
-              {(p) => <input {...p} className="input input--num" inputMode="numeric" value={maxConcurrent} onChange={(e) => setMaxConcurrent(e.target.value)} />}
+              {(p) => (
+                <input
+                  {...p}
+                  className="input input--num"
+                  inputMode="numeric"
+                  value={maxConcurrent}
+                  onChange={(e) => setMaxConcurrent(e.target.value)}
+                  onBlur={() => isPositiveInt(maxConcurrent.trim()) && setMaxConcurrent(String(Number(maxConcurrent.trim())))}
+                />
+              )}
             </Field>
           )}
         </div>
@@ -576,6 +699,18 @@ export function SettingsPage() {
               <Ic as={CircleAlert} />
               {saveError}
             </span>
+          ) : saving && switchingResults ? (
+            <span className="status status--busy formactions__msg" role="status">
+              <Ic as={LoaderCircle} className="spinner" />
+              Reading the scans in the new results folder
+              {lab.restoreProgress && lab.restoreProgress.total > 0 ? ` (${lab.restoreProgress.done} of ${lab.restoreProgress.total})` : ''}…
+            </span>
+          ) : dirty && invalid ? (
+            <span className="status status--err formactions__msg">
+              <Ic as={CircleAlert} />
+              Not saved yet: {blockers[0]}
+              {blockers.length > 1 ? ` (and ${blockers.length - 1} more)` : ''}.
+            </span>
           ) : dirty ? (
             <span className="formactions__msg">You have unsaved changes.</span>
           ) : (
@@ -586,13 +721,81 @@ export function SettingsPage() {
           )}
           {dirty && (
             <>
-              <Button onClick={discard}>Discard</Button>
-              <Button variant="primary" disabled={invalid} onClick={save}>
+              <Button disabled={saving} onClick={discard}>
+                Discard
+              </Button>
+              {/* Not switched off when something is invalid: a click shows what (audit M-25). */}
+              <Button variant="primary" loading={saving} onClick={() => void save()}>
                 Save changes
               </Button>
             </>
           )}
         </div>
+      )}
+      {leaving && (
+        <ConfirmDialog
+          title="Leave Settings without saving?"
+          tone="primary"
+          cancelLabel="Keep editing"
+          alt={{
+            label: 'Discard changes',
+            onClick: () => {
+              discard()
+              leaveTo(leaving)
+            }
+          }}
+          confirmLabel="Save and leave"
+          confirmDisabled={invalid}
+          onClose={() => setLeaving(undefined)}
+          onConfirm={async () => {
+            const to = leaving
+            setLeaving(undefined)
+            // Another results folder asks first; the page stays until that is answered and saved.
+            if (await save()) leaveTo(to)
+          }}
+        >
+          Your changes to {changed.join(', ')} are not saved yet.
+          {invalid ? ` They cannot be saved as they are: ${blockers[0]}.` : ''}
+        </ConfirmDialog>
+      )}
+      {confirmResults && (
+        <ConfirmDialog
+          title="Use another results folder?"
+          tone="primary"
+          cancelLabel="Cancel"
+          confirmLabel="Use this folder"
+          confirmDisabled={busyScans > 0}
+          onClose={() => setConfirmResults(false)}
+          onConfirm={() => {
+            setConfirmResults(false)
+            void save(true)
+          }}
+        >
+          {busyScans > 0 ? (
+            <>
+              {busyScans === 1 ? 'A scan is' : `${busyScans} scans are`} queued or running in the current results folder. The results folder can be changed when {busyScans === 1 ? 'it has' : 'they have'} finished
+              or {busyScans === 1 ? 'was' : 'were'} cancelled.
+            </>
+          ) : (
+            <>
+              The Scans page then lists the scans in <BreakablePath className="mono" value={resultsDir} />, and new scans are saved there. The {lab.runs.length === 1 ? 'scan' : `${lab.runs.length} scans`} listed now stay in{' '}
+              <BreakablePath className="mono" value={settings.resultsDir} /> on disk; they are listed again when you choose that folder again.
+            </>
+          )}
+        </ConfirmDialog>
+      )}
+      {confirmThorDir && (
+        <ConfirmDialog
+          title="Use another THOR folder?"
+          tone="primary"
+          cancelLabel="Cancel"
+          confirmLabel="Use this folder"
+          onClose={() => setConfirmThorDir(undefined)}
+          onConfirm={() => void applyThorDir(confirmThorDir)}
+        >
+          {queuedScans === 1 ? 'A scan is' : `${queuedScans} scans are`} queued. {queuedScans === 1 ? 'It starts' : 'They start'} with THOR from <BreakablePath className="mono" value={confirmThorDir} />, with that folder’s
+          license and signatures.
+        </ConfirmDialog>
       )}
     </div>
   )

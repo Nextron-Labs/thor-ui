@@ -76,7 +76,11 @@ try {
   const error = page.locator('.field__error', { hasText: '--threads is not accepted here' })
   await error.waitFor()
   check(/Performance/.test(await error.innerText()), 'a flag THOR UI sets itself is refused at once, and the message says where to set it')
-  check((await page.getByRole('button', { name: 'Save changes' }).isDisabled()) === true, 'and cannot be saved')
+  // Save is not switched off (audit M-25): the bar says what keeps it from saving, and a click leads to the field and saves nothing.
+  const savedBefore = await page.evaluate(() => window.lab.getSettings().then((s) => s.customFlags ?? ''))
+  check(/Not saved yet: Custom flags: --threads is not accepted here/.test(await page.locator('.savebar').innerText()), 'and cannot be saved: the bar says why')
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  check((await page.evaluate(() => window.lab.getSettings().then((s) => s.customFlags ?? ''))) === savedBefore && (await flagsField(page).evaluate((el) => document.activeElement === el)), 'Save leads to the field and saves nothing')
   check((await page.getByText('THOR accepts these flags.').count()) === 0, 'THOR is not asked about flags that are refused anyway')
   await flagsField(page).fill('--vt-key abc --json x.jsonl')
   await page.locator('.field__error', { hasText: '--json is not accepted here' }).waitFor()

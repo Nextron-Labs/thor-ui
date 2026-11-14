@@ -1351,6 +1351,32 @@ export class RunManager extends EventEmitter {
     return { ok: true }
   }
 
+  /** Scans that are queued or under way: while there are any, the results folder stays as it is (see reload). */
+  busyCount(): number {
+    return [...this.runs.values()].filter((h) => h.summary.state === 'Queued' || ACTIVE.includes(h.summary.state)).length
+  }
+
+  /**
+   * Another results folder: the list is read again from `dirs`, the scan folders found there (audit M-14). It used to stay as it was until
+   * the next start, which then dropped every earlier scan without a word. Refused while scans are queued or under way: a queued scan would
+   * start in the old folder, a running one would vanish from the list. The scans of the old folder stay on disk and are listed again when
+   * that folder is chosen again.
+   */
+  async reload(dirs: string[], onProgress?: (done: number, total: number) => void) {
+    const busy = this.busyCount()
+    if (busy) throw new Error(`${busy === 1 ? 'A scan is' : `${busy} scans are`} queued or running. The results folder can be changed when ${busy === 1 ? 'it has' : 'they have'} finished or ${busy === 1 ? 'was' : 'were'} cancelled.`)
+    for (const h of this.runs.values()) {
+      if (h.timer) clearInterval(h.timer)
+      h.watcher?.close()
+    }
+    this.runs.clear()
+    this.unreadableScans = []
+    this.queue = []
+    this.dirty.clear()
+    this.records.clear()
+    await this.restore(dirs, onProgress)
+  }
+
   /** Drops a scan whose folder has been deleted. Nothing of it is written afterwards. */
   forget(id: string) {
     const h = this.runs.get(id)
