@@ -167,6 +167,18 @@
 .input[readonly]:hover {
   border-color: var(--line-strong);
 }
+/* Switched off: plainly nothing to type into (the help of the field says why). */
+.input:disabled,
+.select:disabled,
+.textarea:disabled,
+.input:disabled:hover,
+.select:disabled:hover,
+.textarea:disabled:hover {
+  background: transparent;
+  border-color: var(--line-strong);
+  color: var(--text-3);
+  cursor: not-allowed;
+}
 .input--mono {
   font-family: var(--font-mono);
   font-size: 13px;

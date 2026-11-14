@@ -19,7 +19,7 @@ export interface ExampleInfo {
 export const SUBDIRECTORY_LIMIT = 10000
 
 export const EXAMPLES: ExampleInfo[] = [
-  { key: 'subdirectories', name: 'Scan every subdirectory', description: 'One scan for each folder below a directory (up to 10,000), named after the folder. Starts on all of them without asking. Works as it is.' },
+  { key: 'subdirectories', name: 'Scan every subdirectory', description: 'One scan for each folder below a directory (up to 10,000), named after the folder, and one for the files directly in the directory. With a higher depth every file is still scanned once. Starts on all of them without asking. Works as it is.' },
   { key: 'images', name: 'Process disk images', description: 'Finds images, makes each readable with your command, scans it, publishes the report and releases the image. Replace the two example commands.' },
   { key: 'remote', name: 'Scan remote file systems', description: 'Connects to each host of a list with your command, scans the share and disconnects. Replace the two example commands.' }
 ]
@@ -210,13 +210,15 @@ export function exampleDefinition(key: ExampleInfo['key'], platform: string): Wo
     def.parameters = [{ name: 'folder', label: 'Directory with one folder per system', type: 'path', required: true }]
     // A case directory can hold thousands of system folders: the run starts on all of them without a list to tick, and both limits are well
     // above that. The choice is still one checkbox away in For each, for a directory where only some folders are meant.
+    // Find folders splits the directory, so a higher depth never scans a file twice or leaves one out: item.evidence is the folder, or the
+    // folder with :NOWALK for the files directly in a folder above the depth (and in the directory itself).
     const loop: ForEachNode = {
-      kind: 'for-each', id: newId(), key: 'folder', title: 'For each folder', collection: '{{ steps.folders.folders }}', labelField: 'name', maxActive: 1, maxItems: SUBDIRECTORY_LIMIT, confirmItems: false,
-      steps: [{ id: newId(), key: 'scan', kind: 'thor-scan', title: 'Scan the folder', config: { scan: { ...emptyScanForm(), host: '{{ item.name }}', roots: ['{{ item.path }}'] }, incompleteCoverage: 'warn' }, retry: { count: 0, delaySec: 10 }, onFailure: 'skip-item' } as Step],
+      kind: 'for-each', id: newId(), key: 'folder', title: 'For each folder', collection: '{{ steps.folders.folders }}', labelField: 'label', maxActive: 1, maxItems: SUBDIRECTORY_LIMIT, confirmItems: false,
+      steps: [{ id: newId(), key: 'scan', kind: 'thor-scan', title: 'Scan the folder', config: { scan: { ...emptyScanForm(), host: '{{ item.name }}', roots: ['{{ item.evidence }}'] }, incompleteCoverage: 'warn' }, retry: { count: 0, delaySec: 10 }, onFailure: 'skip-item' } as Step],
       cleanup: []
     }
     def.steps = [
-      { id: newId(), key: 'folders', kind: 'find-folders', title: 'Find the folders', config: { directory: '{{ params.folder }}', include: ['*'], exclude: [], depth: 1, hidden: false, limit: SUBDIRECTORY_LIMIT }, retry: { count: 0, delaySec: 10 }, onFailure: 'stop' } as Step,
+      { id: newId(), key: 'folders', kind: 'find-folders', title: 'Find the folders', config: { directory: '{{ params.folder }}', include: ['*'], exclude: [], depth: 1, split: true, hidden: false, limit: SUBDIRECTORY_LIMIT }, retry: { count: 0, delaySec: 10 }, onFailure: 'stop' } as Step,
       loop
     ]
     return def

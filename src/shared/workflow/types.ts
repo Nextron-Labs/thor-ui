@@ -72,6 +72,11 @@ export interface FindFoldersConfig {
   exclude: string[]
   /** 1: the immediate subdirectories only. */
   depth: number
+  /**
+   * Divide the directory at the depth so that every file below it is in exactly one result (the patterns to include do not apply): the
+   * folders at the depth, shallower folders without subdirectories, and the folders above the depth with only their own files.
+   */
+  split?: boolean
   hidden: boolean
   limit: number
 }

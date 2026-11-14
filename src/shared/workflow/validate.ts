@@ -116,7 +116,7 @@ function validateConfig(def: WorkflowDefinition, p: Placed, err: Report, warn: R
     case 'find-folders': {
       const c = s.config
       if (!c.directory.trim()) err('Enter the directory to look in.', s.id, 'directory')
-      if (!c.include.length) err('Enter at least one name pattern, such as * for everything.', s.id, 'include')
+      if (!c.include.length && !(s.kind === 'find-folders' && s.config.split)) err('Enter at least one name pattern, such as * for everything.', s.id, 'include')
       if (!(Number.isInteger(c.limit) && c.limit >= 1 && c.limit <= 100000)) err('Most matches: use a whole number from 1 to 100,000.', s.id, 'limit')
       if (s.kind === 'find-folders' && !(Number.isInteger(s.config.depth) && s.config.depth >= 1 && s.config.depth <= 32)) err('Depth: use a whole number from 1 to 32.', s.id, 'depth')
       break

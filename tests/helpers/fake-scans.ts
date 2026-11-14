@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { PreparedScan } from '../../src/main/scanPrepare'
+import { parseRoot } from '../../src/shared/scanForm'
 import type { ScanService } from '../../src/main/workflows/engine'
 import type { IssueRow, RunConfig, RunState, RunSummary, ScanDraft, ScanOrigin } from '../../src/shared/types'
 
@@ -34,13 +35,15 @@ export class FakeScans implements ScanService {
   async prepare(draft: ScanDraft, origin: ScanOrigin): Promise<PreparedScan> {
     const id = crypto.randomBytes(4).toString('hex')
     const reply = this.prepareReplies.shift() ?? {}
-    const missing = draft.roots.filter((r) => !fs.existsSync(r)).map((r) => ({ field: 'roots' as const, message: `Source unavailable: ${r}.` }))
+    // Like prepareScan: THOR's :NOWALK suffix is kept apart from the directory, which has to exist.
+    const roots = draft.roots.map(parseRoot)
+    const missing = roots.filter((r) => !fs.existsSync(r.path)).map((r) => ({ field: 'roots' as const, message: `Source unavailable: ${r.path}.` }))
     const config: RunConfig = {
       id,
       mode: 'lab',
       evidenceLabel: draft.sourceHostname,
       sourceHostname: draft.sourceHostname,
-      roots: draft.roots.map((p) => ({ path: p })),
+      roots,
       mappings: draft.mappings,
       targetOs: draft.targetOs,
       threads: 1,

@@ -3,6 +3,7 @@ import path from 'node:path'
 import { checkFlagsText, takeFileSizeLimit, thorSaid } from '../shared/customFlags'
 import { excludeIssues } from '../shared/excludes'
 import { rewritesHostname } from '../shared/mode'
+import { parseRoot } from '../shared/scanForm'
 import { clampThreads } from '../shared/resources'
 import type { RunConfig, ScanDraft, ScanOrigin, Settings, ValidationIssue } from '../shared/types'
 import { resolveReal } from './paths'
@@ -27,7 +28,8 @@ export interface PreparedScan {
  * form and workflow scan steps both go through here, so a workflow scan is held to the same rules as any other.
  */
 export async function prepareScan(draft: ScanDraft, settings: Settings, opts: { origin?: ScanOrigin } = {}): Promise<PreparedScan> {
-  const roots = draft.roots.map((p) => ({ path: p }))
+  // THOR's :NOWALK suffix (only the files directly in a directory) is kept apart from the path, which the checks below look at.
+  const roots = draft.roots.map(parseRoot)
   const id = crypto.randomBytes(4).toString('hex')
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
   const safeHost = draft.sourceHostname.replace(/[^\w.-]+/g, '_').slice(0, 40) || 'evidence'

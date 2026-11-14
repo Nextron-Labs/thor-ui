@@ -1,6 +1,7 @@
 import { hasHidden, hiddenObjectNote, visibleJson, visibleText } from '../shared/evidenceText'
 import { formatBytes, plural } from '../shared/format'
 import { issueSentence } from '../shared/findingIssues'
+import { WITHOUT_SUBFOLDERS } from '../shared/scanForm'
 import { describeSizeLimit } from '../shared/sizelimit'
 import type { AnalystNote, FindingRow, IssueRow, RunSummary, Severity } from '../shared/types'
 import { buildDetail, buildReason } from './detail'
@@ -159,7 +160,7 @@ function scanContext(h: Handover): string {
     </div>
     <section class="context-block"><h3>Evidence sources</h3><ul class="source-list">${c.roots.map(root => {
       const health = s.sourceHealth?.find(source => source.path === root.path)
-      return `<li><div class="mono">${esc(root.path)}</div>${health ? `<p class="meta">Last check: ${esc(label(health.status))} · ${esc(date(health.checkedAt))}${health.detail ? `<br>${esc(health.detail)}` : ''}</p>` : ''}</li>`
+      return `<li><div class="mono">${esc(root.path)}</div>${root.withoutSubfolders ? `<p class="meta">${esc(WITHOUT_SUBFOLDERS)}.</p>` : ''}${health ? `<p class="meta">Last check: ${esc(label(health.status))} · ${esc(date(health.checkedAt))}${health.detail ? `<br>${esc(health.detail)}` : ''}</p>` : ''}</li>`
     }).join('')}</ul></section>
     ${c.mappings.length ? `<section class="context-block"><h3>Original-location mappings</h3><dl class="facts mappings">${c.mappings.map(m => kv(m.current, m.original, true)).join('')}</dl></section>` : ''}
     <section class="context-block"><h3>Excluded paths</h3>${c.excludePaths.length ? textList(c.excludePaths) : '<p class="meta">No path exclusions configured.</p>'}</section>

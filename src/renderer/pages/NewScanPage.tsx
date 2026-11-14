@@ -1,7 +1,7 @@
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, CircleAlert, Eraser, FolderOpen, Plus, Wrench, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { takeFileSizeLimit } from '../../shared/customFlags'
-import { hasAdvancedValues, isEmptyForm, scanFormToDraft, type ScanForm } from '../../shared/scanForm'
+import { hasAdvancedValues, isEmptyForm, parseRoot, scanFormToDraft, type ScanForm } from '../../shared/scanForm'
 import { DEEP_FILE_SIZE_LIMIT, SIZE_LIMIT_HELP } from '../../shared/sizelimit'
 import type { PathMapping, ScanDraft, TargetOs, ValidationIssue } from '../../shared/types'
 import { unavailableReason } from '../../shared/mode'
@@ -182,7 +182,8 @@ export function NewScanPage() {
   // What the main process refused that has no place of its own on the form (the license, thor-util at work), and why Start failed.
   const refused = [...(startError ? [startError] : []), ...bannerIssues(issues, { mappings: view.pathRemap }).map((i) => i.message)]
   const problemCount = issues.length + (threadsOk ? 0 : 1) + (startError ? 1 : 0)
-  const rootsForMap = roots.map((r) => r.trim()).filter(Boolean)
+  // The directories themselves, without THOR's :NOWALK suffix, which is not part of a location.
+  const rootsForMap = roots.map((r) => parseRoot(r).path).filter(Boolean)
 
   return (
     <div className="page page--form">
