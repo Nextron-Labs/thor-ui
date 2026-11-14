@@ -296,7 +296,7 @@ A file that cannot be read is set aside (`….damaged-<time>`) and reported, nev
 
 **New from example** offers the three scenarios the feature was made for:
 
-- **Scan every subdirectory**: Find folders, then a scan of each folder named after it. It works as it is.
+- **Scan every subdirectory**: Find folders, then a scan of each folder named after it. It works as it is. A case directory can hold thousands of system folders, so it starts on all of them without a list to tick, and takes up to 10,000 (*Most matches* of Find folders, *Most items* of the For each). To pick the folders first, tick *Let me choose the items before they are processed* in the For each.
 - **Process disk images**: Find files, then for each image *Make the image readable*, a scan of what that command reports, *Publish the report*, and *Release the image* in cleanup.
 - **Scan remote file systems**: a host table and credentials (a secret), then for each host *Connect*, a scan of the share, and *Disconnect* in cleanup.
 

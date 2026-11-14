@@ -6,6 +6,7 @@ import { WorkflowEngine } from '../src/main/workflows/engine'
 import { runScript } from '../src/main/workflows/exec'
 import { detectShells } from '../src/main/workflows/exec'
 import { WorkflowStore } from '../src/main/workflows/store'
+import { exampleDefinition } from '../src/shared/workflow/examples'
 import { isTerminal, itemCounts, loopOf, outstanding } from '../src/shared/workflow/status'
 import type { ForEachNode, ItemRun, RunStatus, StepExec, WorkflowDefinition, WorkflowRun } from '../src/shared/workflow/types'
 import { FakeScans } from './helpers/fake-scans'
@@ -480,6 +481,19 @@ describe.skipIf(process.platform === 'win32')('workflow runs', () => {
     scans.fallback = { state: 'Completed', ms: 20 }
     await settle(id)
     expect(itemsOf(id).map((i) => i.status)).toEqual(['skipped', 'completed'])
+  })
+
+  it('starts the subdirectory example as it ships on more than 1,000 folders without asking which', async () => {
+    const names = Array.from({ length: 1200 }, (_, n) => `HOST${String(n).padStart(4, '0')}`)
+    const def = exampleDefinition('subdirectories', process.platform)
+    const id = start(def, { folder: folders(...names) })
+    await until(() => scans.enqueued.length > 0, 8000, 'the first scan')
+    expect(loopOf(runOf(id))).toMatchObject({ status: 'running' })
+    expect(itemsOf(id)).toHaveLength(1200)
+    expect(outstanding(runOf(id)).map((o) => o.kind)).not.toContain('choose-items')
+    expect(scans.enqueued[0].sourceHostname).toBe('HOST0000')
+    engine.stop(id)
+    await settle(id)
   })
 
   it('lets the person choose the items before any is processed, and records the choice', async () => {

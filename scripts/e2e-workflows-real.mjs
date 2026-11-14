@@ -40,7 +40,7 @@ try {
   await page.evaluate(() => window.lab.thorInfo(true, true))
   // ---- Subdirectories, the example as it is ----
   const sub = await page.evaluate(() => window.lab.workflowFromExample('subdirectories'))
-  sub.steps[1].confirmItems = false
+  check(sub.steps[1].confirmItems === false, 'the subdirectory example starts on every folder without a list to tick')
   // Two folders at a time: each scan starts with half the CPU budget of 4 threads.
   sub.steps[1].maxActive = 2
   const saved = await page.evaluate((d) => window.lab.saveWorkflow(d), sub)
