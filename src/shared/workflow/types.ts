@@ -436,6 +436,8 @@ export interface RunListEntry {
   warnings?: number
   scanIds: string[]
   outstanding: number
+  /** Open actions about cleanup (failed, could not run, end not known, a work folder left): an ended run says so beside its status (audit L-57). */
+  cleanupOutstanding?: number
   /** It waits for the person to choose the items of its loop: a planned stop, not a failure. */
   choosing?: boolean
 }

@@ -150,6 +150,8 @@ export interface RunManagerOptions {
 
 export class RunManager extends EventEmitter {
   private runs = new Map<string, Handle>()
+  /** THOR UI is closing: no scan starts any more (audit M-44: one started after "Cancel scans and exit" kept it open). */
+  private closing = false
   /** Scan folders found at the start whose run.json could not be used, with the reason. They are listed, never written to. */
   private unreadableScans: UnreadableScan[] = []
   private queue: string[] = []
@@ -462,6 +464,7 @@ export class RunManager extends EventEmitter {
   }
 
   enqueue(cfg: RunConfig): RunSummary {
+    if (this.closing) throw new Error('THOR UI is closing: no new scan starts.')
     buildArgs(cfg) // throws on invalid scope before anything is created
     // Ids are random; one that is taken (a one in four billion coincidence) would hide the other scan.
     if (this.runs.has(cfg.id)) throw new Error('A scan with the same id exists already. Start the scan again.')
@@ -1276,8 +1279,26 @@ export class RunManager extends EventEmitter {
     }, 15_000)
   }
 
-  cancelAll() {
+  /** Cancels every scan, queued or running. With `closing`, THOR UI is on its way out and no scan starts afterwards. */
+  cancelAll(closing = false) {
+    if (closing) this.closing = true
     for (const id of this.runs.keys()) this.cancel(id)
+  }
+
+  /**
+   * Ends every THOR process of this application at once (Exit now, while scans were still being cancelled): the steps that would have
+   * escalated later do not happen once the application is gone.
+   */
+  killAll() {
+    for (const h of this.runs.values()) {
+      const child = h.child
+      if (!child || child.exitCode !== null || child.signalCode !== null) continue
+      try {
+        child.kill(process.platform === 'win32' ? undefined : 'SIGKILL')
+      } catch {
+        /* it has ended */
+      }
+    }
   }
 
   // ---- Archiving and deleting scans that have ended ----

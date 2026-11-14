@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight, CircleAlert, CirclePause, CirclePlay, Extern
 import { useMemo, useState } from 'react'
 import { formatDuration, formatShortDateTime, plural } from '../../shared/format'
 import { collectionsFor } from '../../shared/workflow/scope'
-import { execWarnings, itemCounts, itemWarnings, loopOf, runWarnings, scanIdsOf, type Outstanding } from '../../shared/workflow/status'
+import { execWarnings, itemCounts, itemWarnings, loopOf, onlyCleanupLeft, runWarnings, scanIdsOf, type Outstanding } from '../../shared/workflow/status'
 import { placedSteps, STEP_TYPES } from '../../shared/workflow/steps'
 import { isLoopExec, type Attempt, type CleanupStep, type ExecTarget, type ForEachNode, type ItemRun, type RetryPlan, type Step, type StepExec, type WorkflowDefinition, type WorkflowRun } from '../../shared/workflow/types'
 import { useNow } from '../lib/hooks'
@@ -155,7 +155,7 @@ function AttemptView({ runId, attempt, step }: { runId: string; attempt: Attempt
   )
 }
 
-function StepBlock({ run, exec, step, item, marker }: { run: WorkflowRun; exec: StepExec; step: Step | CleanupStep; item?: ItemRun; marker: string }) {
+function StepBlock({ run, exec, step, item, marker, onEnd }: { run: WorkflowRun; exec: StepExec; step: Step | CleanupStep; item?: ItemRun; marker: string; onEnd?: () => void }) {
   // A step that succeeded with warnings (a scan with incomplete coverage, places a search could not read) is open, and says so in its header
   // (audit M-40: it was folded away under "Succeeded").
   const warnings = execWarnings(exec)
@@ -177,6 +177,15 @@ function StepBlock({ run, exec, step, item, marker }: { run: WorkflowRun; exec: 
         {last?.durationMs !== undefined && <span className="meta num">{formatDuration(last.durationMs)}</span>}
       </button>
       {exec.reason && <p className={`wf-exec__reason ${exec.status === 'failed' || exec.status === 'blocked' ? 'status--err' : exec.status === 'uncertain' ? 'status--warn' : 'meta'}`}>{exec.reason}</p>}
+      {/* Stop does not end cleanup, so a cleanup command that hangs is ended here, on its own (audit M-44). */}
+      {onEnd && 'when' in step && step.kind === 'command' && exec.status === 'running' && (
+        <div className="wf-exec__end">
+          <Button size="sm" variant="dangerOutline" icon={OctagonX} onClick={onEnd}>
+            End this command
+          </Button>
+          <span className="meta">Stop does not end cleanup. End it if it hangs, such as an unmount of a share that is gone.</span>
+        </div>
+      )}
       {exec.effect && (
         <p className="meta wf-exec__reason">
           {exec.effect.handled
@@ -378,6 +387,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
   const { runs, settings } = useLab()
   const [message, setMessage] = useState<string>()
   const [confirmStop, setConfirmStop] = useState(false)
+  const [ending, setEnding] = useState<{ target: ExecTarget; title: string } | null>(null)
   const [retry, setRetry] = useState<{ target: ExecTarget; title: string; cleanup: boolean; plan?: RetryPlan } | null>(null)
   const [secretsNeeded, setSecretsNeeded] = useState<{ names: string[]; confirm: string; then: (s: Record<string, string>) => Promise<unknown> } | null>(null)
   const [secretValues, setSecretValues] = useState<Record<string, string>>({})
@@ -412,14 +422,16 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
   const counts = itemCounts(run)
   const warned = runWarnings(run)
   const scanCount = scanIdsOf(run).length
-  const active = isRunActive(run.status)
-  const ended = !!run.endedAt && !active
   const elapsed = (run.endedAt ? Date.parse(run.endedAt) : now) - Date.parse(run.createdAt)
+  const cleanupOnly = onlyCleanupLeft(run)
+  const cleanupRunning = [...run.cleanup, ...(loop?.items ?? []).flatMap((i) => i.cleanup)].some((e) => e.status === 'running')
+  /** End this command, for a cleanup step that runs. */
+  const endOf = (stepId: string, title: string, i?: ItemRun) => () => setEnding({ target: { stepId, ...(i ? { item: i.index } : {}) }, title: i ? `${title} (${i.label})` : title })
   const pendingNote =
     run.status === 'pausing'
       ? `Pausing: ${counts?.active ? `waiting for ${plural(counts.active, 'active item')} to finish, including cleanup` : 'after the current step'}. No new item starts.`
       : run.status === 'stopping'
-        ? 'Stopping: commands are being ended and scans cancelled; cleanup runs once they have.'
+        ? `Stopping: commands are being ended and scans cancelled; cleanup runs once they have.${cleanupRunning ? ' A cleanup command that does not end can be ended in its step with End this command.' : ''}`
         : run.status === 'stopped' && run.control.stop?.reason !== 'policy'
           ? `${run.control.stop?.reason === 'app-quit' ? 'Stopped when THOR UI was closed.' : 'You stopped this run.'} Its steps are not run again: start the workflow again to process the items.`
           : undefined
@@ -477,14 +489,15 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
       </nav>
       <div className="runhead__title">
         <h1 className="h1">{def.name}</h1>
-        <RunStatusBadge status={run.status} choosing={loop?.status === 'choosing'} />
+        <RunStatusBadge status={run.status} choosing={loop?.status === 'choosing'} cleanup={view.outstanding.filter((o) => o.cleanup).length} />
         <div className="runhead__actions">
-          {(run.status === 'running' || run.status === 'needs-attention') && !run.control.pause && (
+          {/* Not on a run that has ended, nor while only its cleanup is left: cleanup is not paused or stopped by these (audit L-57). */}
+          {!run.endedAt && !cleanupOnly && (run.status === 'running' || run.status === 'needs-attention') && !run.control.pause && (
             <Button icon={CirclePause} onClick={() => void act(() => window.lab.pauseWorkflowRun(run.id))}>
               Pause
             </Button>
           )}
-          {(run.status === 'paused' || run.status === 'pausing' || run.status === 'interrupted' || (run.status === 'needs-attention' && run.control.pause?.reason === 'user')) && (
+          {!run.endedAt && (run.status === 'paused' || run.status === 'pausing' || run.status === 'interrupted' || (run.status === 'needs-attention' && run.control.pause?.reason === 'user')) && (
             <Button
               variant="primary"
               icon={CirclePlay}
@@ -498,7 +511,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
               {run.status === 'interrupted' ? 'Continue' : run.status === 'pausing' ? 'Keep running' : 'Resume'}
             </Button>
           )}
-          {!ended && run.status !== 'stopping' && (
+          {!run.endedAt && !cleanupOnly && run.status !== 'stopping' && (
             <Button variant="dangerOutline" icon={OctagonX} onClick={() => setConfirmStop(true)}>
               Stop
             </Button>
@@ -606,7 +619,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
                           <StepBlock key={e.stepId} run={run} exec={e} step={loopNode.steps[n]} item={i} marker="Each item" />
                         ))}
                         {i.cleanup.map((e, n) => (
-                          <StepBlock key={e.stepId} run={run} exec={e} step={loopNode.cleanup[n]} item={i} marker="Item cleanup" />
+                          <StepBlock key={e.stepId} run={run} exec={e} step={loopNode.cleanup[n]} item={i} marker="Item cleanup" onEnd={endOf(e.stepId, loopNode.cleanup[n].title, i)} />
                         ))}
                       </ol>
                       {i.history.length > 0 && (
@@ -654,7 +667,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
           </h2>
           <ol className="wf-execs">
             {run.cleanup.map((e, n) => (
-              <StepBlock key={e.stepId} run={run} exec={e} step={def.cleanup[n]} marker="Cleanup" />
+              <StepBlock key={e.stepId} run={run} exec={e} step={def.cleanup[n]} marker="Cleanup" onEnd={endOf(e.stepId, def.cleanup[n].title)} />
             ))}
           </ol>
         </section>
@@ -706,6 +719,21 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
           {run.status === 'interrupted'
             ? 'No new item starts and queued work is dropped. Commands that were running before THOR UI closed cannot be ended from here: the cleanup steps that depend on them wait until you have checked them. The other cleanup steps that apply run. Nothing is undone beyond what those steps do.'
             : 'No new item starts. Running commands are ended and running scans are cancelled (what they found so far is kept). Then the cleanup steps that apply run. Nothing is undone beyond what those steps do.'}
+        </ConfirmDialog>
+      )}
+      {ending && (
+        <ConfirmDialog
+          title={`End “${ending.title}”?`}
+          confirmLabel="End the command"
+          cancelLabel="Let it run"
+          onClose={() => setEnding(null)}
+          onConfirm={() => {
+            const t = ending.target
+            setEnding(null)
+            void act(() => window.lab.endWorkflowCommand(run.id, t))
+          }}
+        >
+          The command and everything it started are ended. The cleanup step then counts as failed: what it should have undone may still be in place (an attached image, a connection). It stays in the open actions, with Retry cleanup and Mark as handled.
         </ConfirmDialog>
       )}
       {retry && (

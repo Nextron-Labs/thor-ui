@@ -1,7 +1,8 @@
-import { ChevronRight, CircleCheck, CircleX, Copy, Download, FileUp, Pencil, Play, Plus, Trash2, Workflow, X } from 'lucide-react'
+import { ChevronRight, CircleAlert, CircleCheck, CircleX, Copy, Download, FileUp, Pencil, Play, Plus, Trash2, Workflow, X } from 'lucide-react'
 import { useCallback, useEffect, useState } from 'react'
 import { formatShortDateTime, plural } from '../../shared/format'
 import type { ExampleInfo } from '../../shared/workflow/examples'
+import { isTerminal } from '../../shared/workflow/status'
 import type { RunListEntry, WorkflowDefinition, WorkflowListEntry } from '../../shared/workflow/types'
 import { errorsOf, validateDefinition } from '../../shared/workflow/validate'
 import { cleanError } from '../lib/hooks'
@@ -15,9 +16,13 @@ import { EmptyState } from '../ui/EmptyState'
 import { Ic } from '../ui/Ic'
 import { StartDialog } from './workflow/StartDialog'
 
-/** A run that waits for its items to be chosen says so: it is a planned stop, not something that went wrong. */
-export function RunStatusBadge({ status, choosing }: { status: RunListEntry['status']; choosing?: boolean }) {
-  const s = choosing && status === 'needs-attention' ? CHOOSING : RUN_STATUS[status]
+/**
+ * A run that waits for its items to be chosen says so: it is a planned stop, not something that went wrong. An ended run with cleanup that
+ * failed or could not run says that too: a green "Completed" read as if nothing was left behind (audit L-57).
+ */
+export function RunStatusBadge({ status, choosing, cleanup }: { status: RunListEntry['status']; choosing?: boolean; cleanup?: number }) {
+  const look = choosing && status === 'needs-attention' ? CHOOSING : RUN_STATUS[status]
+  const s = cleanup && isTerminal(status) ? { ...look, label: `${look.label}, cleanup outstanding`, ...(look.tone === 'alert' ? {} : { tone: 'warning', icon: CircleAlert }) } : look
   return (
     <span className={`badge ${s.tone ? `badge--${s.tone}` : ''}`}>
       <Ic as={s.icon} size={14} className={s.spin ? 'spinner' : ''} />
@@ -181,7 +186,11 @@ export function WorkflowsPage() {
               </tr>
             </thead>
             <tbody>
-              {entries.map(({ definition: d, lastRun }) => {
+              {entries.map(({ definition: d, lastRun: listed }) => {
+                // From the runs as they are now: the list of workflows is read again only when a run starts or goes (audit L-57: the badge said
+                // "Running" for a run that had ended).
+                const current = runs.find((r) => r.workflowId === d.id)
+                const lastRun = current ?? listed
                 const loop = d.steps.find((n) => n.kind === 'for-each')
                 const count = d.steps.reduce((n, s) => n + (s.kind === 'for-each' ? s.steps.length + s.cleanup.length : 1), 0) + d.cleanup.length
                 const problems = errorsOf(validateDefinition(d)).length
@@ -205,7 +214,7 @@ export function WorkflowsPage() {
                     <td>
                       {lastRun ? (
                         <a href={hrefFor({ name: 'workflow-run', id: lastRun.id })} className="wf-lastrun">
-                          <RunStatusBadge status={lastRun.status} choosing={lastRun.choosing} />
+                          <RunStatusBadge status={lastRun.status} choosing={lastRun.choosing} cleanup={current?.cleanupOutstanding} />
                           <span className="meta">{formatShortDateTime(lastRun.createdAt)}</span>
                         </a>
                       ) : (
@@ -286,7 +295,7 @@ export function WorkflowsPage() {
                   </td>
                   <td>
                     <div className="wf-statuscell">
-                      <RunStatusBadge status={r.status} choosing={r.choosing} />
+                      <RunStatusBadge status={r.status} choosing={r.choosing} cleanup={r.cleanupOutstanding} />
                       {r.outstanding > 0 && <span className="meta status--warn">{plural(r.outstanding, 'open action')}</span>}
                     </div>
                   </td>

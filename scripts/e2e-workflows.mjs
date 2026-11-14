@@ -124,6 +124,40 @@ try {
   await page.getByText('Imported “E2E folders 2”.').waitFor({ timeout: 5000 })
   check((await page.locator('.workflows tbody tr .cell-name').allInnerTexts()).includes('E2E folders 2'), 'an exported workflow is imported as a new one')
 
+  // ---- A cleanup command that hangs (audit M-44, L-57) ----
+  const hangs = {
+    ...def,
+    id: 'e2ehang',
+    name: 'E2E hang',
+    parameters: [],
+    steps: [{ id: 'h1', key: 'connect', kind: 'command', title: 'Connect', config: { shell: 'bash', script: 'true', inputs: [], outputs: [], timeoutMin: 5, checks: { exitCodes: [0] } }, retry: { count: 0, delaySec: 0 }, onFailure: 'stop' }],
+    cleanup: [{ id: 'h2', key: 'disconnect', kind: 'command', title: 'Disconnect', config: { shell: 'bash', script: 'sleep 60', inputs: [], outputs: [], timeoutMin: 5, checks: { exitCodes: [0] } }, retry: { count: 0, delaySec: 0 }, onFailure: 'stop', when: ['success', 'failure', 'cancelled'], undoes: [] }]
+  }
+  await page.evaluate((d) => window.lab.saveWorkflow(d), hangs)
+  const hung = await page.evaluate(() => window.lab.startWorkflow('e2ehang', {}, {}))
+  await go(page, `#/workflow-runs/${hung.runId}`)
+  const endButton = page.getByRole('button', { name: 'End this command' })
+  await endButton.waitFor({ timeout: 15000 })
+  check(await page.getByText('Stop does not end cleanup. End it if it hangs').isVisible(), 'a running cleanup command can be ended on its own, and the page says why')
+  await endButton.click()
+  check((await page.locator('.dialog').innerText()).includes('The cleanup step then counts as failed'), 'ending it is confirmed first, with what it means')
+  await page.locator('.dialog').getByRole('button', { name: 'End the command' }).click()
+  await waitFor(async () => ended((await runView(hung.runId))?.run.status), { timeout: 20000, label: 'the run to end after End this command' })
+  await page.locator('.runhead__title .badge', { hasText: 'Completed, cleanup outstanding' }).waitFor({ timeout: 5000 })
+  check(true, 'the run that completed with its cleanup ended by hand says “Completed, cleanup outstanding”, not a green Completed')
+  check((await page.getByRole('button', { name: 'Stop', exact: true }).count()) === 0 && (await page.getByRole('button', { name: 'Pause' }).count()) === 0, 'an ended run offers neither Pause nor Stop')
+  check(/Ended by you after/.test(await page.locator('.wf-outstanding').innerText()), 'the ended cleanup step is an open action, with the reason')
+  // The Workflows page follows a run as it ends, without being opened again.
+  const second = await page.evaluate(() => window.lab.startWorkflow('e2ehang', {}, {}))
+  await waitFor(async () => (await runView(second.runId))?.run.cleanup[0].status === 'running', { timeout: 15000, label: 'the second cleanup to run' })
+  await go(page, '#/workflows')
+  // The "Last run" cell of the workflow (the run history below lists the runs with their own badges).
+  const lastRun = page.locator('.workflows tbody tr', { has: page.locator('.cell-name', { hasText: /^E2E hang$/ }) }).locator('.wf-lastrun .badge')
+  await lastRun.filter({ hasText: 'Running' }).waitFor({ timeout: 5000 })
+  await page.evaluate((id) => window.lab.endWorkflowCommand(id, { stepId: 'h2' }), second.runId)
+  await lastRun.filter({ hasText: 'Completed, cleanup outstanding' }).waitFor({ timeout: 15000 })
+  check(true, 'the last run on the Workflows page changes when the run ends')
+
   // ---- Restart while a command runs ----
   const sleepy = { ...def, id: 'e2esleep', name: 'E2E sleeper', parameters: [], cleanup: [], steps: [{ id: 'c1', key: 'nap', kind: 'command', title: 'Copy the evidence', config: { shell: 'bash', script: 'sleep 60', inputs: [], outputs: [], timeoutMin: 5, checks: { exitCodes: [0] } }, retry: { count: 0, delaySec: 0 }, onFailure: 'stop' }] }
   await page.evaluate((d) => window.lab.saveWorkflow(d), sleepy)

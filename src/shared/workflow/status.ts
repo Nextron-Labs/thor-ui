@@ -35,6 +35,15 @@ export function hasActiveWork(run: WorkflowRun): boolean {
   return !!loopOf(run)?.items.some((i) => i.status === 'active' || i.status === 'cleaning-up')
 }
 
+/**
+ * Every step and the For each are through and the run has not ended: only its workflow cleanup is left. Pause and Stop do nothing to cleanup,
+ * so they are not offered then (audit L-57: Stop only relabelled the run "Stopped").
+ */
+export function onlyCleanupLeft(run: WorkflowRun): boolean {
+  if (run.endedAt || run.interruptedAt) return false
+  return run.nodes.every((n) => (isLoopExec(n) ? n.status === 'done' || n.status === 'skipped' || n.status === 'failed' : !n.attention && ['succeeded', 'skipped', 'not-needed', 'cancelled', 'failed', 'blocked'].includes(n.status)))
+}
+
 /** Something waits for the person: an item after a failure, the choice of items, a top-level step after a failure. */
 export function needsAttention(run: WorkflowRun): boolean {
   const loop = loopOf(run)
@@ -119,6 +128,8 @@ export interface Outstanding {
   title: string
   message: string
   actions: OutstandingAction[]
+  /** It is about cleanup: something the run set up may still be in place. */
+  cleanup?: boolean
 }
 
 const titleOf = (run: WorkflowRun, stepId: string) => placedSteps(run.definition).find((p) => p.step.id === stepId)?.step.title ?? 'A step'
@@ -142,10 +153,10 @@ export function outstanding(run: WorkflowRun): Outstanding[] {
     const title = titleOf(run, exec.stepId) + where
     // An item's step can be decided while other items go on; a step that runs once waits until nothing else is active.
     if (exec.status === 'uncertain' && (item ? status !== 'stopping' : !active)) {
-      out.push({ key, kind: 'uncertain', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'It is not known what this step did.', actions: cleanup ? ['retry', 'treat-done'] : ['run-again', 'treat-failed', 'treat-done'] })
+      out.push({ key, kind: 'uncertain', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'It is not known what this step did.', actions: cleanup ? ['retry', 'treat-done'] : ['run-again', 'treat-failed', 'treat-done'], ...(cleanup ? { cleanup: true } : {}) })
     } else if (cleanup && (exec.status === 'failed' || exec.status === 'blocked')) {
       const termination = exec.status === 'blocked' && exec.reason?.includes('could not be confirmed')
-      out.push({ key, kind: 'cleanup', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The cleanup step failed.', actions: termination ? ['run-anyway', 'mark-handled'] : ['retry', 'mark-handled'] })
+      out.push({ key, kind: 'cleanup', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The cleanup step failed.', actions: termination ? ['run-anyway', 'mark-handled'] : ['retry', 'mark-handled'], cleanup: true })
     } else if (exec.attention) {
       out.push({ key, kind: 'attention', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The step failed.', actions: item ? ['retry', 'skip-item', 'stop'] : ['retry', 'stop'] })
     } else if (!cleanup && !active && !stoppedByPerson && isTerminal(status) && (exec.status === 'failed' || exec.status === 'blocked')) {
@@ -153,7 +164,7 @@ export function outstanding(run: WorkflowRun): Outstanding[] {
     }
   }
   for (const item of loop?.items ?? []) {
-    if (item.workDirLeft) out.push({ key: `work:${item.index}`, kind: 'work-dir', item: item.index, title: `Work folder of ${item.label}`, message: `It was not empty after the cleanup, so it was left in place (it may still hold a mount point): ${item.workDirLeft}`, actions: ['open-folder'] })
+    if (item.workDirLeft) out.push({ key: `work:${item.index}`, kind: 'work-dir', item: item.index, title: `Work folder of ${item.label}`, message: `It was not empty after the cleanup, so it was left in place (it may still hold a mount point): ${item.workDirLeft}`, actions: ['open-folder'], cleanup: true })
   }
   return out
 }
@@ -172,6 +183,8 @@ export function scanIdsOf(run: WorkflowRun): string[] {
 
 export function listEntry(run: WorkflowRun): RunListEntry {
   const c = itemCounts(run)
+  const open = outstanding(run)
+  const cleanupLeft = open.filter((o) => o.cleanup).length
   return {
     id: run.id,
     workflowId: run.definition.id,
@@ -185,7 +198,8 @@ export function listEntry(run: WorkflowRun): RunListEntry {
       return w.items + w.steps ? { warnings: w.items + w.steps } : {}
     })(),
     scanIds: scanIdsOf(run),
-    outstanding: outstanding(run).filter((o) => o.kind !== 'interrupted' && o.kind !== 'choose-items').length,
+    outstanding: open.filter((o) => o.kind !== 'interrupted' && o.kind !== 'choose-items').length,
+    ...(cleanupLeft ? { cleanupOutstanding: cleanupLeft } : {}),
     ...(loopOf(run)?.status === 'choosing' ? { choosing: true } : {})
   }
 }
