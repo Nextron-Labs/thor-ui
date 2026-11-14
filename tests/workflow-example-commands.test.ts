@@ -5,7 +5,10 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { detectShells, runScript } from '../src/main/workflows/exec'
 import { parseOutputs } from '../src/main/workflows/outputs'
-import { IMAGE_COMMANDS, SHARE_COMMANDS, type SystemCommands } from '../src/shared/workflow/examples'
+import { excludeIssues, excludesEvidence, exclusionForms } from '../src/shared/excludes'
+import { exampleDefinition, IMAGE_COMMANDS, SHARE_COMMANDS, type SystemCommands } from '../src/shared/workflow/examples'
+import { resolveText } from '../src/shared/workflow/refs'
+import type { ForEachNode, Step } from '../src/shared/workflow/types'
 
 // The image commands that the example workflow shows for each system, run for REAL on the system they are for: a small disk image is made,
 // made readable read-only, a file in it is read, and it is let go again. Mounting needs root on Linux and an administrator on Windows, so
@@ -215,4 +218,106 @@ describe('example commands', () => {
       expect(succeeds(powershell!.path!, ['-NoProfile', '-NonInteractive', '-File', check, file]), name).toBe(true)
     }
   }, SLOW_MS)
+})
+
+// The sshfs ways need an SSH server to run against (checked by hand against a real one, see docs/workflows.md). What the scripts do around
+// sshfs runs here for real, with stand-ins for sshfs, fusermount and umount on the PATH: what they report, and that nothing stays behind.
+describe('sshfs', () => {
+  const sshfs = SHARE_COMMANDS.filter((w) => w.id.endsWith('-sshfs'))
+  const patternOf = (w: SystemCommands) => w.setUp.match(/'exclude=([^']+)'/)?.[1]
+  const mnt = '/home/lab/THOR Lab Results/workflow-runs/2026-11-14_Scan remote file systems_1a2b/items/3/work/mnt'
+
+  it('leaves out the host\'s /proc and /sys when all of it is mounted, and nothing else', () => {
+    expect(sshfs.map((w) => w.system).sort()).toEqual(['darwin', 'linux'])
+    for (const w of sshfs) {
+      const pattern = patternOf(w)!
+      expect(pattern, w.id).toBe(patternOf(sshfs[0]))
+      // As THOR matches it: ignoring case, against the path as it is and with every / written as \.
+      const re = new RegExp(pattern, 'i')
+      const excluded = (p: string) => exclusionForms(p).some((f) => re.test(f))
+      for (const p of ['proc', 'proc/kcore', 'proc/1/mem', 'sys', 'sys/kernel/debug/x']) expect(excluded(`${mnt}/${p}`), p).toBe(true)
+      for (const p of ['', '/dev/shm/x', '/home/procedures/a', '/var/proc/x', '/system32', '/etc/sysctl.conf']) expect(excluded(`${mnt}${p}`), p).toBe(false)
+      expect(excludesEvidence(pattern, [mnt])).toBe(false)
+      expect(excludeIssues([pattern], [{ path: mnt, real: mnt }])).toEqual([])
+    }
+  })
+
+  it('hands the exclusion to the scan of the remote example, which leaves nothing out without one', () => {
+    const each = exampleDefinition('remote', 'linux').steps[1] as ForEachNode
+    const connect = each.steps.find((s) => s.key === 'connect') as Extract<Step, { kind: 'command' }>
+    const scan = each.steps.find((s) => s.key === 'scan') as Extract<Step, { kind: 'thor-scan' }>
+    expect(connect.config.outputs).toContainEqual({ name: 'exclude', kind: 'text', required: false })
+    const excludes = (value?: string) => resolveText(scan.config.scan.excludes, (p) => (p.join('.') === 'steps.connect.exclude' ? value : undefined)).value
+    expect(excludes(undefined)).toBe('')
+    expect(excludes(patternOf(sshfs[0]))).toBe(patternOf(sshfs[0]))
+  })
+
+  const bash = shells.find((s) => s.kind === 'bash')?.available && process.platform !== 'win32'
+  /** Stand-ins on the PATH. A mount is a file named mounted in the mount point, which the stand-in of unmounting removes. */
+  function standIns(sshfsScript: string) {
+    const bin = path.join(dir, 'bin')
+    fs.mkdirSync(bin)
+    const tool = (name: string, body: string) => fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 })
+    tool('sshfs', sshfsScript)
+    tool('fusermount3', 'exit 1')
+    for (const name of ['fusermount', 'umount']) tool(name, 'for a; do M="$a"; done; [ -e "$M/mounted" ] || { echo "$M: not mounted" >&2; exit 1; }; rm "$M/mounted"')
+    return bin
+  }
+  const run = (w: SystemCommands, part: 'setUp' | 'tearDown', bin: string, share: string) =>
+    step(w, part, { PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOST: 'srv-linux-01', SHARE: share, USER_NAME: 'root', PASSWORD: 'pa ss:$x\'"' })
+
+  for (const id of ['linux-sshfs', 'macos-sshfs']) {
+    describe.runIf(bash)(id, () => {
+      const w = () => SHARE_COMMANDS.find((x) => x.id === id)!
+
+      it('mounts read-only with the password on standard input, reports the folder, and lets it go', async () => {
+        // The stand-in records what it was given and "mounts" (the last argument but two is the mount point: ... MNT -o OPTIONS).
+        const bin = standIns('cat > "$THOR_UI_WORK_DIR/../password"; echo "$@" > "$THOR_UI_WORK_DIR/../args"; M=$(eval echo "\\${$(($# - 2))}"); touch "$M/mounted"')
+        for (const share of ['/', '/var/www']) {
+          const up = await run(w(), 'setUp', bin, share)
+          expect(up.exitCode, up.log).toBe(0)
+          expect(up.dir).toBe(path.join(work, 'mnt'))
+          expect(fs.readFileSync(path.join(dir, 'password'), 'utf8')).toBe('pa ss:$x\'"\n')
+          const args = fs.readFileSync(path.join(dir, 'args'), 'utf8')
+          expect(args).toContain(`root@srv-linux-01:${share} ${path.join(work, 'mnt')} -o ro,password_stdin,StrictHostKeyChecking=accept-new,`)
+          const outputs = fs.readFileSync(path.join(dir, 'out-setUp.txt'), 'utf8')
+          if (share === '/') expect(outputs).toContain(`exclude=${patternOf(w())}\n`)
+          else expect(outputs).not.toContain('exclude=')
+          expect(fs.readdirSync(work)).toEqual(['mnt'])
+          const down = await run(w(), 'tearDown', bin, share)
+          expect(down.exitCode, down.log).toBe(0)
+          expect(fs.readdirSync(work)).toEqual([])
+        }
+      })
+
+      it('says why it could not connect, and leaves nothing behind', async () => {
+        const bin = standIns('cat > /dev/null; echo "root@srv-linux-01: Permission denied (publickey,password)." >&2; echo "read: Connection reset by peer" >&2; exit 1')
+        const up = await run(w(), 'setUp', bin, '/')
+        expect(up.exitCode).toBe(1)
+        expect(up.dir).toBeUndefined()
+        expect(up.log).toContain('Permission denied')
+        // Linux passes -v, so ssh's reason comes through; sshfs's own line after it is left out there, so the reason is the last line.
+        if (id === 'linux-sshfs') expect(up.log.trim().split('\n').pop()).toBe('root@srv-linux-01: Permission denied (publickey,password).')
+        expect(fs.readdirSync(work)).toEqual([])
+        const down = await run(w(), 'tearDown', bin, '/')
+        expect(down.exitCode, down.log).toBe(0)
+      })
+
+      it('lets go of a mount that is still there, and fails while it cannot', async () => {
+        const bin = standIns('exit 1')
+        const m = path.join(work, 'mnt')
+        fs.mkdirSync(m)
+        fs.writeFileSync(path.join(m, 'mounted'), '')
+        const down = await run(w(), 'tearDown', bin, '/')
+        expect(down.exitCode, down.log).toBe(0)
+        expect(fs.readdirSync(work)).toEqual([])
+        // Something in it that unmounting does not take away (on a real mount: a busy one): rmdir refuses, the step fails and is retried.
+        fs.mkdirSync(m)
+        fs.writeFileSync(path.join(m, 'busy'), '')
+        const busy = await run(w(), 'tearDown', bin, '/')
+        expect(busy.exitCode).not.toBe(0)
+        fs.rmSync(m, { recursive: true })
+      })
+    })
+  }
 })
