@@ -30,7 +30,7 @@ import { defaultWindowSize, WINDOW_MIN } from './windowSize'
 import { checkCustomFlags, getThorInfo, importLicenseFile, killHelpers, setThorLauncher } from './thor'
 import { standInLauncher } from './standin'
 import { UPDATE_URL } from './update'
-import { cancelUtil, runThorUtil, utilRunning } from './util'
+import { cancelUtil, killUtil, runThorUtil, utilRunning } from './util'
 import { cpuCores } from './usage'
 import { DefinitionService } from './workflows/definitions'
 import { WorkflowEngine } from './workflows/engine'
@@ -255,13 +255,30 @@ const quitGuard = createQuitGuard({
     return r.response === 1
   },
   activeCount: () => (runs?.activeCount() ?? 0) + (workflows?.activeCount() ?? 0) + (utilRunning() ? 1 : 0),
+  waitingCount: () => workflows?.waiting().length ?? 0,
   ask: async () => {
     const scans = runs?.activeCount() ?? 0
     const flows = workflows?.activeCount() ?? 0
     const util = utilRunning()
+    // Runs that wait for the person keep what they set up until they go on: named, so that closing does not leave it behind unnoticed (audit L-59).
+    const waiting = workflows?.waiting() ?? []
+    const names = waiting.length > 2 ? plural(waiting.length, 'workflow') : waiting.map((n) => `“${n}”`).join(' and ')
     const what = [scans ? plural(scans, 'scan') : '', flows ? plural(flows, 'workflow') : '', util ? 'thor-util' : ''].filter(Boolean)
-    const options = {
-      type: 'warning' as const,
+    const show = async (options: Electron.MessageBoxOptions) => (win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)).response
+    if (!what.length) {
+      const one = waiting.length === 1
+      const r = await show({
+        type: 'warning',
+        message: `${one ? 'The workflow' : 'The workflows'} ${names} ${one ? 'waits' : 'wait'} for your decision.`,
+        detail: `What ${one ? 'it' : 'they'} set up (a mounted image, a connection) stays in place until ${one ? 'it is' : 'they are'} continued after the next start, or stopped. Stop and exit stops ${one ? 'it' : 'them'} now and runs the cleanup steps before the application closes.`,
+        buttons: ['Keep open', 'Exit', 'Stop and exit'],
+        defaultId: 0,
+        cancelId: 0
+      })
+      return r === 2 ? true : r === 1 ? 'leave' : false
+    }
+    const r = await show({
+      type: 'warning',
       message: `${what.length > 1 ? `${what.slice(0, -1).join(', ')} and ${what[what.length - 1]}` : what[0]} ${scans + flows + (util ? 1 : 0) === 1 ? 'is' : 'are'} still running.`,
       detail:
         (flows
@@ -270,21 +287,49 @@ const quitGuard = createQuitGuard({
             ? 'Exiting cancels them; what they found so far is kept.'
             : 'Exiting stops it.') +
         (util ? ' thor-util is replacing files in the THOR folder: stopping it can leave the folder half updated, so that THOR does not start until Update or Upgrade has been run again.' : '') +
+        (waiting.length ? ` ${waiting.length === 1 ? 'The workflow' : 'The workflows'} ${names} ${waiting.length === 1 ? 'waits' : 'wait'} for your decision: ${waiting.length === 1 ? 'it is' : 'they are'} stopped too, and the cleanup steps run.` : '') +
         ' Or keep the application open until they have finished.',
-      buttons: ['Keep open', flows ? 'Stop and exit' : 'Cancel scans and exit'],
+      buttons: ['Keep open', flows || waiting.length ? 'Stop and exit' : 'Cancel scans and exit'],
+      defaultId: 0,
+      cancelId: 0
+    })
+    return r === 1
+  },
+  cancelAll: (waiting) => {
+    // Workflows first: their scans are then cancelled as part of a stop, not from outside. Nothing new starts afterwards.
+    workflows?.stopAll('app-quit', waiting)
+    runs.cancelAll(true)
+    cancelUtil()
+  },
+  exit: () => app.quit(),
+  // A cleanup command that hangs (an unmount of a share that is gone) kept the application open for ever (audit M-44).
+  askStillStopping: async () => {
+    const scans = runs?.activeCount() ?? 0
+    const flows = workflows?.activeCount() ?? 0
+    const util = utilRunning()
+    const what = [scans ? plural(scans, 'scan') : '', flows ? plural(flows, 'workflow') : '', util ? 'thor-util' : ''].filter(Boolean)
+    const options: Electron.MessageBoxOptions = {
+      type: 'warning',
+      message: `${what.length > 1 ? `${what.slice(0, -1).join(', ')} and ${what[what.length - 1]}` : (what[0] ?? 'Something')} ${scans + flows + (util ? 1 : 0) === 1 ? 'has' : 'have'} not ended yet.`,
+      detail:
+        (flows ? 'A cleanup command may hang, such as an unmount of a share that is gone. ' : '') +
+        'Exit now ends everything that still runs at once.' +
+        (flows ? ' Cleanup that has not finished is not done: what it should have undone stays in place, and the run lists it when THOR UI starts again.' : '') +
+        (util ? ' thor-util is ended too, which can leave the THOR folder half updated.' : '') +
+        ' Or keep waiting: the application closes by itself when everything has ended.',
+      buttons: ['Keep waiting', 'Exit now'],
       defaultId: 0,
       cancelId: 0
     }
     const r = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)
     return r.response === 1
   },
-  cancelAll: () => {
-    // Workflows first: their scans are then cancelled as part of a stop, not from outside.
-    workflows?.stopAll('app-quit')
-    runs.cancelAll()
-    cancelUtil()
-  },
-  exit: () => app.quit()
+  forceExit: () => {
+    workflows?.killAll()
+    runs.killAll()
+    killUtil()
+    app.quit()
+  }
 })
 
 /**
@@ -754,6 +799,7 @@ app.whenReady().then(async () => {
   }
   handle('scan:validate', async (_e, d: unknown) => (await prepareScan(scanDraft(d), settings, { checkSource: recentSource })).issues)
   handle('scan:start', async (_e, d: unknown) => {
+    if (quitGuard.leaving()) throw new Error('THOR UI is closing: no new scan starts.')
     const { config, issues } = await prepareScan(scanDraft(d), settings)
     if (issues.length) return { issues }
     return { summary: runs.enqueue(config), issues: [] }
@@ -955,6 +1001,7 @@ app.whenReady().then(async () => {
   )
   handle('wfrun:runAnyway', (_e, id: unknown, t: unknown) => engine.runCleanupAnyway(text(id), target(t)))
   handle('wfrun:markHandled', (_e, id: unknown, t: unknown) => engine.markHandled(text(id), target(t)))
+  handle('wfrun:endCommand', (_e, id: unknown, t: unknown) => engine.endCommand(text(id), target(t)))
   // Only what the run recorded can be opened: an attempt's output file, the run folder, a work folder left in place.
   handle('wfrun:openLog', (_e, id: unknown, rel: unknown) => {
     const file = engine.runLog(text(id), text(rel, 1000))

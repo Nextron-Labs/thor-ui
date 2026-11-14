@@ -19,7 +19,11 @@ export interface FindResult {
 
 export class FindError extends Error {}
 
-async function readDir(dir: string, warnings: string[], rel: string): Promise<fs.Dirent[]> {
+/** Stop was chosen while the search ran (audit L-39: it used to run to its end, however long that took on a slow share). */
+export class FindStopped extends Error {}
+
+async function readDir(dir: string, warnings: string[], rel: string, signal?: AbortSignal): Promise<fs.Dirent[]> {
+  if (signal?.aborted) throw new FindStopped('Stopped.')
   try {
     return await fs.promises.readdir(dir, { withFileTypes: true })
   } catch (e: any) {
@@ -70,14 +74,14 @@ const tooMany = (limit: number, what: string) =>
 
 const byPath = (a: WfRecord, b: WfRecord) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
 
-export async function findFiles(dir: string, cfg: FindFilesConfig, platform: string = process.platform): Promise<FindResult> {
+export async function findFiles(dir: string, cfg: FindFilesConfig, platform: string = process.platform, signal?: AbortSignal): Promise<FindResult> {
   await checkDir(dir)
   const include = matcher(cfg.include, platform)
   const exclude = matcher(cfg.exclude, platform)
   const items: WfRecord[] = []
   const warnings: string[] = []
   const walk = async (abs: string, rel: string): Promise<void> => {
-    for (const e of await readDir(abs, warnings, rel)) {
+    for (const e of await readDir(abs, warnings, rel, signal)) {
       if (!cfg.hidden && hiddenName(e.name, platform)) continue
       const r = rel ? `${rel}/${e.name}` : e.name
       const p = path.join(abs, e.name)
@@ -117,7 +121,7 @@ export async function findFiles(dir: string, cfg: FindFilesConfig, platform: str
  * at the depth, the shallower folders that have no subdirectories, and the directory and each folder above the depth that holds files of
  * its own, with only those files (`evidence` ends in :NOWALK). Scanning each `evidence` then scans every file once.
  */
-export async function findFolders(dir: string, cfg: FindFoldersConfig, platform: string = process.platform): Promise<FindResult> {
+export async function findFolders(dir: string, cfg: FindFoldersConfig, platform: string = process.platform, signal?: AbortSignal): Promise<FindResult> {
   await checkDir(dir)
   const include = matcher(cfg.include, platform)
   const exclude = matcher(cfg.exclude, platform)
@@ -135,7 +139,7 @@ export async function findFolders(dir: string, cfg: FindFoldersConfig, platform:
     if (t.kind !== 'file') warnings.push(linkWarning(p, t as { kind: 'dir' | 'none'; to: string }))
   }
   const walk = async (abs: string, rel: string, depth: number): Promise<void> => {
-    for (const e of await readDir(abs, warnings, rel)) {
+    for (const e of await readDir(abs, warnings, rel, signal)) {
       if (e.isSymbolicLink()) {
         await sayLink(path.join(abs, e.name), rel ? `${rel}/${e.name}` : e.name, e.name)
         continue
@@ -153,7 +157,7 @@ export async function findFolders(dir: string, cfg: FindFoldersConfig, platform:
   const split = async (abs: string, rel: string, level: number): Promise<void> => {
     const name = rel ? path.basename(abs) : path.basename(path.resolve(abs)) || abs
     if (level === cfg.depth) return add({ path: abs, name, label: rel, evidence: abs })
-    const entries = await readDir(abs, warnings, rel)
+    const entries = await readDir(abs, warnings, rel, signal)
     for (const e of entries) if (e.isSymbolicLink()) await sayLink(path.join(abs, e.name), rel ? `${rel}/${e.name}` : e.name, e.name)
     const folders = entries.filter((e) => e.isDirectory() && !e.isSymbolicLink())
     // A folder above the depth with nothing to divide is a result as a whole.

@@ -30,11 +30,15 @@ export interface PublishRequest {
   previous: PublishedFile[]
   /** Called as soon as a file is in place, so that a crash afterwards still knows it was published. */
   onFile?: (f: PublishedFile) => void
+  /** Stop: no further report is copied (one that is being copied is finished, so that no half copy is left). */
+  signal?: AbortSignal
 }
 
 export interface PublishResult {
   files: PublishedFile[]
   errors: string[]
+  /** Stop ended it before every report was copied. */
+  stopped?: boolean
 }
 
 /** A name every file system takes: no separators or reserved characters, no trailing dot or space, no device names of Windows. */
@@ -44,9 +48,15 @@ export function safeFileName(name: string): string {
   return n || '_'
 }
 
-export async function sha256(file: string): Promise<string> {
+/** Stop while a report is being read for its checksum (an audit trail can take minutes). */
+class PublishStopped extends Error {}
+
+export async function sha256(file: string, signal?: AbortSignal): Promise<string> {
   const hash = crypto.createHash('sha256')
-  for await (const chunk of fs.createReadStream(file)) hash.update(chunk as Buffer)
+  for await (const chunk of fs.createReadStream(file)) {
+    if (signal?.aborted) throw new PublishStopped('Stopped.')
+    hash.update(chunk as Buffer)
+  }
   return hash.digest('hex')
 }
 
@@ -97,6 +107,7 @@ export async function publishReports(req: PublishRequest): Promise<PublishResult
     return { files, errors: [`The destination folder could not be created (${e?.code ?? e?.message}): ${req.destination}`] }
   }
   for (const report of req.reports) {
+    if (req.signal?.aborted) return { files, errors, stopped: true }
     const { label, file } = REPORT_FILES[report]
     const source = path.join(req.resultsFolder, file)
     try {
@@ -105,7 +116,7 @@ export async function publishReports(req: PublishRequest): Promise<PublishResult
         errors.push(report === 'audit' ? `The scan has no audit trail (${file}); it is written only when the audit trail is switched on.` : `The scan has no ${label} (${file}).`)
         continue
       }
-      const digest = await sha256(source)
+      const digest = await sha256(source, req.signal)
       const before = req.previous.find((p) => p.report === report && p.sha256 === digest)
       if (before && (await exists(before.path)) && (await sha256(before.path)) === digest) {
         files.push({ ...before, already: true })
@@ -151,6 +162,7 @@ export async function publishReports(req: PublishRequest): Promise<PublishResult
       files.push(f)
       req.onFile?.(f)
     } catch (e: any) {
+      if (e instanceof PublishStopped) return { files, errors, stopped: true }
       errors.push(`The ${label} could not be copied (${e?.code ?? e?.message}): ${source}`)
     }
   }

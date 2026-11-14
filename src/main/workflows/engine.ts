@@ -5,7 +5,7 @@ import { plural } from '../../shared/format'
 import { scanFormToDraft, type ScanForm } from '../../shared/scanForm'
 import type { IssueRow, RunConfig, RunState, RunSummary, ScanDraft, ScanOrigin } from '../../shared/types'
 import { parseTemplate, refName, resolveText, resolveValue, type Lookup, type Ref } from '../../shared/workflow/refs'
-import { allExecs, deriveStatus, finalStatus, hasActiveWork, listEntry, loopOf, needsAttention, outstanding, type RunView } from '../../shared/workflow/status'
+import { allExecs, deriveStatus, finalStatus, hasActiveWork, listEntry, loopOf, needsAttention, onlyCleanupLeft, outstanding, type RunView } from '../../shared/workflow/status'
 import { clone, isCleanup, newId, placedSteps, SHELLS, templateFields } from '../../shared/workflow/steps'
 import {
   isForEach,
@@ -32,8 +32,8 @@ import {
 } from '../../shared/workflow/types'
 import { errorsOf, validateDefinition } from '../../shared/workflow/validate'
 import type { PreparedScan } from '../scanPrepare'
-import { runScript } from './exec'
-import { FindError, findFiles, findFolders } from './find'
+import { endAllNow, runScript } from './exec'
+import { FindError, FindStopped, findFiles, findFolders } from './find'
 import { parseOutputs } from './outputs'
 import { publishReports } from './publish'
 import { CONCEALED, MIN_SECRET_LENGTH, redact } from './redact'
@@ -86,6 +86,8 @@ interface Live {
   controllers: Set<AbortController>
   /** Cleanup: Stop does not end it (Stop is what starts it). */
   cleanupControllers: Set<AbortController>
+  /** The controller of each step that runs, so that one command can be ended on its own (End this command). */
+  execControllers: Map<StepExec, AbortController>
   running: Set<StepExec>
   itemsInFlight: Set<number>
   kickScheduled: boolean
@@ -123,6 +125,9 @@ const DECIDED: Record<'run-again' | 'treated-as-failed' | 'treated-as-done', str
   'treated-as-done': 'marked it as done (its outcome was unknown)'
 }
 const CONTINUE_FIRST = 'Choose Continue first: THOR UI then asks for the secrets again, and you can decide about each step here.'
+const CLOSING = 'THOR UI is closing: nothing new starts now.'
+/** Why a command was ended: the person chose End this command (audit M-44), not Stop. */
+const ENDED_BY_YOU = 'ended-by-you'
 /** The last non-empty line of a command's (already concealed) output, shortened for a one-line reason. */
 const lastLine = (tail: string) => {
   const line = tail.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop() ?? ''
@@ -152,6 +157,8 @@ export class WorkflowEngine extends EventEmitter {
   private lives = new Map<string, Live>()
   private scanWaiters = new Map<string, (s: RunSummary) => void>()
   private unsubscribe: () => void
+  /** THOR UI is closing (stopAll): no run starts or goes on from what the person does any more. */
+  private closing = false
 
   constructor(private deps: EngineDeps) {
     super()
@@ -184,7 +191,7 @@ export class WorkflowEngine extends EventEmitter {
   }
 
   private newLive(run: WorkflowRun, secrets: Map<string, string>): Live {
-    const live: Live = { run, secrets, controllers: new Set(), cleanupControllers: new Set(), running: new Set(), itemsInFlight: new Set(), kickScheduled: false, cleaningUp: false }
+    const live: Live = { run, secrets, controllers: new Set(), cleanupControllers: new Set(), execControllers: new Map(), running: new Set(), itemsInFlight: new Set(), kickScheduled: false, cleaningUp: false }
     this.lives.set(run.id, live)
     return live
   }
@@ -208,14 +215,38 @@ export class WorkflowEngine extends EventEmitter {
     return { run: live.run, folder: this.deps.store.runFolder(live.run), outstanding: outstanding(live.run), saveError: live.saveError, missingSecrets: this.missingSecrets(live) }
   }
 
-  /** Runs with work in progress (the quit guard asks before they are stopped). */
+  /**
+   * Work in progress, or a run that goes on by itself: one between two of its steps, and one that is stopping, until its end is recorded
+   * (audit M-43: between the phases of a stop the count was 0 for a moment, and the quit guard left before the workflow cleanup had run).
+   * Not: a run that waits for the person, one paused with nothing running, one that THOR UI's last end interrupted.
+   */
+  private isActive(l: Live): boolean {
+    if (l.running.size > 0 || l.itemsInFlight.size > 0 || l.cleaningUp) return true
+    const r = l.run
+    if (r.interruptedAt) return false
+    if (hasActiveWork(r)) return true
+    if (r.endedAt) return false
+    if (r.control.stop) return true
+    return !r.control.pause && !needsAttention(r)
+  }
+
+  /** Runs at work (the quit guard asks before they are stopped, and waits until they have ended). */
   activeCount(): number {
-    return [...this.lives.values()].filter((l) => l.running.size > 0 || l.itemsInFlight.size > 0 || l.cleaningUp || (!l.run.interruptedAt && hasActiveWork(l.run))).length
+    return [...this.lives.values()].filter((l) => this.isActive(l)).length
+  }
+
+  /**
+   * The names of the runs that wait for the person (a decision, the choice of items). What they set up stays in place while they wait (a
+   * mounted image, a connection), so closing THOR UI names them (audit L-59).
+   */
+  waiting(): string[] {
+    return [...this.lives.values()].filter((l) => !this.isActive(l) && !l.run.endedAt && !l.run.interruptedAt && needsAttention(l.run)).map((l) => l.run.definition.name)
   }
 
   // ---- Starting ----
 
   start(def: WorkflowDefinition, params: Record<string, ParamValue>, secrets: Record<string, string>): { run: WorkflowRun } | { issues: WorkflowIssue[] } {
+    if (this.closing) return { issues: [{ message: CLOSING, severity: 'error' }] }
     const issues = errorsOf(validateDefinition(def, { shells: this.deps.shells() }))
     const values: WorkflowRun['params'] = {}
     const secretMap = new Map<string, string>()
@@ -478,6 +509,8 @@ export class WorkflowEngine extends EventEmitter {
     }
     if (!run.endedAt && !hasActiveWork(run) && !live.cleaningUp) {
       run.endedAt = now()
+      // A pause has nothing left to hold back (audit L-59: the flag outlived the run).
+      delete run.control.pause
       this.save(live, true)
     }
   }
@@ -750,6 +783,7 @@ export class WorkflowEngine extends EventEmitter {
     const ctrl = new AbortController()
     const set = cleanup ? live.cleanupControllers : live.controllers
     set.add(ctrl)
+    live.execControllers.set(exec, ctrl)
     live.running.add(exec)
     const first = exec.attempts.length
     try {
@@ -827,6 +861,7 @@ export class WorkflowEngine extends EventEmitter {
       }
     } finally {
       set.delete(ctrl)
+      live.execControllers.delete(exec)
       live.running.delete(exec)
       this.save(live, true)
     }
@@ -840,11 +875,11 @@ export class WorkflowEngine extends EventEmitter {
         return this.runScan(live, step, exec, attempt, signal, item)
       case 'find-files':
       case 'find-folders':
-        return this.runFind(live, step, attempt, item)
+        return this.runFind(live, step, attempt, signal, item)
       case 'input-list':
         return this.runInputList(live, step, item)
       case 'publish-reports':
-        return this.runPublish(live, step, exec, attempt, item)
+        return this.runPublish(live, step, exec, attempt, signal, item)
     }
   }
 
@@ -950,7 +985,7 @@ export class WorkflowEngine extends EventEmitter {
     if (res.terminationUnconfirmed) {
       return { kind: 'uncertain', reason: `The command was asked to end${res.timedOut ? ' at its time limit' : ''}, but processes it started are still running${attempt.pid ? ` (process group ${attempt.pid})` : ''}. What they hold may still be in use. Check, then decide how to go on.` }
     }
-    if (res.cancelled) return { kind: 'cancelled', reason: 'Ended by Stop.' }
+    if (res.cancelled) return this.endedResult(signal, attempt)
     const parsed = parseOutputs(fs.readFileSync(outputFile), c.outputs)
     const secrets = this.secretValues(live)
     const outputs = Object.fromEntries(Object.entries(parsed.values).map(([k, v]) => [k, typeof v === 'string' ? redact(v, secrets) : Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? redact(x, secrets) : x)) : v]))
@@ -972,7 +1007,7 @@ export class WorkflowEngine extends EventEmitter {
       const extra = Object.fromEntries(Object.entries(outputs).filter(([, v]) => typeof v === 'string').map(([k, v]) => [`OUT_${k.toUpperCase()}`, v as string]))
       const v = await exec({ shell: c.shell, interpreter: shell.path, script: c.checks.verifyScript, scriptBase: `${base}.verify`, cwd, env: { ...env, ...extra }, timeoutMs: 5 * minute, logFile: `${base}.verify.log`, secrets, signal, graceMs: this.deps.killGraceMs })
       if (v.terminationUnconfirmed) return { kind: 'uncertain', reason: 'The verification command was asked to end, but processes it started are still running.' }
-      if (v.cancelled) return { kind: 'cancelled', reason: 'Ended by Stop.' }
+      if (v.cancelled) return this.endedResult(signal, attempt)
       checks.push({ label: 'Verification command', ok: v.exitCode === 0, detail: v.error ?? (v.exitCode === 0 ? 'Exit code 0.' : `Exit code ${v.exitCode ?? v.signal}. ${v.outputTail.trim().split('\n').slice(-3).join(' ')}`.trim()) })
     }
     const failed = checks.find((x) => !x.ok)
@@ -983,6 +1018,16 @@ export class WorkflowEngine extends EventEmitter {
       return { kind: 'failed', timedOut: res.timedOut, error: last ? `${what} Last output: ${last}` : what }
     }
     return { kind: 'succeeded', outputs }
+  }
+
+  /**
+   * A command that was ended: by Stop (it counts as stopped), or by the person with End this command, which counts as a failure, so that a
+   * cleanup step stays in the open actions with Retry and Mark as handled (audit M-44).
+   */
+  private endedResult(signal: AbortSignal, attempt: Attempt): StepResult {
+    if (signal.reason !== ENDED_BY_YOU) return { kind: 'cancelled', reason: 'Ended by Stop.' }
+    const ran = Date.now() - Date.parse(attempt.startedAt)
+    return { kind: 'failed', error: `Ended by you after ${ran < 60_000 ? `${Math.max(1, Math.round(ran / 1000))} s` : `${Math.round(ran / 60_000)} min`}. What it should have undone may still be in place: check it, then retry the cleanup or mark it as handled.` }
   }
 
   private async runScan(live: Live, step: Extract<Step, { kind: 'thor-scan' }>, exec: StepExec, attempt: Attempt, signal: AbortSignal, item?: ItemRun): Promise<StepResult> {
@@ -1120,14 +1165,21 @@ export class WorkflowEngine extends EventEmitter {
     return { kind: 'failed', error: `The THOR scan ended “${s.state}”${first ? `: ${first.message}` : '.'}` }
   }
 
-  private async runFind(live: Live, step: Extract<Step, { kind: 'find-files' | 'find-folders' }>, attempt: Attempt, item?: ItemRun): Promise<StepResult> {
+  private async runFind(live: Live, step: Extract<Step, { kind: 'find-files' | 'find-folders' }>, attempt: Attempt, signal: AbortSignal, item?: ItemRun): Promise<StepResult> {
     const r = this.resolveTextIn(live, step.config.directory, item)
     if (!('value' in r)) return r
+    const search = step.kind === 'find-files' ? findFiles(r.value, step.config, process.platform, signal) : findFolders(r.value, step.config as Extract<Step, { kind: 'find-folders' }>['config'], process.platform, signal)
+    // Stop ends the step at once (audit L-39). A directory that does not answer (a share that is gone) holds up the search where it is; it
+    // gives up at the next directory it would read.
+    const stopped = new Promise<'stopped'>((resolve) => (signal.aborted ? resolve('stopped') : signal.addEventListener('abort', () => resolve('stopped'), { once: true })))
+    search.catch(() => undefined)
     try {
-      const found = step.kind === 'find-files' ? await findFiles(r.value, step.config) : await findFolders(r.value, step.config as Extract<Step, { kind: 'find-folders' }>['config'])
+      const found = await Promise.race([search, stopped])
+      if (found === 'stopped') return { kind: 'cancelled', reason: 'Ended by Stop.' }
       if (found.warnings.length) attempt.warnings = found.warnings
       return { kind: 'succeeded', outputs: { [step.kind === 'find-files' ? 'files' : 'folders']: found.items, count: String(found.items.length) } }
     } catch (e: any) {
+      if (e instanceof FindStopped) return { kind: 'cancelled', reason: 'Ended by Stop.' }
       return { kind: 'failed', error: e instanceof FindError ? e.message : `The search failed: ${e?.message ?? e}` }
     }
   }
@@ -1154,7 +1206,7 @@ export class WorkflowEngine extends EventEmitter {
     return { kind: 'succeeded', outputs: { items, count: String(items.length) } }
   }
 
-  private async runPublish(live: Live, step: Extract<Step, { kind: 'publish-reports' }>, exec: StepExec, attempt: Attempt, item?: ItemRun): Promise<StepResult> {
+  private async runPublish(live: Live, step: Extract<Step, { kind: 'publish-reports' }>, exec: StepExec, attempt: Attempt, signal: AbortSignal, item?: ItemRun): Promise<StepResult> {
     const c = step.config
     const found = this.execByKey(live, c.scanStep, item)
     if (!found.exec || found.exec.status !== 'succeeded') return { kind: 'blocked', reason: `Needs the scan of “${found.step?.title ?? c.scanStep}”, which did not complete.` }
@@ -1181,10 +1233,12 @@ export class WorkflowEngine extends EventEmitter {
       onFile: (f) => {
         attempt.published = [...(attempt.published ?? []), f]
         this.save(live, true)
-      }
+      },
+      signal
     })
     if (nameError) return nameError
     attempt.published = res.files
+    if (res.stopped) return signal.reason === ENDED_BY_YOU ? { kind: 'failed', error: 'Ended by you before every report was copied.' } : { kind: 'cancelled', reason: 'Ended by Stop.' }
     if (res.errors.length) return { kind: 'failed', error: res.errors.join(' ') }
     return { kind: 'succeeded', outputs: { published: res.files.map((f) => f.path), destination: dest.value } }
   }
@@ -1299,6 +1353,7 @@ export class WorkflowEngine extends EventEmitter {
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
     if (live.run.endedAt || live.run.control.stop) return { ok: false, error: 'This run cannot be paused now.' }
+    if (onlyCleanupLeft(live.run)) return { ok: false, error: 'Only the cleanup of this run is left, and it is not paused.' }
     live.run.control.pause = { at: now(), reason: 'user' }
     this.act(live, 'pause')
     this.save(live, true)
@@ -1309,6 +1364,7 @@ export class WorkflowEngine extends EventEmitter {
   resume(id: string, secrets: Record<string, string> = {}): WorkflowActionResult {
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
+    if (this.closing) return { ok: false, error: CLOSING }
     const refused = this.takeSecrets(live, secrets)
     if (refused) return { ok: false, error: refused }
     const missing = this.missingSecrets(live)
@@ -1321,8 +1377,9 @@ export class WorkflowEngine extends EventEmitter {
       this.clearAttentionPause(live)
     } else {
       this.act(live, 'resume')
-      if (run.control.pause?.reason === 'user') delete run.control.pause
-      else this.clearAttentionPause(live)
+      // An item that waits for a decision still holds the run back: the pause becomes that hold, so no new item starts (audit L-59).
+      if (run.control.pause?.reason === 'user') run.control.pause = { at: now(), reason: 'attention' }
+      this.clearAttentionPause(live)
     }
     this.save(live, true)
     this.kick(live)
@@ -1332,7 +1389,11 @@ export class WorkflowEngine extends EventEmitter {
   stop(id: string, reason: 'user' | 'app-quit' = 'user'): WorkflowActionResult {
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
-    if (live.run.endedAt && !hasActiveWork(live.run)) return { ok: false, error: 'This run has ended.' }
+    // A cleanup step tried again after the end does not reopen the run, and Stop does not end cleanup: it only relabelled the run "Stopped"
+    // (audit L-57). That command is ended with End this command.
+    if (live.run.endedAt) return { ok: false, error: 'This run has ended. A cleanup command that runs again can be ended in its step with End this command.' }
+    // Only the workflow cleanup is left, which Stop does not end either.
+    if (onlyCleanupLeft(live.run)) return { ok: false, error: 'Only the cleanup of this run is left, and Stop does not end it. A cleanup command that hangs can be ended in its step with End this command.' }
     this.act(live, reason === 'user' ? 'stop' : 'stop (THOR UI was closed)')
     delete live.run.interruptedAt
     this.requestStop(live, reason)
@@ -1341,17 +1402,50 @@ export class WorkflowEngine extends EventEmitter {
     return { ok: true }
   }
 
-  stopAll(reason: 'app-quit') {
-    for (const live of this.lives.values()) if (!live.run.endedAt && (hasActiveWork(live.run) || live.running.size)) this.stop(live.run.id, reason)
+  /**
+   * THOR UI is closing: the runs at work are stopped, so that their cleanup runs before it ends, and with `waiting` the runs that wait for the
+   * person too. A run that THOR UI's last end interrupted and that nobody continued stays as it is (audit L-59), to be continued or stopped
+   * after the next start. Nothing new starts from now on.
+   */
+  stopAll(reason: 'app-quit', waiting = false) {
+    this.closing = true
+    for (const live of this.lives.values()) {
+      const r = live.run
+      // A run with only its cleanup left is waited for; there is nothing to stop.
+      if (r.endedAt || r.interruptedAt || r.control.stop || onlyCleanupLeft(r)) continue
+      if (this.isActive(live) || (waiting && needsAttention(r))) this.stop(r.id, reason)
+    }
   }
 
-  /** Ends every command at once, cleanup included (the application is ending). */
+  /**
+   * Ends every command at once, cleanup included (the application is ending). What is left of them after a short wait is killed before this
+   * returns: the application does not live long enough for the second signal of a normal end (audit L-39).
+   */
   killAll() {
     for (const live of this.lives.values()) for (const c of [...live.controllers, ...live.cleanupControllers]) c.abort()
+    endAllNow()
     this.flush()
   }
 
+  /**
+   * Ends one cleanup command that runs, with everything it started (one that hangs: an unmount of a share that is gone). Stop does not end
+   * cleanup, so it could not be ended at all, and THOR UI could not be closed while it ran (audit M-44). It counts as failed: the step stays in
+   * the open actions, with Retry cleanup and Mark as handled.
+   */
+  endCommand(id: string, t: ExecTarget): WorkflowActionResult {
+    const live = this.liveOf(id)
+    if (!live) return { ok: false, error: 'This run is not available.' }
+    const found = this.locate(live, t)
+    const ctrl = found && live.execControllers.get(found.exec)
+    if (!found?.cleanup || !ctrl || found.exec.status !== 'running') return { ok: false, error: 'This cleanup step is not running.' }
+    this.act(live, 'ended a cleanup command', found.step.title + (found.item ? ` (${found.item.label})` : ''))
+    ctrl.abort(ENDED_BY_YOU)
+    this.save(live, true)
+    return { ok: true }
+  }
+
   chooseItems(id: string, indexes: number[]): WorkflowActionResult {
+    if (this.closing) return { ok: false, error: CLOSING }
     const live = this.liveOf(id)
     const loop = live && loopOf(live.run)
     if (!live || !loop || loop.status !== 'choosing') return { ok: false, error: 'The run does not wait for a choice of items.' }
@@ -1530,6 +1624,7 @@ export class WorkflowEngine extends EventEmitter {
   }
 
   retry(id: string, t: ExecTarget, secrets: Record<string, string> = {}): WorkflowActionResult {
+    if (this.closing) return { ok: false, error: CLOSING }
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
     if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
@@ -1575,7 +1670,12 @@ export class WorkflowEngine extends EventEmitter {
         }
       }
       if (loop?.status === 'done' && loop.items.some((i) => i.status === 'pending')) loop.status = 'running'
-      for (const n of run.nodes) if (n.status === 'skipped' && n.reason === 'Not run: the run was stopped.') n.status = 'pending'
+      // What the stop left out is open again, and no longer says why it did not run (audit L-57: a reopened For each kept it).
+      for (const n of run.nodes) {
+        if (n.status !== 'skipped' || n.reason !== 'Not run: the run was stopped.') continue
+        n.status = 'pending'
+        n.reason = undefined
+      }
     }
     if (run.endedAt || run.cleanupDone) {
       // The run had ended: its workflow cleanup is looked at again at the new end. A cleanup step that undoes a step runs only when that step ran again.
@@ -1644,6 +1744,7 @@ export class WorkflowEngine extends EventEmitter {
   }
 
   skipItem(id: string, index: number): WorkflowActionResult {
+    if (this.closing) return { ok: false, error: CLOSING }
     const live = this.liveOf(id)
     const node = live && this.loopNode(live.run)
     const item = live && loopOf(live.run)?.items[index]
@@ -1662,6 +1763,7 @@ export class WorkflowEngine extends EventEmitter {
 
   /** The person's decision about a step whose outcome is not known. */
   resolve(id: string, t: ExecTarget, decision: 'run-again' | 'treated-as-failed' | 'treated-as-done'): WorkflowActionResult {
+    if (this.closing) return { ok: false, error: CLOSING }
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
     if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
@@ -1717,6 +1819,7 @@ export class WorkflowEngine extends EventEmitter {
   }
 
   runCleanupAnyway(id: string, t: ExecTarget): WorkflowActionResult {
+    if (this.closing) return { ok: false, error: CLOSING }
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
     if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
@@ -1734,6 +1837,7 @@ export class WorkflowEngine extends EventEmitter {
    * actions without running, the decision is recorded, and cleanup steps of the same scope that waited are looked at again.
    */
   markHandled(id: string, t: ExecTarget): WorkflowActionResult {
+    if (this.closing) return { ok: false, error: CLOSING }
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
     if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }

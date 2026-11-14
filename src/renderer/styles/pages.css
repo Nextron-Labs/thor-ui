@@ -1932,6 +1932,13 @@
   padding: 0 var(--s-3) var(--s-2) 52px;
   overflow-wrap: anywhere;
 }
+.wf-exec__end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2) var(--s-3);
+  padding: 0 var(--s-3) var(--s-2) 52px;
+}
 .wf-exec__attempts {
   display: flex;
   flex-direction: column;

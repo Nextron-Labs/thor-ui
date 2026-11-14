@@ -44,6 +44,8 @@ let current: ChildProcess | undefined
 
 export const utilRunning = () => !!current
 export const cancelUtil = () => current?.kill()
+/** Exit now: thor-util is ended at once, not asked to end. */
+export const killUtil = () => current?.kill('SIGKILL')
 
 /** Runs thor-util in the THOR folder. One at a time. Lines are passed on while it works. */
 export function runThorUtil(thorDir: string, action: UtilAction, development: boolean, onLine: (line: string) => void): Promise<UtilResult> {

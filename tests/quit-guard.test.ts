@@ -160,3 +160,115 @@ describe('closing the window or quitting with unsaved changes', () => {
     expect(state.askedUnsaved).toBe(0)
   })
 })
+
+// Audit 2026-11-12, wave 5.2 (M-44, L-59): runs that wait for the person are named and can be left or stopped; a stop that does not end
+// does not keep the application open for ever.
+describe('closing with workflow runs that wait, and a stop that does not end', () => {
+  function waitHarness(o: { active?: number; waiting?: number; answer: boolean | 'leave'; still?: boolean }) {
+    const state = { active: o.active ?? 0, waiting: o.waiting ?? 0, asked: [] as [number, number][], cancelled: [] as boolean[], exited: 0, stillAsked: 0, forced: 0 }
+    const guard = createQuitGuard({
+      activeCount: () => state.active,
+      waitingCount: () => state.waiting,
+      ask: async (active, waiting) => {
+        state.asked.push([active, waiting])
+        return o.answer
+      },
+      cancelAll: (waiting) => {
+        state.cancelled.push(waiting)
+      },
+      exit: () => {
+        state.exited++
+      },
+      askStillStopping: async () => {
+        state.stillAsked++
+        return !!o.still
+      },
+      forceExit: () => {
+        state.forced++
+      },
+      pollMs: 10,
+      stillStoppingMs: 1000
+    })
+    return { state, guard }
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('asks when only runs that wait for a decision are left, and "Exit" leaves them as they are', async () => {
+    const { state, guard } = waitHarness({ waiting: 1, answer: 'leave' })
+    expect(guard.allow()).toBe(false)
+    await settle()
+    expect(state.asked).toEqual([[0, 1]])
+    expect(state.cancelled).toEqual([])
+    expect(state.exited).toBe(1)
+    // The quit that exit() starts is not asked about again.
+    expect(guard.allow()).toBe(true)
+    expect(state.asked.length).toBe(1)
+  })
+
+  it('"Stop and exit" stops the runs that wait too, and leaves when they have ended', async () => {
+    vi.useFakeTimers()
+    const { state, guard } = waitHarness({ waiting: 1, answer: true })
+    expect(guard.allow()).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.cancelled).toEqual([true])
+    expect(guard.leaving()).toBe(true)
+    // Stopped, the run is at work (its cleanup runs), then ends.
+    state.active = 1
+    state.waiting = 0
+    await vi.advanceTimersByTimeAsync(50)
+    expect(state.exited).toBe(0)
+    state.active = 0
+    await vi.advanceTimersByTimeAsync(10)
+    expect(state.exited).toBe(1)
+  })
+
+  it('with work running, the question also counts the runs that wait, and stopping includes them', async () => {
+    const { state, guard } = waitHarness({ active: 2, waiting: 1, answer: true })
+    expect(guard.allow()).toBe(false)
+    await settle()
+    expect(state.asked).toEqual([[2, 1]])
+    expect(state.cancelled).toEqual([true])
+  })
+
+  it('offers "Exit now" when what was stopped has not ended after a while', async () => {
+    vi.useFakeTimers()
+    const { state, guard } = waitHarness({ active: 1, answer: true, still: true })
+    expect(guard.allow()).toBe(false)
+    await vi.advanceTimersByTimeAsync(999)
+    expect(state.stillAsked).toBe(0)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(state.stillAsked).toBe(1)
+    expect(state.forced).toBe(1)
+    // The quit that "Exit now" starts goes through although something still runs.
+    expect(guard.allow()).toBe(true)
+  })
+
+  it('a further attempt to leave while it is stopping offers "Exit now" at once, instead of doing nothing', async () => {
+    vi.useFakeTimers()
+    const { state, guard } = waitHarness({ active: 1, answer: true, still: false })
+    expect(guard.allow()).toBe(false)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(guard.allow()).toBe(false)
+    expect(guard.allow()).toBe(false) // asked once while the question is open
+    await vi.advanceTimersByTimeAsync(0)
+    expect(state.stillAsked).toBe(1)
+    // "Keep waiting": nothing is forced, and it leaves by itself when everything has ended.
+    expect(state.forced).toBe(0)
+    state.active = 0
+    await vi.advanceTimersByTimeAsync(10)
+    expect(state.exited).toBe(1)
+    // The question after the wait is not asked once it has left.
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(state.stillAsked).toBe(1)
+  })
+
+  it('is not leaving before "Stop and exit" was chosen', async () => {
+    const { guard } = waitHarness({ active: 1, answer: false })
+    expect(guard.allow()).toBe(false)
+    await settle()
+    expect(guard.leaving()).toBe(false)
+  })
+})

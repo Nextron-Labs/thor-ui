@@ -107,6 +107,7 @@ contextBridge.exposeInMainWorld('lab', {
   resolveStep: (id: string, target: unknown, decision: string) => call('wfrun:resolve', id, target, decision),
   runCleanupAnyway: (id: string, target: unknown) => call('wfrun:runAnyway', id, target),
   markCleanupHandled: (id: string, target: unknown) => call('wfrun:markHandled', id, target),
+  endWorkflowCommand: (id: string, target: unknown) => call('wfrun:endCommand', id, target),
   openRunLog: (id: string, rel: string) => call('wfrun:openLog', id, rel),
   openRunFolder: (id: string, item?: number) => call('wfrun:openFolder', id, item),
   revealPublished: (id: string, file: string) => call('wfrun:revealPublished', id, file),

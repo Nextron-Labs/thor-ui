@@ -157,6 +157,8 @@ export interface LabApi {
   resolveStep(id: string, target: ExecTarget, decision: 'run-again' | 'treated-as-failed' | 'treated-as-done'): Promise<WorkflowActionResult>
   runCleanupAnyway(id: string, target: ExecTarget): Promise<WorkflowActionResult>
   markCleanupHandled(id: string, target: ExecTarget): Promise<WorkflowActionResult>
+  /** Ends a cleanup command that runs (one that hangs); the step then counts as failed. */
+  endWorkflowCommand(id: string, target: ExecTarget): Promise<WorkflowActionResult>
   /** Opens a file of the run (an attempt's output) by its path inside the run folder. Resolves with an error text when it cannot. */
   openRunLog(id: string, rel: string): Promise<string | undefined>
   /** Opens the run folder, or the work folder an item left in place. */

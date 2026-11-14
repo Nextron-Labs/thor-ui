@@ -271,8 +271,11 @@ A THOR scan step that runs again starts a new scan; the scans before keep their 
 ## Pause, resume and stop
 
 - **Pause**: no new item starts. Active items finish their steps and their cleanup; outside the For each, the run pauses before the next step. Until then the run says *Pausing* and what it waits for, and **Keep running** takes the pause back.
-- **Resume**: the paused run goes on with what is left.
-- **Stop**: no new work starts, running commands are ended (process tree), running and queued scans are cancelled through the scan queue, and then the cleanup steps that apply run, once the processes of their item are confirmed gone. The run says *Stopping* until everything has settled; what could not be confirmed is listed in Open actions.
+- **Resume**: the paused run goes on with what is left. An item that waits for your decision still holds it: no new item starts until you have dealt with it.
+- **Stop**: no new work starts, running commands are ended (process tree), running and queued scans are cancelled through the scan queue, and file searches and publications end before their next folder or report. Then the cleanup steps that apply run, once the processes of their item are confirmed gone. The run says *Stopping* until everything has settled; what could not be confirmed is listed in Open actions.
+- **End this command**: Stop does not end cleanup, because cleanup is what Stop starts. A cleanup command that hangs (an unmount of a share that is gone) is ended in its step with **End this command**. The step then counts as failed and stays in Open actions, with **Retry cleanup** and **Mark as handled**.
+
+Pause and Stop are not offered once a run has ended, nor while only its workflow cleanup is left: they do nothing to cleanup. A run that ended with cleanup that failed, could not run or was ended by hand says so beside its status, for example *Completed, cleanup outstanding*.
 
 Resuming a workflow does not resume a THOR scan from where it stopped: a scan step that was interrupted runs a new scan.
 
@@ -290,7 +293,9 @@ Runs are written to disk before every command and every scan starts, so after a 
 
 **Continue** goes on with the run. Until you choose it, nothing of the run moves: the decisions, **Retry**, **Skip the item** and the cleanup actions are switched off, because a decision would otherwise start the item's next steps at once. Secrets are not kept when THOR UI ends, so Continue asks again for the ones the run was started with, held to the same rules as at the start. A run you had paused stays paused (and was pausing: it goes on pausing), and an item that waits for you keeps new items from starting.
 
-Closing THOR UI while workflows run asks first, like closing it during a scan. **Stop and exit** stops the workflows (their cleanup runs) and cancels the scans before the application closes.
+Closing THOR UI while workflows run asks first, like closing it during a scan. **Stop and exit** stops the workflows (their cleanup runs) and cancels the scans before the application closes; no scan or workflow starts while it closes. A run that waits for your decision is named in the question: what it set up stays in place while it waits, so **Stop and exit** stops it too and runs its cleanup, and when nothing else runs, **Exit** leaves it as it is, to be continued after the next start. A run that THOR UI's last end interrupted and that you have not continued stays as it is.
+
+If something has not ended after 15 seconds (a cleanup command that hangs), THOR UI offers **Exit now**, and so does every further attempt to close it meanwhile. Exit now ends every command that still runs; cleanup that has not finished is not done, and the run lists it when THOR UI starts again.
 
 ## Secrets
 

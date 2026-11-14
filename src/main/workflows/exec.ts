@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -201,6 +201,37 @@ export async function killTree(child: ChildProcess, graceMs = 10_000, platform: 
   return isAlive(pid, true) ? 'unconfirmed' : 'forced'
 }
 
+/** The commands that run now (their process, or process group on POSIX): what endAllNow ends when the application ends. */
+const running = new Set<ChildProcess>()
+
+/**
+ * Ends every command that still runs, at once: the application is ending (audit L-39). killTree cannot do it then: it waits between its
+ * signals, and the application is gone before the second one, so a command that ignores SIGTERM kept running. POSIX: each process group is
+ * asked to end and killed after a short wait (the application waits, nothing else runs meanwhile); Windows: taskkill ends each process tree,
+ * forced, and is waited for.
+ */
+export function endAllNow(graceMs = 250, platform: string = process.platform) {
+  const pids = [...running].map((c) => c.pid).filter((p): p is number => !!p)
+  running.clear()
+  if (!pids.length) return
+  if (platform === 'win32') {
+    for (const pid of pids) spawnSync(TASKKILL(), ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5000 })
+    return
+  }
+  const signal = (pid: number, s: NodeJS.Signals) => {
+    try {
+      process.kill(-pid, s)
+    } catch {
+      /* the group is gone */
+    }
+  }
+  for (const pid of pids) signal(pid, 'SIGTERM')
+  // A process that has ended stays listed until this application collects it, which it cannot do while it waits here: the wait is short.
+  const tick = new Int32Array(new SharedArrayBuffer(4))
+  for (const end = Date.now() + graceMs; Date.now() < end && pids.some((p) => isAlive(p, true)); ) Atomics.wait(tick, 0, 0, 25)
+  for (const pid of pids) if (isAlive(pid, true)) signal(pid, 'SIGKILL')
+}
+
 export interface ExecRequest {
   shell: ShellKind
   interpreter: string
@@ -348,6 +379,7 @@ export async function runScript(req: ExecRequest): Promise<ExecResult> {
     out.end()
     return result({ error: `${SHELLS[req.shell].label} could not be started: ${e?.message ?? e}` })
   }
+  running.add(child)
   const stdout = stream()
   const stderr = stream()
   child.stdout?.on('data', stdout.data)
@@ -380,6 +412,7 @@ export async function runScript(req: ExecRequest): Promise<ExecResult> {
     child.once('close', (code, signal) => finish({ code, signal }))
   })
   if (timer) clearTimeout(timer)
+  running.delete(child)
   req.signal?.removeEventListener('abort', onAbort)
   const killed = killing ? await killing : undefined
   child.stdout?.destroy()
