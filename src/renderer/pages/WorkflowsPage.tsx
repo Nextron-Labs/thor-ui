@@ -34,7 +34,10 @@ export function progressText(r: RunListEntry): string {
   const parts = [`${r.items.completed} of ${plural(r.items.total, 'item')} completed`]
   if (r.items.failed) parts.push(`${r.items.failed} failed`)
   if (r.items.skipped) parts.push(`${r.items.skipped} skipped`)
+  // Items a stop cancelled while in progress, and scans with incomplete coverage or issues: not counted as done (audit M-40, M-41).
+  if (r.items.cancelled) parts.push(`${r.items.cancelled} stopped`)
   if (r.items.active) parts.push(`${r.items.active} active`)
+  if (r.warnings) parts.push(`${r.warnings} with warnings`)
   return parts.join(' · ')
 }
 

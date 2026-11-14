@@ -92,7 +92,7 @@ The editor's own help texts describe every field; the rest of this page explains
 | Step | What it does |
 | --- | --- |
 | **Input list** | A list of values or records that you type in, or that a list or table parameter supplies at the start, for example host names with their shares. |
-| **Find files** | Files in a directory that match name patterns (`*.E01`), with exclusions; subdirectories only when asked. |
+| **Find files** | Files in a directory that match name patterns (`*.E01`), with exclusions; subdirectories only when asked. A link to a file is taken like the file; a link to a folder is not followed and a link that leads nowhere is not taken, and each is said in a warning of the step. |
 | **Find folders** | Subdirectories of a directory; by default only the immediate ones. With *Split the directory*, every file below the directory is in exactly one result (see below). |
 | **Command** | Your own command or script, run with the shell you choose. |
 | **THOR scan** | A scan configured like a new scan. It is checked and queued like any other scan and ends when THOR has finished writing its results. |
@@ -216,7 +216,7 @@ A scan step without its own thread count (the usual case) starts with its share 
 The step ends when THOR has finished and the results are written (the scan is *Completed*, *Completed with issues*, *Failed*, *Cancelled* or *Interrupted*; *Finalizing* is not the end), so the steps after it read complete results. Three things are kept apart:
 
 - **Execution failure**: the scan failed or was cancelled. The step fails.
-- **Incomplete coverage**: an evidence source was lost or could not be read completely. By default the step succeeds with a warning; it can be set to fail instead.
+- **Incomplete coverage**: an evidence source was lost or could not be read completely. By default the step succeeds with a warning; it can be set to fail instead. A warning is not folded away: the step is open with a **Warning** badge, its item says *Incomplete coverage*, and the run summary and the list of runs count the items with warnings. Each item also shows what its scans found.
 - **Findings**: alerts, warnings and notices. They never fail a step.
 
 Workflow scans appear on the Scans page like any other, with findings, triage, notes, search, activity, diagnostics and reports. They carry a **Workflow** label with a link to their run and item, the scan's page links to its run, and the Scans page can show the scans of one run (the *Workflow run* list in its header, or *Scans of this run* on the run page). A later failure of the workflow never changes a scan: a scan that completed stays completed when publishing its report fails.
@@ -244,9 +244,11 @@ A cleanup step runs when all of these hold:
 1. It is set to run after how its item (or the run) ended: after success, after a failure (a skipped item counts as failed), after Stop.
 2. When it **undoes** steps (the mount it unmounts), at least one of them was started. A step that failed after it started may have done half its work, so started is enough.
 3. No command of the item (an earlier cleanup step included; for the workflow cleanup, no command of the whole run) failed to be confirmed as ended. Otherwise the cleanup waits, because the command may still hold what it was doing, and **Run cleanup anyway** lets you go on once you have checked.
-4. Every value it uses is there. Otherwise it waits with the reason. Use `??` for values that may be missing.
+4. Every value it uses is there. Otherwise it waits with the reason. Use `??` for values that may be missing. A cleanup step also gets what a step that failed, timed out or was stopped reported before it ended: the device a mount step reported before its mount failed reaches the cleanup that lets the device go.
 
-A cleanup step that does not apply is *not needed*, with the reason. Cleanup steps run in order, each even when one before it failed. A cleanup that fails after its retries stays in **Open actions** with its error, the last line its command wrote and the values it was given (secrets concealed). **Retry cleanup** runs that one step again without repeating anything else; the cleanup steps after it that waited for it are then looked at again. **Mark as handled** is for when you have checked or done its work by hand: THOR UI does not run it, records your decision with the run, and the entry leaves Open actions. A cleanup step that waits for a value or for a command to be confirmed as ended shows *On hold*. Workflow cleanup runs after all items and their cleanup.
+A cleanup step that does not apply is *not needed*, with the reason. Cleanup steps run in order, each even when one before it failed. A cleanup that fails after its retries stays in **Open actions** with its error, the last line its command wrote and the values it was given (secrets concealed). **Retry cleanup** runs that one step again without repeating anything else; the cleanup steps after it that waited for it are then looked at again. **Mark as handled** is for when you have checked or done its work by hand: THOR UI does not run it, records your decision with the run, and the entry leaves Open actions. A cleanup step whose outcome is not known can be **Treated as done**: it is not run again either. A cleanup step that waits for a value or for a command to be confirmed as ended shows *On hold*. Workflow cleanup runs after all items and their cleanup.
+
+A cleanup command that uses a value of a command (the folder a mount reports) is taken to let go of what that command prepared, whether or not it says so under **Undoes**, and so is one that was marked as handled: a retry prepares it again first. The editor suggests ticking that command under Undoes, so that the cleanup runs only when it ran.
 
 The editor warns when a cleanup step uses a value of a regular step without a default (`{{ steps.mount.dir }}` instead of `{{ steps.mount.dir ?? "" }}`): when that step fails, the value is missing and the cleanup would wait instead of running.
 
@@ -261,7 +263,7 @@ THOR UI promises no rollback: cleanup does what its commands do. The work folder
 
 A THOR scan step that runs again starts a new scan; the scans before keep their state. A retried item starts a new round, and the earlier rounds stay in its history. THOR UI knows that a step needs another only when it uses one of its values: a dependency that is only in your head (a VPN connection a later command expects) is not checked.
 
-- When the failure setting of a step stopped the run, retrying that step goes on with what the stop left out: the items that had not started and the steps after the For each.
+- When the failure setting of a step stopped the run, retrying that step goes on with what the stop left out: the items that the stop cancelled while they were in progress (they start again from their first step: their cleanup has run), the items that had not started, and the steps after the For each. Until then the run counts the cancelled items as *stopped*.
 - When you stopped the run yourself (or closed THOR UI with **Stop and exit**), its steps are not retried and are not listed as open actions: start the workflow again. Its cleanup steps can still be retried.
 - While the run is stopping, nothing is retried until it has stopped.
 - When a retry reopens a run that had ended, its workflow cleanup is looked at again at the new end. A cleanup step that undoes a step runs again only when that step ran again (a retry that mounted again is released again); one that undoes nothing runs again by its conditions.

@@ -27,6 +27,9 @@ for (const n of ['SRV01', 'WKS001', 'WKS002']) {
   fs.mkdirSync(path.join(ev, n), { recursive: true })
   fs.writeFileSync(path.join(ev, n, 'file.txt'), n)
 }
+// A link to a folder elsewhere among the evidence folders: Find folders does not follow it, and says so (audit M-39, M-40).
+fs.mkdirSync(path.join(sb.base, 'elsewhere'))
+fs.symlinkSync(path.join(sb.base, 'elsewhere'), path.join(ev, 'LINKED'))
 const dest = path.join(sb.base, 'published')
 fs.mkdirSync(dest)
 // Somebody else's report has the name WKS001's would get.
@@ -77,6 +80,9 @@ try {
   await page.reload()
   await page.waitForSelector('.wf-outstanding')
   check((await page.locator('.wf-outstanding').innerText()).includes('exists already'), 'the run page lists the failed publication as an open action, with the reason')
+  const findStep = page.locator('.wf-exec', { has: page.locator('.wf-step__title', { hasText: /^Find folders$/ }) }).first()
+  check((await findStep.locator('.badge--warning').count()) === 1 && /is a link to the folder/.test(await findStep.innerText()), 'the folder search says that it did not follow a link, in its header and open')
+  check(/1 step that runs once with warnings/.test(await page.locator('.runmeta').innerText()), 'and the run summary says that a step has warnings')
 
   // ---- Scans: label, filter, links ----
   await go(page, '#/scans')

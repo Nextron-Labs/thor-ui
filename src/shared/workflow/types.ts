@@ -328,7 +328,7 @@ export interface StepExec {
   /** It waits for a decision of the person (retry, skip the item, stop). */
   attention?: boolean
   /** A cleanup step ran for it: its effect was undone, or that cleanup failed and nobody knows. */
-  effect?: { state: 'undone' | 'unknown'; by: string; at: string }
+  effect?: { state: 'undone' | 'unknown'; by: string; at: string; /** The person decided it (marked as handled, treated as done or failed), the step did not run. */ handled?: boolean }
   /** What the person decided about an uncertain step. */
   resolution?: 'run-again' | 'treated-as-failed' | 'treated-as-done'
   /** A cleanup step the person told to run although a command of its scope could not be confirmed to have ended. */
@@ -431,7 +431,9 @@ export interface RunListEntry {
   status: RunStatus
   createdAt: string
   endedAt?: string
-  items?: { total: number; completed: number; failed: number; skipped: number; active: number; pending: number }
+  items?: { total: number; completed: number; failed: number; skipped: number; cancelled: number; active: number; pending: number }
+  /** Items, and steps that run once, with a warning (a scan with incomplete coverage or scan issues, places a search could not read). */
+  warnings?: number
   scanIds: string[]
   outstanding: number
   /** It waits for the person to choose the items of its loop: a planned stop, not a failure. */

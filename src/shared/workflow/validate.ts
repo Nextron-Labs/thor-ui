@@ -68,7 +68,7 @@ export function validateDefinition(def: WorkflowDefinition, opts: ValidateOption
     if (!(Number.isFinite(s.retry.delaySec) && s.retry.delaySec >= 0 && s.retry.delaySec <= 3600)) err('Delay between attempts: use 0 to 3600 seconds.', s.id, 'retry')
     validateConfig(def, p, err, warn, opts)
     validateRefs(def, p, err, warn)
-    if (isCleanup(s)) validateCleanup(def, p, s, err)
+    if (isCleanup(s)) validateCleanup(def, p, s, err, warn)
   }
   return issues
 }
@@ -234,10 +234,20 @@ function unknownReason(def: WorkflowDefinition, path: string[], here: Placed): s
   return 'is unknown: references start with params, item, steps or run.'
 }
 
-function validateCleanup(def: WorkflowDefinition, p: Placed, s: CleanupStep, err: Report) {
+function validateCleanup(def: WorkflowDefinition, p: Placed, s: CleanupStep, err: Report, warn: Report) {
   if (!s.when.length) err('Choose when the cleanup step runs: tick at least one of After success, After a failure and After Stop.', s.id, 'when')
-  const own = p.section === 'loop-cleanup' ? p.loop!.steps.map((x) => x.key) : def.steps.filter((n) => n.kind !== 'for-each').map((n) => n.key)
-  for (const k of s.undoes) if (!own.includes(k)) err(`“Undoes” names a step “${k}” that is not ${p.section === 'loop-cleanup' ? 'in the For each' : 'a step that runs once'}.`, s.id, 'undoes')
+  const own = p.section === 'loop-cleanup' ? p.loop!.steps : def.steps.filter((n): n is Step => n.kind !== 'for-each')
+  for (const k of s.undoes) if (!own.some((x) => x.key === k)) err(`“Undoes” names a step “${k}” that is not ${p.section === 'loop-cleanup' ? 'in the For each' : 'a step that runs once'}.`, s.id, 'undoes')
+  // A cleanup command that uses what a command prepared (the folder a mount reports) most likely lets go of it. Saying so under Undoes makes
+  // it run only when that command ran; either way a retry prepares it again first (audit M-38).
+  if (s.kind === 'command') {
+    const used = new Set(templateFields(s).flatMap((f) => parseTemplate(f.value).refs.filter((r) => r.path[0] === 'steps' && r.path[1]).map((r) => r.path[1])))
+    for (const x of own) {
+      if (x.kind === 'command' && used.has(x.key) && !s.undoes.includes(x.key)) {
+        warn(`It uses values of “${x.title}” but does not say that it undoes it. If it lets go of what “${x.title}” prepared (a mount, a connection), tick it under Undoes: the cleanup then runs only when “${x.title}” ran.`, s.id, 'undoes')
+      }
+    }
+  }
 }
 
 export const errorsOf = (issues: WorkflowIssue[]) => issues.filter((i) => i.severity === 'error')
