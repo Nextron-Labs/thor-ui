@@ -30,7 +30,7 @@ It writes `demo/disk-image-folders/` (git ignores it) with:
 
 The images are raw copies (`dd`) of small FAT volumes with the folders of made-up Windows systems. Nothing in them is malware: what THOR reports is a few lines of text that look like attack tools. The folder also holds `process-demo-images.thor-workflow.json`, a workflow that mounts each image read-only with `hdiutil`, scans it, publishes the HTML report and detaches the image again.
 
-1. Open **Workflows**, choose **Import** and pick `process-demo-images.thor-workflow.json`. The workflow opens in the list; **Edit** shows its steps. The mount step is a Command: THOR UI runs the script you see and knows nothing else about mounting.
+1. Open **Workflows**, choose **Import** and pick `process-demo-images.thor-workflow.json`. THOR UI shows what the workflow runs (its commands and where it publishes) and marks it *Imported, not reviewed* until you choose **Mark as reviewed**; it does not start before that. **Edit** shows its steps. The mount step is a Command: THOR UI runs the script you see and knows nothing else about mounting.
 
    ![The mount step of the demo workflow in the editor](screenshots/41-workflow-editor-command.png)
 
@@ -81,7 +81,9 @@ Mounting uses `hdiutil attach -readonly -nobrowse`. Recent macOS prints that the
 3. **Add step for each item** adds what happens to every item: a **Command** that makes it readable and reports where (`dir`), a **THOR scan** of `{{ steps.<key>.dir }}`, a **Publish reports** step.
 4. **Add cleanup step** under the For each adds what undoes the preparation, with **Undoes** set to the step it undoes.
 5. Set what happens when a step fails (**When it fails**), and the success checks of commands.
-6. **Save**. The problems listed at the bottom keep the workflow from starting until they are solved; each links to its step.
+6. **Save** (or Cmd+S / Ctrl+S). The problems listed at the bottom keep the workflow from starting until they are solved; each links to its step. Leaving the editor with unsaved changes offers **Save and leave**, **Discard changes** and **Keep editing**.
+
+The arrows beside a step move it up and down. A step that runs once can be moved into the For each, and a step of the For each out of it, with the button beside the arrows: a step before the For each becomes its first step, one after it its last; the first step of the For each moves out before it, any other after it. In the script box, Tab indents; press Esc, then Tab, to move on with the keyboard.
 
 The editor's own help texts describe every field; the rest of this page explains how each part behaves.
 
@@ -92,7 +94,7 @@ The editor's own help texts describe every field; the rest of this page explains
 | Step | What it does |
 | --- | --- |
 | **Input list** | A list of values or records that you type in, or that a list or table parameter supplies at the start, for example host names with their shares. |
-| **Find files** | Files in a directory that match name patterns (`*.E01`), with exclusions; subdirectories only when asked. A link to a file is taken like the file; a link to a folder is not followed and a link that leads nowhere is not taken, and each is said in a warning of the step. |
+| **Find files** | Files in a directory that match name patterns (`*.E01`, `*.{dd,E01}` for either), with exclusions; subdirectories only when asked. A link to a file is taken like the file; a link to a folder is not followed and a link that leads nowhere is not taken, and each is said in a warning of the step. |
 | **Find folders** | Subdirectories of a directory; by default only the immediate ones. With *Split the directory*, every file below the directory is in exactly one result (see below). |
 | **Command** | Your own command or script, run with the shell you choose. |
 | **THOR scan** | A scan configured like a new scan. It is checked and queued like any other scan and ends when THOR has finished writing its results. |
@@ -153,7 +155,7 @@ The interpreter is looked up on `PATH` when THOR UI starts, and the editor shows
 
 ### Inputs
 
-Workflow values reach a script as environment variables only, never as part of its text: the editor refuses `{{ … }}` in the script. A value is therefore always data, and spaces, quotes, `$`, `%`, `!`, `&`, `|` and non-ASCII characters arrive exactly as they are. Choose **Insert value** in the script box and THOR UI adds an input and writes the variable in the syntax of the shell:
+Workflow values reach a script as environment variables only, never as part of its text: the editor refuses a reference such as `{{ params.target }}` in the script. Braces a script uses for itself, such as `{{x}}` in a Python f-string or `docker inspect -f '{{.State.Running}}'`, are left alone. A value is therefore always data, and spaces, quotes, `$`, `%`, `!`, `&`, `|` and non-ASCII characters arrive exactly as they are. Choose **Insert value** in the script box and THOR UI adds an input and writes the variable in the syntax of the shell:
 
 | Shell | Use an input named `IMAGE` as |
 | --- | --- |
@@ -162,7 +164,7 @@ Workflow values reach a script as environment variables only, never as part of i
 | cmd | `"!IMAGE!"` (with `/v:on`; `%IMAGE%` would let `&` or `|` in the value be read as commands, and the editor warns about it) |
 | Python | `os.environ["IMAGE"]` |
 
-A list input arrives as the path of a file with one entry per line (a record as one line of JSON), because Windows limits the size of environment variables. Input names use letters, digits and `_`; `PATH`, `COMSPEC`, `SYSTEMROOT`, `TEMP`, `HOME` and the names that start with `THOR_UI_` are reserved.
+A list input arrives as the path of a file with one entry per line (a record as one line of JSON), because Windows limits the size of environment variables. Input names use letters, digits and `_`. Reserved are the names THOR UI sets (`THOR_UI_…`), those the shells need (`PATH`, `COMSPEC`, `SYSTEMROOT`, `TEMP`, `TMPDIR`, `HOME`, `SHELL`), and those an interpreter reads when it starts, which would change what runs instead of handing over a value (`IFS`, `BASH_ENV`, `ENV`, `LD_…`, `DYLD_…`, `PYTHON…`, `PERL5LIB`, `NODE_OPTIONS`, `PSModulePath` and a few more). An input the script does not mention is pointed out: it is most likely one that was renamed in the list and not in the script.
 
 THOR UI sets these as well:
 
@@ -291,7 +293,7 @@ Runs are written to disk before every command and every scan starts, so after a 
 - a scan step takes over what became of its scan: a scan THOR finished while THOR UI was closed counts, a scan that never left the queue runs again on Continue, an interrupted scan waits for your decision;
 - Find, Input list and Publish steps run again on Continue (publishing counts its own earlier copies).
 
-**Continue** goes on with the run. Until you choose it, nothing of the run moves: the decisions, **Retry**, **Skip the item** and the cleanup actions are switched off, because a decision would otherwise start the item's next steps at once. Secrets are not kept when THOR UI ends, so Continue asks again for the ones the run was started with, held to the same rules as at the start. A run you had paused stays paused (and was pausing: it goes on pausing), and an item that waits for you keeps new items from starting.
+**Continue** first shows the commands the run goes on with: a run is continued from its own copy of the workflow, which may not be one you started on this computer (a run in a results folder you received). Until you choose it, nothing of the run moves: the decisions, **Retry**, **Skip the item** and the cleanup actions are switched off, because a decision would otherwise start the item's next steps at once. Secrets are not kept when THOR UI ends, so Continue asks again for the ones the run was started with, held to the same rules as at the start. A run you had paused stays paused (and was pausing: it goes on pausing), and an item that waits for you keeps new items from starting.
 
 Closing THOR UI while workflows run asks first, like closing it during a scan. **Stop and exit** stops the workflows (their cleanup runs) and cancels the scans before the application closes; no scan or workflow starts while it closes. A run that waits for your decision is named in the question: what it set up stays in place while it waits, so **Stop and exit** stops it too and runs its cleanup, and when nothing else runs, **Exit** leaves it as it is, to be continued after the next start. A run that THOR UI's last end interrupted and that you have not continued stays as it is.
 
@@ -309,7 +311,9 @@ A parameter of the kind *secret* (a password, a token) is asked for at every sta
 | Runs | `workflow-runs/<start>_<name>_<id>/` in the results folder, beside the scans |
 | In a run folder | `workflow-run.json` (the run: definition used, parameters without secrets, every attempt), `steps/<key>/` and `items/<n>/<key>/` with each attempt's script, output and outputs file, `items/<n>/work/` (the item's work folder while it runs; that is why no step can have the key `work`) |
 
-A file that cannot be read is set aside (`….damaged-<time>`) and reported, never dropped. **Export** writes a workflow to a `.thor-workflow.json` file and **Import** reads one as a new workflow; a definition never holds a secret value.
+A file that cannot be read, or that does not hold a complete workflow (a step without a title, a step of a kind this version does not know), is set aside (`….damaged-<time>`) and reported, never dropped; the same holds for a damaged run file. Import and Save check the whole workflow before anything is written. **Export** writes a workflow to a `.thor-workflow.json` file and **Import** reads one as a new workflow; a definition never holds a secret value. An imported workflow starts only once it has been reviewed: **Review and start** shows its commands, their shells and scripts, and where it publishes, and **Mark as reviewed** lets it start. Editing and saving it does not count as a review.
+
+Step keys name folders of the run, so two keys that differ only in letter case (`Prepare`, `prepare`) are refused: Windows and macOS would put both in one folder.
 
 ## Examples
 

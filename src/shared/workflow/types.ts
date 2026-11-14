@@ -207,6 +207,11 @@ export interface WorkflowDefinition {
   cleanup: CleanupStep[]
   createdAt: string
   updatedAt: string
+  /**
+   * It came from a file: it does not start until the person has looked at what it runs (its commands, where it publishes), audit M-47.
+   * Kept by the application: saving in the editor does not change it, and an export leaves it out.
+   */
+  imported?: { at: string; file?: string; reviewedAt?: string }
 }
 
 // ---- Runs ----

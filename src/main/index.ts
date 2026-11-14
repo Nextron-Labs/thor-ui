@@ -684,6 +684,11 @@ app.whenReady().then(async () => {
     const r = await dialog.showOpenDialog(win!, { title: checkedText(title, 200, 'a title'), properties: ['openDirectory', 'createDirectory'] })
     return r.canceled ? null : grants.add(r.filePaths[0])
   })
+  // A parameter of the kind "Folder or file" (audit L-62: only a folder could be chosen).
+  handle('dialog:file', async (_e, title: string) => {
+    const r = await dialog.showOpenDialog(win!, { title: checkedText(title, 200, 'a title'), properties: ['openFile'] })
+    return r.canceled ? null : grants.add(r.filePaths[0])
+  })
   handle('dialog:lic', async () => {
     const r = await dialog.showOpenDialog(win!, { title: 'Select license', properties: ['openFile'], filters: [{ name: 'THOR license', extensions: ['lic'] }] })
     return r.canceled ? null : grants.add(r.filePaths[0])
@@ -943,6 +948,7 @@ app.whenReady().then(async () => {
     }
   })
   handle('workflows:delete', (_e, id: unknown) => definitions.delete(text(id)))
+  handle('workflows:markReviewed', (_e, id: unknown) => definitions.markReviewed(text(id)))
   handle('workflows:duplicate', (_e, id: unknown) => definitions.duplicate(text(id)))
   handle('workflows:validate', (_e, def: unknown) => {
     try {
@@ -963,13 +969,13 @@ app.whenReady().then(async () => {
     try {
       const st = fs.statSync(r.filePaths[0])
       if (st.size > 5 * 1024 * 1024) throw new Error('This file is too large to be a workflow.')
-      return { definition: definitions.import(fs.readFileSync(r.filePaths[0], 'utf8')) }
+      return { definition: definitions.import(fs.readFileSync(r.filePaths[0], 'utf8'), path.basename(r.filePaths[0])) }
     } catch (e: any) {
       return { error: e?.message ?? String(e) }
     }
   })
   handle('workflows:export', async (_e, id: unknown) => {
-    const def = definitions.get(text(id))
+    const def = definitions.exported(text(id))
     if (!def) return { error: 'This workflow is not available.' }
     const safe = def.name.replace(/[^\w.-]+/g, '_').replace(/^_+|_+$/g, '') || 'workflow'
     const r = await dialog.showSaveDialog(win!, { title: 'Export the workflow', defaultPath: `${safe}.thor-workflow.json`, filters: [{ name: 'THOR UI workflow', extensions: ['json'] }] })

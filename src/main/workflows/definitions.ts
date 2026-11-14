@@ -1,3 +1,4 @@
+import { checkDefinitionShape } from '../../shared/workflow/schema'
 import { clone, newId } from '../../shared/workflow/steps'
 import type { RunListEntry, WorkflowDefinition, WorkflowListEntry } from '../../shared/workflow/types'
 import type { WorkflowStore } from './store'
@@ -9,18 +10,21 @@ import type { WorkflowStore } from './store'
 
 const isObject = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
 
-/** Throws, with the reason, when this is not a definition THOR UI can open; otherwise a cleaned copy (secret defaults removed). */
+/**
+ * Throws, with the reason, when this is not a definition THOR UI can open in full (schema.ts); otherwise a cleaned copy (secret defaults
+ * removed). It is checked before anything is written: a file that only looked like a workflow used to be saved and then broke the Workflows
+ * page (audit M-48).
+ */
 export function checkDefinition(raw: unknown): WorkflowDefinition {
-  if (!isObject(raw) || raw.format !== 'thor-ui-workflow') throw new Error('This is not a THOR UI workflow.')
-  if (raw.schema !== 1) throw new Error(`This workflow was saved by a newer version of THOR UI (format ${raw.schema}). Update THOR UI to open it.`)
-  if (typeof raw.name !== 'string' || !Array.isArray(raw.steps) || !Array.isArray(raw.parameters) || !Array.isArray(raw.cleanup)) throw new Error('This workflow file is incomplete or damaged.')
-  const steps = [...raw.steps, ...raw.cleanup, ...raw.steps.filter((n: any) => n?.kind === 'for-each').flatMap((n: any) => [...(Array.isArray(n.steps) ? n.steps : [null]), ...(Array.isArray(n.cleanup) ? n.cleanup : [null])])]
-  for (const s of steps) {
-    if (!isObject(s) || typeof s.id !== 'string' || typeof s.key !== 'string' || typeof s.kind !== 'string') throw new Error('A step of this workflow is incomplete or damaged.')
-    if (s.kind !== 'for-each' && (!isObject(s.config) || !isObject(s.retry))) throw new Error(`The step “${s.title ?? s.key}” is incomplete or damaged.`)
+  const def = clone(raw) as any
+  // What a hand-written file may leave out without harm.
+  if (isObject(def)) {
+    const now = new Date().toISOString()
+    if (def.description === undefined) def.description = ''
+    if (def.createdAt === undefined) def.createdAt = now
+    if (def.updatedAt === undefined) def.updatedAt = now
   }
-  const def = clone(raw) as WorkflowDefinition
-  def.description = typeof def.description === 'string' ? def.description : ''
+  checkDefinitionShape(def)
   for (const p of def.parameters) if (p.type === 'secret') delete p.default
   return def
 }
@@ -57,8 +61,30 @@ export class DefinitionService {
   save(raw: unknown): WorkflowDefinition {
     const def = checkDefinition(raw)
     def.updatedAt = new Date().toISOString()
+    // Whether it came from a file and was reviewed is the application's to say, not the page's: saving in the editor does not change it.
+    const stored = this.get(def.id)
+    if (stored?.imported) def.imported = stored.imported
+    else delete def.imported
     this.store.saveDefinition(def)
     return def
+  }
+
+  /** The person has looked at what an imported workflow runs (audit M-47): it can start from now on. */
+  markReviewed(id: string): WorkflowDefinition | undefined {
+    const def = this.get(id)
+    if (!def?.imported) return def
+    def.imported = { ...def.imported, reviewedAt: new Date().toISOString() }
+    this.store.saveDefinition(def)
+    return def
+  }
+
+  /** What an export writes: the definition without this computer's record of where it came from. */
+  exported(id: string): WorkflowDefinition | undefined {
+    const def = this.get(id)
+    if (!def) return
+    const copy = clone(def)
+    delete copy.imported
+    return copy
   }
 
   delete(id: string) {
@@ -75,8 +101,11 @@ export class DefinitionService {
     return copy
   }
 
-  /** A definition from an exported file, saved as a new workflow of this computer. */
-  import(text: string): WorkflowDefinition {
+  /**
+   * A definition from an exported file, saved as a new workflow of this computer. It does not start until the person has reviewed what it
+   * runs (audit M-47: a colleague's file could be started at once, without its commands being shown).
+   */
+  import(text: string, file?: string): WorkflowDefinition {
     let raw: unknown
     try {
       raw = JSON.parse(text)
@@ -85,7 +114,7 @@ export class DefinitionService {
     }
     const def = checkDefinition(raw)
     const now = new Date().toISOString()
-    const imported = { ...def, id: newId(), name: this.freeName(def.name), createdAt: now, updatedAt: now }
+    const imported: WorkflowDefinition = { ...def, id: newId(), name: this.freeName(def.name), createdAt: now, updatedAt: now, imported: { at: now, ...(file ? { file } : {}) } }
     this.store.saveDefinition(imported)
     return imported
   }

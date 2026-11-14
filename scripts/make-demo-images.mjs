@@ -236,7 +236,8 @@ ${images.map((i) => `| ${i.name}.dd | ${i.about.split('.')[0]}. | ${i.about.incl
 ## Try it
 
 1. In THOR UI, open **Workflows**, choose **Import** and pick \`process-demo-images.thor-workflow.json\` in this folder.
-2. **Start** it. The folders are filled in; reports go to \`published-reports/\` here.
+2. **Review and start** it: THOR UI first shows the two commands it runs (mount and detach) and where it publishes; **Mark as reviewed and
+   start**. The folders are filled in; reports go to \`published-reports/\` here.
 3. Choose the images to process. WKS-OLD-05 fails to mount and is skipped; its cleanup has nothing to detach.
 
 Things to try: set *Items at the same time* to 2; change *Mount the image read-only* to *Wait for me* when it fails; set the file name of

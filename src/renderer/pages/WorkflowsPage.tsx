@@ -15,6 +15,7 @@ import { ConfirmDialog } from '../ui/Dialog'
 import { EmptyState } from '../ui/EmptyState'
 import { Ic } from '../ui/Ic'
 import { StartDialog } from './workflow/StartDialog'
+import { needsReview, NOT_REVIEWED, ReviewDialog } from './workflow/WorkflowCommands'
 
 /**
  * A run that waits for its items to be chosen says so: it is a planned stop, not something that went wrong. An ended run with cleanup that
@@ -52,6 +53,8 @@ export function WorkflowsPage() {
   const [showExamples, setShowExamples] = useState(false)
   const [starting, setStarting] = useState<WorkflowDefinition | null>(null)
   const [deleting, setDeleting] = useState<WorkflowDefinition | null>(null)
+  /** An imported workflow being reviewed; `start`: the start dialog follows. */
+  const [reviewing, setReviewing] = useState<{ def: WorkflowDefinition; start: boolean } | null>(null)
   const [done, setDone] = useState<{ text: string; tone?: 'err' } | null>(null)
   const { runs } = useWorkflowRuns()
   const [only, setOnly] = useState<string>()
@@ -81,7 +84,9 @@ export function WorkflowsPage() {
       const r = await window.lab.importWorkflow()
       if (r.cancelled) return
       if (r.error) throw new Error(r.error)
-      return `Imported “${r.definition!.name}”.`
+      // What it runs is shown at once (audit M-47); it does not start before it has been reviewed.
+      setReviewing({ def: r.definition!, start: false })
+      return `Imported “${r.definition!.name}”. Review what it runs before it first starts.`
     })
 
   const exportOne = (def: WorkflowDefinition) =>
@@ -191,15 +196,40 @@ export function WorkflowsPage() {
                 // "Running" for a run that had ended).
                 const current = runs.find((r) => r.workflowId === d.id)
                 const lastRun = current ?? listed
-                const loop = d.steps.find((n) => n.kind === 'for-each')
-                const count = d.steps.reduce((n, s) => n + (s.kind === 'for-each' ? s.steps.length + s.cleanup.length : 1), 0) + d.cleanup.length
-                const problems = errorsOf(validateDefinition(d)).length
+                let summary: { loop: boolean; count: number; problems: number }
+                try {
+                  summary = {
+                    loop: d.steps.some((n) => n.kind === 'for-each'),
+                    count: d.steps.reduce((n, s) => n + (s.kind === 'for-each' ? s.steps.length + s.cleanup.length : 1), 0) + d.cleanup.length,
+                    problems: errorsOf(validateDefinition(d)).length
+                  }
+                } catch (e) {
+                  // One workflow that cannot be read does not take the page with it, and can be deleted here (audit M-48).
+                  return (
+                    <tr key={d.id}>
+                      <td colSpan={3}>
+                        <span className="cell-name">{typeof d.name === 'string' && d.name ? d.name : d.id}</span>
+                        <div className="meta status--err">This workflow cannot be read ({cleanError(e)}). Delete it, or import it again from its file.</div>
+                      </td>
+                      <td>
+                        <div className="actions">
+                          <Button variant="ghost" size="sm" icon={Trash2} aria-label={`Delete workflow ${d.name ?? d.id}`} onClick={() => setDeleting(d)}>
+                            Delete
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                }
+                const { loop, count, problems } = summary
+                const unreviewed = needsReview(d)
                 return (
                   <tr key={d.id}>
                     <td>
                       <a className="cell-name" href={hrefFor({ name: 'workflow', id: d.id })}>
                         {d.name}
                       </a>
+                      {unreviewed && <span className="badge badge--warning wf-review-badge">{NOT_REVIEWED}</span>}
                       {d.description && <div className="meta wf-desc">{d.description}</div>}
                       {problems > 0 && (
                         <a className="meta status--err" href={hrefFor({ name: 'workflow', id: d.id })}>
@@ -227,8 +257,15 @@ export function WorkflowsPage() {
                         <Button variant="ghost" size="sm" iconOnly icon={Download} aria-label={`Export workflow ${d.name}`} title="Export to a file" onClick={() => void exportOne(d)} />
                         <Button variant="ghost" size="sm" iconOnly icon={Copy} aria-label={`Duplicate workflow ${d.name}`} title="Duplicate" onClick={() => void duplicate(d)} />
                         <LinkButton variant="ghost" size="sm" iconOnly icon={Pencil} aria-label={`Edit workflow ${d.name}`} title="Edit" href={hrefFor({ name: 'workflow', id: d.id })} />
-                        <Button size="sm" icon={Play} aria-label={`Start workflow ${d.name}`} disabled={problems > 0} reason={problems ? `Open the workflow to solve ${plural(problems, 'problem')} first.` : undefined} onClick={() => setStarting(d)}>
-                          Start
+                        <Button
+                          size="sm"
+                          icon={Play}
+                          aria-label={`Start workflow ${d.name}`}
+                          disabled={problems > 0}
+                          reason={problems ? `Open the workflow to solve ${plural(problems, 'problem')} first.` : undefined}
+                          onClick={() => (unreviewed ? setReviewing({ def: d, start: true }) : setStarting(d))}
+                        >
+                          {unreviewed ? 'Review and start' : 'Start'}
                         </Button>
                       </div>
                     </td>
@@ -314,6 +351,20 @@ export function WorkflowsPage() {
         )}
       </section>
 
+      {reviewing && (
+        <ReviewDialog
+          def={reviewing.def}
+          thenStart={reviewing.start}
+          onClose={() => setReviewing(null)}
+          onReviewed={(def) => {
+            const then = reviewing.start
+            setReviewing(null)
+            void reload()
+            if (then) setStarting(def)
+            else setDone({ text: `“${def.name}” is marked as reviewed and can start.` })
+          }}
+        />
+      )}
       {starting && <StartDialog definition={starting} onClose={() => setStarting(null)} onStarted={(id) => navigate({ name: 'workflow-run', id })} />}
       {deleting && (
         <ConfirmDialog

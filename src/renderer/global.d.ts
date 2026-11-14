@@ -49,6 +49,7 @@ export interface LabApi {
   /** Opens the THOR folder; a message when it cannot (audit L-68). */
   openThorFolder(): Promise<string | undefined>
   pickFolder(title: string): Promise<string | null>
+  pickFile(title: string): Promise<string | null>
   pickLicense(): Promise<string | null>
   importLicense(file: string): Promise<string>
   /** Customer Portal: the license for this workstation, or the contracts one could be issued on. */
@@ -143,6 +144,8 @@ export interface LabApi {
   /** A new, unsaved definition from an example, for this platform. */
   workflowFromExample(key: string): Promise<WorkflowDefinition | undefined>
   importWorkflow(): Promise<{ definition?: WorkflowDefinition; error?: string; cancelled?: boolean }>
+  /** An imported workflow has been reviewed: it can start. */
+  markWorkflowReviewed(id: string): Promise<WorkflowDefinition | undefined>
   exportWorkflow(id: string): Promise<{ ok?: boolean; path?: string; error?: string; cancelled?: boolean }>
   startWorkflow(id: string, params: Record<string, ParamValue>, secrets: Record<string, string>): Promise<{ runId?: string; issues?: WorkflowIssue[] }>
   workflowRuns(): Promise<RunListEntry[]>

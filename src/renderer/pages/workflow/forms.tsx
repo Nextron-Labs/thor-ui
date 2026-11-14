@@ -27,6 +27,58 @@ export function useThreadShare(itemsAtOnce: number) {
   return { budget, together, perScan: autoThreads(budget, cores, together), maxConcurrent: settings.maxConcurrent }
 }
 
+/**
+ * A list typed as text (exit codes, columns). What it shows is what the workflow holds: a change that cannot be taken is said at once and
+ * the text goes back to what is kept when the field is left (audit L-62: "0;1" stayed in the field while the workflow held no exit code).
+ */
+function ListText({ label, help, value, error, problem, onChange }: { label: string; help: string; value: string[]; error?: string; problem: (parts: string[]) => string | undefined; onChange: (parts: string[]) => void }) {
+  const split = (t: string) => t.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean)
+  const [text, setText] = useState(value.join(', '))
+  const kept = value.join(',')
+  // Follows the workflow when it changes from elsewhere (undo, another step), not while the person types an equal list.
+  useEffect(() => setText((t) => (split(t).join(',') === kept ? t : value.join(', '))), [kept]) // eslint-disable-line react-hooks/exhaustive-deps
+  const wrong = problem(split(text))
+  return (
+    <Field label={label} help={help} error={wrong ?? error}>
+      {(a) => (
+        <input
+          {...a}
+          className="input input--mono"
+          spellCheck={false}
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value)
+            const parts = split(e.target.value)
+            if (!problem(parts)) onChange(parts)
+          }}
+          onBlur={() => setText(value.join(', '))}
+        />
+      )}
+    </Field>
+  )
+}
+
+/**
+ * Tab in a script indents instead of leaving the box (audit L-61). Esc, then Tab, moves on: the box does not hold the keyboard. The text is
+ * inserted as typing, so that Undo takes it back.
+ */
+function indentOnTab(e: React.KeyboardEvent<HTMLTextAreaElement>, indent: string, escaped: React.MutableRefObject<boolean>) {
+  if (e.key === 'Escape') {
+    escaped.current = true
+    return
+  }
+  if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || escaped.current) {
+    escaped.current = false
+    return
+  }
+  e.preventDefault()
+  if (!document.execCommand('insertText', false, indent)) {
+    const el = e.currentTarget
+    el.setRangeText(indent, el.selectionStart, el.selectionEnd, 'end')
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+}
+
 export interface FormProps<K extends Step['kind']> {
   step: Of<K>
   def: WorkflowDefinition
@@ -97,6 +149,8 @@ function inputNameFor(path: string, taken: string[]): string {
 export function CommandForm({ step, scope, issues, change, shells }: FormProps<'command'> & { shells: ShellInfo[] }) {
   const c = step.config
   const script = useRef<HTMLTextAreaElement>(null)
+  /** Esc was pressed in the script: the next Tab leaves it. */
+  const escaped = useRef(false)
   const shell = shells.find((s) => s.kind === c.shell)
   const insertInput = (v: ScopeValue) => {
     const existing = c.inputs.find((i) => i.value.trim() === `{{ ${v.path} }}`)
@@ -133,13 +187,22 @@ export function CommandForm({ step, scope, issues, change, shells }: FormProps<'
       </Field>
       <Field
         label="Command or script"
-        help={<>Workflow values reach the script as environment variables only: choose Insert value, and THOR UI adds an input and writes {SHELLS[c.shell].varSyntax('NAME')} for you. Output to stderr alone does not count as a failure.</>}
+        help={<>Workflow values reach the script as environment variables only: choose Insert value, and THOR UI adds an input and writes {SHELLS[c.shell].varSyntax('NAME')} for you. Output to stderr alone does not count as a failure. Tab indents; to move on with the keyboard, press Esc, then Tab.</>}
         error={errFor(issues, 'script')}
       >
         {(a) => (
           <div className="wf-value">
             {/* As tall as the script, within limits: the examples' comments are meant to be read. */}
-            <textarea {...a} ref={script} className="textarea wf-script" rows={Math.min(30, Math.max(8, c.script.split('\n').length + 1))} spellCheck={false} value={c.script} onChange={(e) => change((s) => void (s.config.script = e.target.value))} />
+            <textarea
+              {...a}
+              ref={script}
+              className="textarea wf-script"
+              rows={Math.min(30, Math.max(8, c.script.split('\n').length + 1))}
+              spellCheck={false}
+              value={c.script}
+              onChange={(e) => change((s) => void (s.config.script = e.target.value))}
+              onKeyDown={(e) => indentOnTab(e, c.shell === 'python' ? '    ' : '  ', escaped)}
+            />
             <div className="wf-value__tools">
               <InsertValueMenu values={scope.filter((v) => !v.stepKey || v.stepKey !== step.key)} onPick={insertInput} />
             </div>
@@ -216,16 +279,17 @@ export function CommandForm({ step, scope, issues, change, shells }: FormProps<'
 
       <fieldset className="wf-group">
         <legend className="h3">Success checks</legend>
-        <Field label="Exit codes that mean success" help="Separated by commas." error={errFor(issues, 'checks.exitCodes')}>
-          {(a) => (
-            <input
-              {...a}
-              className="input input--mono"
-              defaultValue={c.checks.exitCodes.join(', ')}
-              onBlur={(e) => change((s) => void (s.config.checks.exitCodes = e.target.value.split(/[\s,]+/).filter(Boolean).map(Number).filter((n) => Number.isInteger(n))))}
-            />
-          )}
-        </Field>
+        <ListText
+          label="Exit codes that mean success"
+          help="Separated by commas, for example 0, 1."
+          value={c.checks.exitCodes.map(String)}
+          error={errFor(issues, 'checks.exitCodes')}
+          problem={(parts) => {
+            const bad = parts.filter((x) => !/^-?\d+$/.test(x))
+            return bad.length ? `Not a whole number: ${bad.join(', ')}. Only whole numbers are kept.` : undefined
+          }}
+          onChange={(parts) => change((s) => void (s.config.checks.exitCodes = parts.map(Number)))}
+        />
         <Field label="The output must contain" optional>
           {(a) => <input {...a} className="input" value={c.checks.outputContains ?? ''} onChange={(e) => change((s) => void (s.config.checks.outputContains = e.target.value || undefined))} />}
         </Field>
@@ -426,22 +490,19 @@ export function InputListForm({ step, def, scope, issues, change }: FormProps<'i
       {errFor(issues, 'parameter') && <div className="field__error">{errFor(issues, 'parameter')}</div>}
       {!c.parameter && (
         <>
-          <Field label="Columns" help="Separated by commas, for example host, share. One column gives plain values ({{ item }}), several give records ({{ item.host }})." error={errFor(issues, 'columns')}>
-            {(a) => (
-              <input
-                {...a}
-                className="input input--mono"
-                defaultValue={c.columns.join(', ')}
-                onBlur={(e) =>
-                  change((s) => {
-                    const cols = e.target.value.split(',').map((x) => x.trim()).filter(Boolean)
-                    s.config.columns = cols.length ? cols : ['value']
-                    s.config.rows = s.config.rows.map((r) => s.config.columns.map((_, i) => r[i] ?? ''))
-                  })
-                }
-              />
-            )}
-          </Field>
+          <ListText
+            label="Columns"
+            help="Separated by commas, for example host, share. One column gives plain values ({{ item }}), several give records ({{ item.host }})."
+            value={c.columns}
+            error={errFor(issues, 'columns')}
+            problem={(parts) => (parts.length ? undefined : 'Name at least one column.')}
+            onChange={(cols) =>
+              change((s) => {
+                s.config.columns = cols
+                s.config.rows = s.config.rows.map((r) => cols.map((_, i) => r[i] ?? ''))
+              })
+            }
+          />
           <table className="table wf-table__grid">
             <thead>
               <tr>

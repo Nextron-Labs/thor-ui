@@ -20,6 +20,7 @@ import { Ic } from '../ui/Ic'
 import { PathText } from '../ui/PathText'
 import { STEP_ICONS } from './workflow/icons'
 import { RunStatusBadge } from './WorkflowsPage'
+import { CommandsDialog, commandsSummary } from './workflow/WorkflowCommands'
 
 type Act = (work: () => Promise<{ ok: boolean; error?: string; needSecrets?: string[] } | void>) => Promise<void>
 
@@ -388,6 +389,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
   const [message, setMessage] = useState<string>()
   const [confirmStop, setConfirmStop] = useState(false)
   const [ending, setEnding] = useState<{ target: ExecTarget; title: string } | null>(null)
+  const [continuing, setContinuing] = useState(false)
   const [retry, setRetry] = useState<{ target: ExecTarget; title: string; cleanup: boolean; plan?: RetryPlan } | null>(null)
   const [secretsNeeded, setSecretsNeeded] = useState<{ names: string[]; confirm: string; then: (s: Record<string, string>) => Promise<unknown> } | null>(null)
   const [secretValues, setSecretValues] = useState<Record<string, string>>({})
@@ -473,6 +475,13 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
     return `${plural(sum.Alert, 'alert')} · ${plural(sum.Warning, 'warning')} · ${plural(sum.Notice, 'notice')}`
   }
 
+  const resume = async () => {
+    const r = await window.lab.resumeWorkflowRun(run.id)
+    if (!r.ok && r.needSecrets?.length) setSecretsNeeded({ names: r.needSecrets, confirm: 'Continue the run', then: (s) => window.lab.resumeWorkflowRun(run.id, s) })
+    else if (!r.ok) setMessage(r.error)
+    void reload()
+  }
+
   const openRetry = async (target: ExecTarget, title: string, cleanup: boolean) => {
     const plan = await window.lab.retryPlan(run.id, target)
     setRetry({ target, title, cleanup, plan })
@@ -501,12 +510,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
             <Button
               variant="primary"
               icon={CirclePlay}
-              onClick={async () => {
-                const r = await window.lab.resumeWorkflowRun(run.id)
-                if (!r.ok && r.needSecrets?.length) setSecretsNeeded({ names: r.needSecrets, confirm: 'Continue the run', then: (s) => window.lab.resumeWorkflowRun(run.id, s) })
-                else if (!r.ok) setMessage(r.error)
-                void reload()
-              }}
+              onClick={() => (run.status === 'interrupted' ? setContinuing(true) : void resume())}
             >
               {run.status === 'interrupted' ? 'Continue' : run.status === 'pausing' ? 'Keep running' : 'Resume'}
             </Button>
@@ -720,6 +724,25 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
             ? 'No new item starts and queued work is dropped. Commands that were running before THOR UI closed cannot be ended from here: the cleanup steps that depend on them wait until you have checked them. The other cleanup steps that apply run. Nothing is undone beyond what those steps do.'
             : 'No new item starts. Running commands are ended and running scans are cancelled (what they found so far is kept). Then the cleanup steps that apply run. Nothing is undone beyond what those steps do.'}
         </ConfirmDialog>
+      )}
+      {continuing && (
+        <CommandsDialog
+          title={`Continue the run of “${def.name}”?`}
+          def={def}
+          lead={
+            <p>
+              The run goes on with its own copy of the workflow, as it was started: {commandsSummary(def).replace(/^It /, 'it ')} Read them first if the run is not one you started on this
+              computer, such as a run in a results folder you received.
+            </p>
+          }
+          confirmLabel="Continue"
+          cancelLabel="Not now"
+          onClose={() => setContinuing(false)}
+          onConfirm={() => {
+            setContinuing(false)
+            void resume()
+          }}
+        />
       )}
       {ending && (
         <ConfirmDialog
