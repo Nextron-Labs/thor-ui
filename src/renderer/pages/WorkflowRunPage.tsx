@@ -2,7 +2,7 @@ import { ChevronDown, ChevronRight, CircleAlert, CirclePause, CirclePlay, Extern
 import { useMemo, useState } from 'react'
 import { formatDuration, formatShortDateTime, plural } from '../../shared/format'
 import { collectionsFor } from '../../shared/workflow/scope'
-import { itemCounts, loopOf, scanIdsOf, type Outstanding } from '../../shared/workflow/status'
+import { execWarnings, itemCounts, itemWarnings, loopOf, runWarnings, scanIdsOf, type Outstanding } from '../../shared/workflow/status'
 import { placedSteps, STEP_TYPES } from '../../shared/workflow/steps'
 import { isLoopExec, type Attempt, type CleanupStep, type ExecTarget, type ForEachNode, type ItemRun, type RetryPlan, type Step, type StepExec, type WorkflowDefinition, type WorkflowRun } from '../../shared/workflow/types'
 import { useNow } from '../lib/hooks'
@@ -156,7 +156,10 @@ function AttemptView({ runId, attempt, step }: { runId: string; attempt: Attempt
 }
 
 function StepBlock({ run, exec, step, item, marker }: { run: WorkflowRun; exec: StepExec; step: Step | CleanupStep; item?: ItemRun; marker: string }) {
-  const [open, setOpen] = useState(exec.status !== 'succeeded' && exec.status !== 'pending' && exec.status !== 'not-needed' && exec.status !== 'skipped')
+  // A step that succeeded with warnings (a scan with incomplete coverage, places a search could not read) is open, and says so in its header
+  // (audit M-40: it was folded away under "Succeeded").
+  const warnings = execWarnings(exec)
+  const [open, setOpen] = useState((exec.status !== 'succeeded' && exec.status !== 'pending' && exec.status !== 'not-needed' && exec.status !== 'skipped') || warnings.length > 0)
   const last = exec.attempts[exec.attempts.length - 1]
   return (
     <li className="wf-exec">
@@ -169,15 +172,18 @@ function StepBlock({ run, exec, step, item, marker }: { run: WorkflowRun; exec: 
         </span>
         <span className="wf-step__marker">{marker}</span>
         {exec.status === 'blocked' && 'when' in step ? <Badge map={{ blocked: ON_HOLD }} value="blocked" /> : <Badge map={EXEC_STATUS} value={exec.status} />}
+        {warnings.length > 0 && <span className="badge badge--warning">{warnings.length === 1 ? 'Warning' : `${warnings.length} warnings`}</span>}
         {exec.attempts.length > 1 && <span className="meta">{exec.attempts.length} attempts</span>}
         {last?.durationMs !== undefined && <span className="meta num">{formatDuration(last.durationMs)}</span>}
       </button>
       {exec.reason && <p className={`wf-exec__reason ${exec.status === 'failed' || exec.status === 'blocked' ? 'status--err' : exec.status === 'uncertain' ? 'status--warn' : 'meta'}`}>{exec.reason}</p>}
       {exec.effect && (
         <p className="meta wf-exec__reason">
-          {exec.effect.state === 'undone'
-            ? `Reversed afterwards by the cleanup step “${titleIn(run, exec.effect.by)}” (${formatShortDateTime(exec.effect.at)}).`
-            : `The cleanup step “${titleIn(run, exec.effect.by)}” failed, so what this step prepared may still be in place. See Open actions.`}
+          {exec.effect.handled
+            ? `${exec.effect.state === 'undone' ? 'Let go of by hand' : 'Not known whether it was let go of'}: you decided about the cleanup step “${titleIn(run, exec.effect.by)}” (${formatShortDateTime(exec.effect.at)}). A retry prepares it again.`
+            : exec.effect.state === 'undone'
+              ? `Reversed afterwards by the cleanup step “${titleIn(run, exec.effect.by)}” (${formatShortDateTime(exec.effect.at)}).`
+              : `The cleanup step “${titleIn(run, exec.effect.by)}” failed, so what this step prepared may still be in place. See Open actions.`}
         </p>
       )}
       {open && exec.attempts.length > 0 && (
@@ -211,7 +217,7 @@ function failedMeans(step: Step | CleanupStep | undefined, label?: string): stri
 
 type Decision = { title: string; body: string; confirm: string; run: () => Promise<{ ok: boolean; error?: string; needSecrets?: string[] } | void> }
 
-function OutstandingPanel({ run, items, act, onRetry }: { run: WorkflowRun; items: Outstanding[]; act: Act; onRetry: (t: ExecTarget, title: string, cleanup: boolean) => void }) {
+function OutstandingPanel({ run, items, act, onRetry, busy }: { run: WorkflowRun; items: Outstanding[]; act: Act; onRetry: (t: ExecTarget, title: string, cleanup: boolean) => void; busy: boolean }) {
   const [decision, setDecision] = useState<Decision | null>(null)
   if (!items.length) return null
   const target = (o: Outstanding): ExecTarget => ({ stepId: o.stepId!, ...(o.item !== undefined ? { item: o.item } : {}) })
@@ -259,7 +265,8 @@ function OutstandingPanel({ run, items, act, onRetry }: { run: WorkflowRun; item
               </div>
               <div className="meta">{o.message}</div>
             </div>
-            <div className="wf-out__actions">
+            {/* While an action is under way the buttons wait for it: a second click used to come back as a false error (audit L-58). */}
+            <div className="wf-out__actions" aria-busy={busy || undefined} style={busy ? { pointerEvents: 'none', opacity: 0.6 } : undefined}>
               {o.actions.includes('retry') && (
                 <Button size="sm" icon={RotateCcw} disabled={!!held} reason={held} onClick={() => onRetry(target(o), o.title, o.kind === 'cleanup' || !!(stepOf(o) && 'when' in stepOf(o)!))}>
                   {o.kind === 'cleanup' || (o.kind === 'uncertain' && stepOf(o) && 'when' in stepOf(o)!) ? 'Retry cleanup' : 'Retry'}
@@ -378,13 +385,20 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
   const [openItem, setOpenItem] = useState<number | undefined>(item)
   const now = useNow(!!view && isRunActive(view.run.status))
 
+  const [busy, setBusy] = useState(false)
   const act: Act = async (work) => {
+    if (busy) return
     setMessage(undefined)
-    const r = await work()
-    if (r && !r.ok) {
-      setMessage(r.error ?? (r.needSecrets?.length ? 'This needs the secrets of the run: choose Continue or Retry, which ask for them.' : 'That did not work.'))
+    setBusy(true)
+    try {
+      const r = await work()
+      if (r && !r.ok) {
+        setMessage(r.error ?? (r.needSecrets?.length ? 'This needs the secrets of the run: choose Continue or Retry, which ask for them.' : 'That did not work.'))
+      }
+      await reload()
+    } finally {
+      setBusy(false)
     }
-    void reload()
   }
 
   const steps = useMemo(() => (view ? new Map(placedSteps(view.run.definition).map((p) => [p.step.id, p.step])) : new Map()), [view])
@@ -396,6 +410,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
   const loop = loopOf(run)
   const loopNode = def.steps.find((n) => n.kind === 'for-each')
   const counts = itemCounts(run)
+  const warned = runWarnings(run)
   const scanCount = scanIdsOf(run).length
   const active = isRunActive(run.status)
   const ended = !!run.endedAt && !active
@@ -434,6 +449,16 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
     }
     if (i.cleanup.some((x) => x.status === 'failed' || x.status === 'blocked')) return 'Cleanup is outstanding'
     if (i.steps.some((x) => x.status === 'uncertain')) return `Outcome unknown: ${steps.get(i.steps.find((x) => x.status === 'uncertain')!.stepId)?.title ?? 'a step'}`
+  }
+
+  /** What an item's scans found, in short (audit M-40: the item said only "Completed"). */
+  const findingsOf = (i: ItemRun) => {
+    const found = i.steps.map((e) => e.attempts.at(-1)?.scan).filter((x): x is NonNullable<typeof x> => !!x)
+    if (!found.length) return undefined
+    const sum = found
+      .map((x) => runs.find((r) => r.config.id === x.id)?.counts ?? x.counts)
+      .reduce((a, c) => ({ Alert: a.Alert + c.Alert, Warning: a.Warning + c.Warning, Notice: a.Notice + c.Notice }), { Alert: 0, Warning: 0, Notice: 0 })
+    return `${plural(sum.Alert, 'alert')} · ${plural(sum.Warning, 'warning')} · ${plural(sum.Notice, 'notice')}`
   }
 
   const openRetry = async (target: ExecTarget, title: string, cleanup: boolean) => {
@@ -491,8 +516,14 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
             {counts.completed} of {plural(counts.total, 'item')} completed
             {counts.failed ? ` · ${counts.failed} failed` : ''}
             {counts.skipped ? ` · ${counts.skipped} skipped` : ''}
+            {counts.cancelled ? ` · ${counts.cancelled} stopped` : ''}
             {counts.active ? ` · ${counts.active} active` : ''}
             {counts.notRun ? ` · ${counts.notRun} not run` : ''}
+          </span>
+        )}
+        {warned.items + warned.steps > 0 && (
+          <span className="runmeta__item status--warn">
+            {[warned.items ? plural(warned.items, 'item') : '', warned.steps ? plural(warned.steps, 'step that runs once', 'steps that run once') : ''].filter(Boolean).join(' and ')} with warnings (incomplete coverage, scan issues, places not searched)
           </span>
         )}
         {scanCount > 0 && (
@@ -508,7 +539,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
       {view.saveError && <Banner tone="error" title="The run could not be saved">{view.saveError}</Banner>}
 
       {loop?.status === 'choosing' && <ChooseItems run={run} act={act} />}
-      <OutstandingPanel run={run} items={view.outstanding.filter((o) => o.kind !== 'choose-items')} act={act} onRetry={(t, title, cleanup) => void openRetry(t, title, cleanup)} />
+      <OutstandingPanel run={run} items={view.outstanding.filter((o) => o.kind !== 'choose-items')} act={act} busy={busy} onRetry={(t, title, cleanup) => void openRetry(t, title, cleanup)} />
 
       {topBefore.length > 0 && (
         <section className="wf-run-section" aria-labelledby="run-before">
@@ -559,6 +590,12 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
                     <span className="wf-item__n num">{i.index + 1}</span>
                     <span className="wf-item__label mono">{i.label}</span>
                     <Badge map={ITEM_STATUS} value={i.status} />
+                    {itemWarnings(i).length > 0 && (
+                      <span className="badge badge--warning" title={itemWarnings(i).join('\n')}>
+                        {itemWarnings(i).some((w) => /coverage/i.test(w)) ? 'Incomplete coverage' : itemWarnings(i).length === 1 ? 'Warning' : `${itemWarnings(i).length} warnings`}
+                      </span>
+                    )}
+                    {findingsOf(i) && <span className="meta num">{findingsOf(i)}</span>}
                     {cur && <span className="meta">{cur}</span>}
                     {i.round > 1 && <span className="meta">{i.round === 2 ? 'Retried once' : `Retried ${i.round - 1} times`}</span>}
                   </button>

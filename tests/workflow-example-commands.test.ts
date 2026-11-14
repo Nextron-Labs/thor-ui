@@ -93,6 +93,23 @@ describe.runIf(process.platform === 'darwin')('macOS: hdiutil', () => {
     expect(down.exitCode).toBe(0)
     expect(fs.readdirSync(work)).toEqual([])
   }, SLOW_MS)
+
+  // Audit M-37: an image that is attached although the step that attached it reported no device (it failed half way): the release finds
+  // the device by the image and lets it go.
+  it('lets go of an image that is attached without a reported device', async () => {
+    fs.writeFileSync(path.join(dir, 'half.dd'), Buffer.alloc(1024 * 1024, 0x5a))
+    const image = path.join(dir, 'half.dd')
+    execFileSync('hdiutil', ['attach', '-readonly', '-nomount', '-imagekey', 'diskimage-class=CRawDiskImage', image])
+    try {
+      expect(execFileSync('hdiutil', ['info'], { encoding: 'utf8' })).toContain('half.dd')
+      const down = await step(way('macos-hdiutil'), 'tearDown', { IMAGE: image, DEVICE: '' })
+      expect(down.exitCode, down.log).toBe(0)
+      expect(execFileSync('hdiutil', ['info'], { encoding: 'utf8' })).not.toContain('half.dd')
+    } finally {
+      const left = /^image-path\s*:\s*(.*half\.dd)$[\s\S]*?^(\/dev\/disk\d+)\s/m.exec(execFileSync('hdiutil', ['info'], { encoding: 'utf8' }))
+      if (left) execFileSync('hdiutil', ['detach', left[2]])
+    }
+  }, SLOW_MS)
 })
 
 // These attach disk images with root or administrator rights: on CI's throwaway machines, and elsewhere only when asked for.

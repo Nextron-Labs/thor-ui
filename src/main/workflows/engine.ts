@@ -196,6 +196,15 @@ export class WorkflowEngine extends EventEmitter {
   get(id: string): RunView | undefined {
     const live = this.lives.get(id)
     if (!live) return
+    // A work folder that was left in place and is gone now (removed by hand, or by a cleanup tried again) is no longer an open action (audit L-58).
+    let gone = false
+    for (const i of loopOf(live.run)?.items ?? []) {
+      if (i.workDirLeft && !fs.existsSync(i.workDirLeft)) {
+        i.workDirLeft = undefined
+        gone = true
+      }
+    }
+    if (gone) this.save(live)
     return { run: live.run, folder: this.deps.store.runFolder(live.run), outstanding: outstanding(live.run), saveError: live.saveError, missingSecrets: this.missingSecrets(live) }
   }
 
@@ -288,7 +297,11 @@ export class WorkflowEngine extends EventEmitter {
     return {}
   }
 
-  private lookupFor(live: Live, item?: ItemRun, locals: Record<string, string> = {}): Lookup {
+  /**
+   * `cleanup`: values for a cleanup step. It also gets what a step that failed, timed out or was stopped reported before it ended (its last
+   * attempt's outputs): a device that step attached has to be let go, and the cleanup used to get an empty DEVICE (audit M-37).
+   */
+  private lookupFor(live: Live, item?: ItemRun, locals: Record<string, string> = {}, cleanup = false): Lookup {
     const run = live.run
     return (p) => {
       const name = p.join('.')
@@ -310,7 +323,9 @@ export class WorkflowEngine extends EventEmitter {
           if (b === 'failed') return String(items.filter((i) => i.status === 'failed' || i.status === 'skipped').length)
           return
         }
-        return found.exec?.status === 'succeeded' ? found.exec.outputs?.[b] : undefined
+        if (found.exec?.status === 'succeeded') return found.exec.outputs?.[b]
+        if (cleanup && found.exec) return [...found.exec.attempts].reverse().find((x) => x.outputs)?.outputs?.[b]
+        return undefined
       }
     }
   }
@@ -334,8 +349,8 @@ export class WorkflowEngine extends EventEmitter {
     return `Needs ${ref.raw}, which has no value.`
   }
 
-  private resolveTextIn(live: Live, t: string, item?: ItemRun, locals?: Record<string, string>): { value: string } | StepResult {
-    const r = resolveText(t, this.lookupFor(live, item, locals))
+  private resolveTextIn(live: Live, t: string, item?: ItemRun, locals?: Record<string, string>, cleanup = false): { value: string } | StepResult {
+    const r = resolveText(t, this.lookupFor(live, item, locals, cleanup))
     if (r.missing.length) return { kind: 'blocked', reason: this.missingReason(live, r.missing[0], item) }
     if (r.problems.length) return { kind: 'failed', error: r.problems.join(' ') }
     return { value: r.value! }
@@ -719,8 +734,10 @@ export class WorkflowEngine extends EventEmitter {
     const dir = path.join(this.scopeDir(live, item), 'work')
     try {
       fs.rmdirSync(dir)
+      item.workDirLeft = undefined
     } catch (e: any) {
       if (e?.code !== 'ENOENT') item.workDirLeft = dir
+      else item.workDirLeft = undefined
     }
   }
 
@@ -741,6 +758,9 @@ export class WorkflowEngine extends EventEmitter {
         exec.attempts.push(attempt)
         exec.status = 'running'
         exec.reason = undefined
+        // A decision about an attempt whose outcome was not known (run it again) is about that attempt: if this one ends the same way, the
+        // cleanup that waits for it waits again (audit L-24).
+        exec.resolution = undefined
         this.save(live, true)
         let r: StepResult
         try {
@@ -835,7 +855,8 @@ export class WorkflowEngine extends EventEmitter {
     const base = this.attemptBase(live, step, attempt.n, item)
     const env: Record<string, string> = {}
     const inputs: NonNullable<Attempt['preview']>['inputs'] = []
-    const lookup = this.lookupFor(live, item)
+    const forCleanup = isCleanup(step)
+    const lookup = this.lookupFor(live, item, {}, forCleanup)
     for (const input of c.inputs) {
       const r = resolveValue(input.value, lookup)
       if (r.missing.length) return { kind: 'blocked', reason: this.missingReason(live, r.missing[0], item) }
@@ -855,13 +876,13 @@ export class WorkflowEngine extends EventEmitter {
     }
     let cwd: string | undefined
     if (c.workingDir?.trim()) {
-      const r = this.resolveTextIn(live, c.workingDir, item)
+      const r = this.resolveTextIn(live, c.workingDir, item, undefined, forCleanup)
       if (!('value' in r)) return r
       cwd = r.value
     }
     let mustExist: string | undefined
     if (c.checks.pathExists?.trim()) {
-      const r = this.resolveTextIn(live, c.checks.pathExists, item)
+      const r = this.resolveTextIn(live, c.checks.pathExists, item, undefined, forCleanup)
       if (!('value' in r)) return r
       mustExist = r.value
     }
@@ -878,6 +899,12 @@ export class WorkflowEngine extends EventEmitter {
     attempt.logFile = this.relative(live, `${base}.log`)
     attempt.phase = 'launching'
     this.save(live, true)
+    // The record that it starts comes first: after a crash it tells what may have run (a mount that is still there). Without it, nothing
+    // is started (audit L-24: a full disk let commands start unrecorded, and a retry mounted twice).
+    if (live.saveError) {
+      attempt.phase = 'prepared'
+      return { kind: 'failed', notLaunched: true, error: `Not started: ${live.saveError} A command is started only once the run has recorded that it starts.` }
+    }
     const exec = this.deps.exec ?? runScript
     const minute = this.deps.minuteMs ?? 60_000
     const res = await exec({
@@ -906,6 +933,20 @@ export class WorkflowEngine extends EventEmitter {
     attempt.outputTail = res.outputTail
     attempt.outputBytes = res.outputBytes
     if (res.error && !attempt.launchedAt) return { kind: 'failed', notLaunched: true, error: res.error }
+    // What it reported before it ended counts whatever happens next: its cleanup may need it (audit M-37).
+    const reported = () => {
+      try {
+        const parsed = parseOutputs(fs.readFileSync(outputFile), c.outputs)
+        const secrets = this.secretValues(live)
+        return Object.fromEntries(Object.entries(parsed.values).map(([k, v]) => [k, typeof v === 'string' ? redact(v, secrets) : Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? redact(x, secrets) : x)) : v]))
+      } catch {
+        return {}
+      }
+    }
+    if (res.terminationUnconfirmed || res.cancelled) {
+      const early = reported()
+      if (Object.keys(early).length) attempt.outputs = early
+    }
     if (res.terminationUnconfirmed) {
       return { kind: 'uncertain', reason: `The command was asked to end${res.timedOut ? ' at its time limit' : ''}, but processes it started are still running${attempt.pid ? ` (process group ${attempt.pid})` : ''}. What they hold may still be in use. Check, then decide how to go on.` }
     }
@@ -1154,6 +1195,27 @@ export class WorkflowEngine extends EventEmitter {
     return step.undoes.map((k) => this.execByKey(live, k, item)).filter((x): x is { exec: StepExec; step: Step } => !!x.exec && !!x.step)
   }
 
+  /**
+   * What a cleanup step lets go of: the steps it says it undoes, and the commands whose values it uses (a cleanup that unmounts uses the
+   * mount's folder whether or not it says that it undoes the mount). A retry runs a step that was let go of again before what needs it,
+   * instead of scanning a folder that is empty now (audit M-38).
+   */
+  private releasedBy(live: Live, step: CleanupStep, item?: ItemRun): { exec: StepExec; step: Step | CleanupStep }[] {
+    const keys = new Set(step.undoes)
+    if (step.kind === 'command') {
+      for (const k of this.depsOf(step)) {
+        const d = this.execByKey(live, k, item)
+        if (d.step && !isCleanup(d.step) && d.step.kind === 'command' && d.exec && this.launched(d.exec)) keys.add(k)
+      }
+    }
+    return [...keys].map((k) => this.execByKey(live, k, item)).filter((x): x is { exec: StepExec; step: Step } => !!x.exec && !!x.step && !isCleanup(x.step))
+  }
+
+  /** Marks what a cleanup step let go of (see releasedBy): `undone` when it did, `unknown` when that is not known. */
+  private markReleased(live: Live, step: CleanupStep, state: 'undone' | 'unknown', item?: ItemRun, handled?: boolean) {
+    for (const u of this.releasedBy(live, step, item)) u.exec.effect = { state, by: step.id, at: now(), ...(handled ? { handled: true } : {}) }
+  }
+
   private launched(exec: StepExec): boolean {
     return exec.attempts.some((a) => !!a.launchedAt || a.phase === 'launching' || a.phase === 'running' || a.outcome === 'uncertain')
   }
@@ -1167,15 +1229,20 @@ export class WorkflowEngine extends EventEmitter {
     if (!exec.force) {
       // Anything of the item (its other cleanup steps too), or of the whole run for the workflow cleanup, that may still be running.
       const scope = item ? [...item.steps, ...item.cleanup] : allExecs(live.run).map((x) => x.exec)
-      const unconfirmed = scope.find((e) => e !== exec && !e.resolution && e.attempts.some((a) => a.terminationUnconfirmed))
+      // By its last attempt: a retry that ended cleanly settles it, one that could not be confirmed again holds the cleanup back again (the
+      // decision about the attempt before it does not carry over, audit L-24).
+      const unconfirmed = scope.find((e) => e !== exec && !e.resolution && e.attempts.at(-1)?.terminationUnconfirmed)
       if (unconfirmed) {
-        const a = unconfirmed.attempts.find((x) => x.terminationUnconfirmed)!
+        const a = unconfirmed.attempts.at(-1)!
         return { kind: 'blocked', reason: `“${this.stepById(live.run, unconfirmed.stepId)?.title}” could not be confirmed to have ended${a.pid ? ` (process ${a.pid})` : ''}, so cleanup waits. Check it, then choose Run cleanup anyway.` }
       }
     }
     for (const f of templateFields(step)) {
       if (!f.value) continue
-      const r = resolveValue(f.value, this.lookupFor(live, item))
+      // Names that only exist while the step runs (a publication's {{ scan.hostname }}, {{ file.name }}) are not missing here, as the
+      // validator knows (audit M-52: a Publish reports cleanup step with the default file name never ran).
+      const locals = Object.fromEntries((f.locals ?? []).map((n) => [n, n]))
+      const r = resolveValue(f.value, this.lookupFor(live, item, locals, true))
       if (r.missing.length) return { kind: 'blocked', reason: this.missingReason(live, r.missing[0], item) }
     }
     if (step.kind === 'publish-reports') {
@@ -1194,7 +1261,7 @@ export class WorkflowEngine extends EventEmitter {
       return
     }
     const result = await this.execute(live, step, exec, item)
-    for (const u of this.undoneExecs(live, step, item)) u.exec.effect = { state: result === 'succeeded' ? 'undone' : 'unknown', by: step.id, at: now() }
+    this.markReleased(live, step, result === 'succeeded' ? 'undone' : 'unknown', item)
   }
 
   private async runCleanup(live: Live, steps: CleanupStep[], execs: StepExec[], outcome: Outcome, item?: ItemRun) {
@@ -1436,7 +1503,12 @@ export class WorkflowEngine extends EventEmitter {
     const later = run.definition.steps.filter((n, i) => i > at && run.nodes[i]?.status === 'skipped').map((n) => (n.kind === 'for-each' ? { title: `${n.title} (all its items)` } : n))
     if (run.control.stop?.reason === 'policy') {
       const waiting = (loop?.items ?? []).filter((i) => i.status === 'not-run' && i.steps.every((e) => e.status === 'pending')).length
-      const parts = [waiting ? `${plural(waiting, 'item')} that had not started ${waiting === 1 ? 'is' : 'are'} processed` : '', later.length ? `${titles(later)} ${later.length === 1 ? 'runs' : 'run'}` : ''].filter(Boolean)
+      const stopped = (loop?.items ?? []).filter((i) => i.status === 'cancelled' && i !== item).length
+      const parts = [
+        stopped ? `${plural(stopped, 'item')} that the stop cancelled while in progress ${stopped === 1 ? 'starts' : 'start'} again from the first step` : '',
+        waiting ? `${plural(waiting, 'item')} that had not started ${waiting === 1 ? 'is' : 'are'} processed` : '',
+        later.length ? `${titles(later)} ${later.length === 1 ? 'runs' : 'run'}` : ''
+      ].filter(Boolean)
       if (parts.length) notes.push(`The run then goes on where the stop left it: ${parts.join(', then ')}.`)
     } else if (!item && later.length) notes.push(`Then the steps it held up run: ${titles(later)}.`)
     if (run.endedAt && run.definition.cleanup.length) notes.push(`The run reopens. When it ends, its workflow cleanup is looked at again (${titles(run.definition.cleanup)}).`)
@@ -1486,7 +1558,22 @@ export class WorkflowEngine extends EventEmitter {
       // The failure setting of a step stopped the run: retrying goes on with what the stop left out (the items not started, the steps after).
       delete run.control.stop
       const loop = loopOf(run)
-      for (const i of loop?.items ?? []) if (i.status === 'not-run' && i.steps.every((e) => e.status === 'pending')) i.status = 'pending'
+      for (const i of loop?.items ?? []) {
+        if (i.status === 'not-run' && i.steps.every((e) => e.status === 'pending')) i.status = 'pending'
+        // Items the stop cancelled while they were in progress start again from their first step: their cleanup has run, so what they had
+        // prepared is gone (audit M-41: they stayed cancelled, listed nowhere).
+        else if (i.status === 'cancelled' && i !== item) {
+          i.history.push({ round: i.round, steps: clone(i.steps), cleanup: clone(i.cleanup) })
+          i.round++
+          i.steps = i.steps.map((e) => newExec(e.stepId))
+          i.cleanup = i.cleanup.map((e) => newExec(e.stepId))
+          i.endedAt = undefined
+          i.workDirLeft = undefined
+          i.closing = undefined
+          i.outcome = undefined
+          i.status = 'pending'
+        }
+      }
       if (loop?.status === 'done' && loop.items.some((i) => i.status === 'pending')) loop.status = 'running'
       for (const n of run.nodes) if (n.status === 'skipped' && n.reason === 'Not run: the run was stopped.') n.status = 'pending'
     }
@@ -1601,9 +1688,13 @@ export class WorkflowEngine extends EventEmitter {
       exec.reason = 'Treated as failed by you.'
     }
     if (cleanup || closed) {
+      // Only "run it again" runs a cleanup step. Treated as done or as failed, it is not run: that is what the person decided, and the record
+      // says so (audit M-45: the command ran a second time).
+      const again = cleanup && decision === 'run-again'
+      if (cleanup && !again) this.markReleased(live, step as CleanupStep, decision === 'treated-as-done' ? 'undone' : 'unknown', item, true)
       this.save(live, true)
       // A decision can let the cleanup that waited for it go on.
-      void this.cleanupAction(live, cleanup ? (step as CleanupStep) : undefined, cleanup ? exec : undefined, item)
+      void this.cleanupAction(live, again ? (step as CleanupStep) : undefined, again ? exec : undefined, item)
       return { ok: true }
     }
     if (item) {
@@ -1650,6 +1741,8 @@ export class WorkflowEngine extends EventEmitter {
     if (!found?.cleanup || !['failed', 'blocked'].includes(found.exec.status) || live.running.has(found.exec)) return { ok: false, error: 'Only a cleanup step that failed or could not run can be marked as handled.' }
     found.exec.status = 'skipped'
     found.exec.reason = `Marked as handled by you at ${new Date().toLocaleTimeString()}; THOR UI did not run it again.`
+    // Handled by hand means let go of by hand: a retry prepares again what it needs (audit M-38).
+    this.markReleased(live, found.step as CleanupStep, 'undone', found.item, true)
     this.act(live, 'marked a cleanup step as handled', found.step.title + (found.item ? ` (${found.item.label})` : ''))
     this.save(live, true)
     void this.cleanupAction(live, undefined, undefined, found.item)
@@ -1682,7 +1775,9 @@ export class WorkflowEngine extends EventEmitter {
    */
   runLog(id: string, rel: string): string | undefined {
     const live = this.liveOf(id)
-    if (!live || !allExecs(live.run).some((x) => x.exec.attempts.some((a) => a.logFile === rel))) return
+    // The attempts of earlier rounds of an item too (audit L-58: their "Open full output" led nowhere).
+    const earlier = (loopOf(live?.run as WorkflowRun)?.items ?? []).flatMap((i) => i.history.flatMap((h) => [...h.steps, ...h.cleanup]))
+    if (!live || ![...allExecs(live.run).map((x) => x.exec), ...earlier].some((e) => e.attempts.some((a) => a.logFile === rel))) return
     const folder = this.deps.store.runFolder(live.run)
     try {
       const file = fs.realpathSync(path.resolve(folder, rel))

@@ -92,6 +92,22 @@ export function itemCounts(run: WorkflowRun): ItemCounts | undefined {
   return c
 }
 
+/**
+ * Warnings of a step: those of its last attempt (a scan with incomplete coverage or issues, places a search could not read, links it did not
+ * follow). They used to stay inside a step shown as succeeded and folded away, under an item and a run that read "Completed" (audit M-40).
+ */
+export const execWarnings = (e: StepExec): string[] => (e.status === 'succeeded' ? (e.attempts.at(-1)?.warnings ?? []) : [])
+
+/** The warnings of an item's steps, each once. */
+export const itemWarnings = (i: ItemRun): string[] => [...new Set(i.steps.flatMap(execWarnings))]
+
+/** How many items, and steps that run once, have warnings. */
+export function runWarnings(run: WorkflowRun): { items: number; steps: number } {
+  const items = (loopOf(run)?.items ?? []).filter((i) => itemWarnings(i).length > 0).length
+  const steps = run.nodes.filter((n): n is StepExec => !isLoopExec(n) && execWarnings(n).length > 0).length
+  return { items, steps }
+}
+
 export type OutstandingKind = 'cleanup' | 'attention' | 'uncertain' | 'choose-items' | 'failed-step' | 'work-dir' | 'interrupted'
 export type OutstandingAction = 'retry' | 'skip-item' | 'stop' | 'run-anyway' | 'mark-handled' | 'run-again' | 'treat-failed' | 'treat-done' | 'choose-items' | 'continue' | 'open-folder'
 
@@ -163,7 +179,11 @@ export function listEntry(run: WorkflowRun): RunListEntry {
     status: deriveStatus(run),
     createdAt: run.createdAt,
     endedAt: run.endedAt,
-    items: c && { total: c.total, completed: c.completed, failed: c.failed, skipped: c.skipped, active: c.active, pending: c.pending },
+    items: c && { total: c.total, completed: c.completed, failed: c.failed, skipped: c.skipped, cancelled: c.cancelled, active: c.active, pending: c.pending },
+    ...(() => {
+      const w = runWarnings(run)
+      return w.items + w.steps ? { warnings: w.items + w.steps } : {}
+    })(),
     scanIds: scanIdsOf(run),
     outstanding: outstanding(run).filter((o) => o.kind !== 'interrupted' && o.kind !== 'choose-items').length,
     ...(loopOf(run)?.status === 'choosing' ? { choosing: true } : {})

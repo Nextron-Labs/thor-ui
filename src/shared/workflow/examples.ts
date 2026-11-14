@@ -71,7 +71,8 @@ if [ -d "$M" ]; then
   for T in "$M"/*/; do [ -d "$T" ] && sudo umount "$T" && rmdir "$T"; done
   rmdir "$M" || exit 1
 fi
-[ -z "$DEVICE" ] || sudo losetup -d "$DEVICE"`
+# Every loop device of this image, also when the mount step failed before it could report one.
+for D in $(sudo losetup -j "$IMAGE" | cut -d: -f1); do sudo losetup -d "$D" || exit 1; done`
   },
   {
     id: 'windows-builtin',
@@ -87,7 +88,8 @@ for ($i = 0; $part -and -not $part.DriveLetter -and $i -lt 10; $i++) { Start-Sle
 if ($part -and -not $part.DriveLetter) { Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber -AssignDriveLetter; $part = Get-Partition -DiskNumber $disk.Number -PartitionNumber $part.PartitionNumber }
 if (-not $part.DriveLetter) { Dismount-DiskImage -ImagePath $env:IMAGE | Out-Null; Write-Error 'No partition of the image could be given a drive letter.'; exit 1 }
 "dir=$($part.DriveLetter):\" | Out-File -Append -Encoding utf8 $env:THOR_UI_OUTPUT`,
-    tearDown: String.raw`if ((Get-DiskImage -ImagePath $env:IMAGE).Attached) { Dismount-DiskImage -ImagePath $env:IMAGE | Out-Null }`
+    tearDown: String.raw`$ErrorActionPreference = 'Stop'
+if ((Get-DiskImage -ImagePath $env:IMAGE).Attached) { Dismount-DiskImage -ImagePath $env:IMAGE | Out-Null }`
   },
   {
     id: 'windows-aim',
@@ -103,7 +105,8 @@ if (-not $device) { Write-Error ($out -join [Environment]::NewLine); exit 1 }
 $at = ($out | Select-String 'Mounted at (\S.*)').Matches | Select-Object -First 1
 if (-not $at) { Write-Error 'No volume of the image has a drive letter.'; exit 1 }
 "dir=$($at.Groups[1].Value.Trim())" | Out-File -Append -Encoding utf8 $env:THOR_UI_OUTPUT`,
-    tearDown: String.raw`if ($env:DEVICE) { aim_cli --dismount=$env:DEVICE }`
+    tearDown: String.raw`$ErrorActionPreference = 'Stop'
+if ($env:DEVICE) { aim_cli --dismount=$env:DEVICE; if ($LASTEXITCODE) { exit $LASTEXITCODE } }`
   },
   {
     id: 'macos-hdiutil',
@@ -118,7 +121,13 @@ OUT=$(hdiutil attach -readonly -nobrowse -noautoopen -imagekey diskimage-class=C
 echo "device=$(echo "$OUT" | awk 'NR==1 {print $1}')" >> "$THOR_UI_OUTPUT"
 echo "dir=$M" >> "$THOR_UI_OUTPUT"`,
     tearDown: String.raw`M="$THOR_UI_WORK_DIR/mnt"
-[ -z "$DEVICE" ] || hdiutil detach "$DEVICE" || exit 1
+D="$DEVICE"
+if [ -z "$D" ]; then
+  # The mount step failed before it could report the device: look it up by the image (hdiutil lists it under the image's real path).
+  REAL="$(cd "$(dirname "$IMAGE")" 2>/dev/null && pwd -P)/$(basename "$IMAGE")"
+  D=$(hdiutil info | awk -v a="$IMAGE" -v b="$REAL" '/^image-path/ { p = substr($0, index($0, ":") + 2); next } (p == a || p == b) && $1 ~ /^\/dev\/disk[0-9]+$/ { print $1; exit }')
+fi
+[ -z "$D" ] || hdiutil detach "$D" || exit 1
 [ ! -d "$M" ] || rmdir "$M"`
   }
 ]
