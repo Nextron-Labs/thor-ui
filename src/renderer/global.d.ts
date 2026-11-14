@@ -46,7 +46,8 @@ export interface LabApi {
   setSettings(s: Settings): Promise<Settings>
   thorInfo(withLicenses: boolean, force?: boolean): Promise<ThorInfo>
   /** Shows the THOR folder in the file manager. */
-  openThorFolder(): Promise<void>
+  /** Opens the THOR folder; a message when it cannot (audit L-68). */
+  openThorFolder(): Promise<string | undefined>
   pickFolder(title: string): Promise<string | null>
   pickLicense(): Promise<string | null>
   importLicense(file: string): Promise<string>
@@ -102,8 +103,10 @@ export interface LabApi {
   usage(id: string): Promise<UsageSeries | undefined>
   workers(id: string): Promise<WorkersSnapshot | undefined>
   skip(id: string, taskId: string): Promise<SkipResult>
-  command(id: string): Promise<string | undefined>
-  open(id: string, what: 'folder' | 'report'): Promise<void>
+  /** `powershell`: written for PowerShell, every argument a literal string. */
+  command(id: string, form?: 'shell' | 'powershell'): Promise<string | undefined>
+  /** Opens the scan's folder or report; a message when it cannot (the drive is gone, audit L-68). */
+  open(id: string, what: 'folder' | 'report'): Promise<string | undefined>
   /** Archives a scan that has ended (on) or takes it out of the archive (off). */
   archive(id: string, on: boolean): Promise<RunActionResult>
   /** Bytes in the results folder of a scan; undefined when it cannot be read. */
@@ -120,6 +123,8 @@ export interface LabApi {
   appDiagnostics(): Promise<string>
   /** How far the reading of the results folder after the start has got; and that it has finished (see Capabilities.restoring). */
   onRestoreProgress(cb: (p: { done: number; total: number }) => void): () => void
+  lowDisk(): Promise<{ folder: string; free: number; limit: number } | null>
+  onLowDisk(cb: (low: { folder: string; free: number; limit: number } | null) => void): () => void
   onRestored(cb: () => void): () => void
   /** Free space in bytes where a folder is (or would be created); undefined when it cannot be determined. */
   freeSpace(dir: string): Promise<number | undefined>

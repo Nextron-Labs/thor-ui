@@ -3,7 +3,7 @@ import { bannerIssues, issuePlace } from '../src/renderer/lib/scanIssues'
 import type { ValidationIssue } from '../src/shared/types'
 
 // Every field of ValidationIssue, checked by the type: a new field does not compile here until it is listed.
-const EVERY_FIELD = { roots: 1, mappings: 1, outputDir: 1, sourceHostname: 1, threads: 1, license: 1, excludes: 1, customFlags: 1 } satisfies Record<ValidationIssue['field'], 1>
+const EVERY_FIELD = { roots: 1, mappings: 1, outputDir: 1, sourceHostname: 1, threads: 1, license: 1, excludes: 1, customFlags: 1, fileSizeLimit: 1 } satisfies Record<ValidationIssue['field'], 1>
 const FIELDS = Object.keys(EVERY_FIELD) as ValidationIssue['field'][]
 
 describe('where New scan shows what the main process refuses', () => {

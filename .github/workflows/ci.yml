@@ -50,6 +50,7 @@ jobs:
           xvfb-run -a node scripts/e2e-queue-limit.mjs
           xvfb-run -a node scripts/e2e-start-refusals.mjs
           xvfb-run -a node scripts/e2e-newscan.mjs
+          xvfb-run -a node scripts/e2e-new-scan-form.mjs
           xvfb-run -a node scripts/e2e-settings-folder.mjs
           xvfb-run -a node scripts/e2e-settings-page.mjs
           xvfb-run -a node scripts/e2e-setup.mjs

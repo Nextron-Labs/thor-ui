@@ -81,6 +81,8 @@ try {
 
   console.log('a folder with a comma in its name')
   await open(page)
+  // The host name and the evidence of the last scan are not kept after a start (audit M-13): both are entered again.
+  await field(page, 'Source host name or evidence label').fill('WKS-EX')
   await field(page, 'Evidence directory', { exact: true }).fill(withComma)
   const id2 = await startAndWaitForRun(page)
   await finished(page, id2)

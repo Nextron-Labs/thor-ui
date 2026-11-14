@@ -556,15 +556,31 @@ app.whenReady().then(async () => {
     }
   }
   let checkingDisk = false
+  /**
+   * The drive of the results folder while scans write to it: low on space is said in the window (a banner, see app:lowDisk), whether or not
+   * desktop notifications are on, which they are not by default (audit L-31). A scan that fills the drive leaves damaged records behind.
+   */
+  let lowDisk: { folder: string; free: number; limit: number } | undefined
   const diskTimer = setInterval(async () => {
-    if (checkingDisk || !notificationSettings(settings.notifications).enabled) return
+    if (checkingDisk) return
     checkingDisk = true
     try {
+      const limit = notificationSettings(settings.notifications).lowDiskGiB * 1024 ** 3
       const folders = new Map<string, (ReturnType<RunManager['list']>)[number]>()
       for (const run of runs.list()) if (['Starting', 'Running', 'Finalizing'].includes(run.state)) folders.set(path.dirname(run.config.outputDir), run)
-      for (const [folder, run] of folders) notifications.disk(folder, await freeSpace(folder), run)
+      let low: typeof lowDisk
+      for (const [folder, run] of folders) {
+        const free = await freeSpace(folder)
+        if (notificationSettings(settings.notifications).enabled) notifications.disk(folder, free, run)
+        if (free !== undefined && free < limit && (!low || free < low.free)) low = { folder, free, limit }
+      }
+      if (JSON.stringify(low) !== JSON.stringify(lowDisk)) {
+        lowDisk = low
+        send('app:lowDisk', lowDisk ?? null)
+      }
     } finally { checkingDisk = false }
   }, 30000)
+  handle('app:lowDisk', () => lowDisk ?? null)
   diskTimer.unref()
   app.once('will-quit', () => { clearInterval(diskTimer); for (const notice of nativeNotifications) notice.close() })
   handle('notifications:test', () => showNotification({ runId: '', title: 'THOR UI - Test notification', body: 'Desktop notifications are working.' }))
@@ -601,14 +617,23 @@ app.whenReady().then(async () => {
   // THOR is not started for the license while thor-util replaces its files.
   handle('thor:info', (_e, withLicenses: boolean, force?: boolean) => getThorInfo(settings.thorDir, withLicenses && !utilRunning(), !!force))
   // A folder only: opening a file would run it.
-  handle('thor:openFolder', () => {
+  /**
+   * Opens a folder or file in the system's file manager, and says so in a small dialog when that fails: an Open button that did nothing
+   * when a drive was gone said nothing at all (audit L-68). Answers the message, or undefined when it opened.
+   */
+  const openOrSay = async (target: string | undefined, missing: string): Promise<string | undefined> => {
+    const problem = !target || !fs.existsSync(target) ? missing : (await shell.openPath(target)) || undefined
+    if (problem && win && !win.isDestroyed()) void dialog.showMessageBox(win, { type: 'warning', message: 'It could not be opened.', detail: problem, buttons: ['OK'] })
+    return problem
+  }
+  handle('thor:openFolder', async () => {
     if (!settings.thorDir) return
     try {
-      if (!fs.statSync(settings.thorDir).isDirectory()) return 'The THOR folder is not a folder.'
+      if (!fs.statSync(settings.thorDir).isDirectory()) return openOrSay(undefined, `The THOR folder ${settings.thorDir} is not a folder.`)
     } catch {
-      return 'The THOR folder is not there.'
+      return openOrSay(undefined, `The THOR folder is not there: ${settings.thorDir}. Its drive may have been removed.`)
     }
-    return shell.openPath(settings.thorDir)
+    return openOrSay(settings.thorDir, '')
   })
   handle('dialog:folder', async (_e, title: string) => {
     const r = await dialog.showOpenDialog(win!, { title: checkedText(title, 200, 'a title'), properties: ['openDirectory', 'createDirectory'] })
@@ -715,7 +740,19 @@ app.whenReady().then(async () => {
     if (utilRunning()) return { status: 'unchecked', message: 'thor-util is replacing files in the THOR folder. Try again when it has finished.' }
     return checkCustomFlags(settings.thorDir, args)
   })
-  handle('scan:validate', async (_e, d: unknown) => (await prepareScan(scanDraft(d), settings)).issues)
+  // While the form is typed in: the look at an evidence directory of the last few seconds is used again, not a new process for every key (audit
+  // L-42). Start always looks again.
+  const recentSources = new Map<string, { at: number; check: ReturnType<typeof sourceProbe.check> }>()
+  const recentSource = (p: string) => {
+    const now = Date.now()
+    for (const [k, v] of recentSources) if (now - v.at > 10_000) recentSources.delete(k)
+    const known = recentSources.get(p)
+    if (known) return known.check
+    const check = sourceProbe.check(p)
+    recentSources.set(p, { at: now, check })
+    return check
+  }
+  handle('scan:validate', async (_e, d: unknown) => (await prepareScan(scanDraft(d), settings, { checkSource: recentSource })).issues)
   handle('scan:start', async (_e, d: unknown) => {
     const { config, issues } = await prepareScan(scanDraft(d), settings)
     if (issues.length) return { issues }
@@ -731,7 +768,7 @@ app.whenReady().then(async () => {
   handle('run:issues', (_e, id: string) => runs.issues(id))
   handle('run:issueGroups', (_e, id: unknown) => (typeof id === 'string' ? runs.issueGroups(id) : []))
   handle('run:issuePaths', (_e, id: unknown, key: unknown) => (typeof id === 'string' && typeof key === 'string' && key.length <= 10_000 ? runs.issuePaths(id, key) : []))
-  handle('run:command', (_e, id: string) => runs.command(id))
+  handle('run:command', (_e, id: string, form?: unknown) => runs.command(id, form === 'powershell' ? 'powershell' : 'shell'))
   handle('run:finding', (_e, id: string, seq: number) => runs.finding(id, seq))
   // What the reader decides about the findings (hide by text, mark relevant). Saved with the scan; see main/triage.ts.
   handle('run:triage', (_e, id: unknown) => (typeof id === 'string' ? runs.triage(id) : undefined))
@@ -831,11 +868,12 @@ app.whenReady().then(async () => {
   handle('run:folderBytes', (_e, id: unknown) => (typeof id === 'string' ? runs.folderBytes(id) : undefined))
   // For good: Archive is the way to keep a scan out of the list. The page asks first and says that it cannot be undone.
   handle('run:delete', (_e, id: unknown): Promise<RunActionResult> | RunActionResult => (typeof id === 'string' ? runs.remove(id) : { ok: false, error: 'That is not a scan.' }))
+  // A message when it cannot be opened (the drive was removed, the report deleted): an empty answer is success (audit L-68).
   handle('run:open', async (_e, id: string, what: 'folder' | 'report') => {
     const s = runs.get(id)
-    if (!s) return
-    if (what === 'folder') return shell.openPath(s.config.outputDir)
-    if (s.reportPath && fs.existsSync(s.reportPath)) return shell.openPath(s.reportPath)
+    if (!s) return 'This scan is no longer listed.'
+    const target = what === 'folder' ? s.config.outputDir : s.reportPath
+    return openOrSay(target, what === 'folder' ? `The scan's folder is not there: ${s.config.outputDir}. Its drive may have been removed.` : `The report of this scan is not there${s.reportPath ? `: ${s.reportPath}` : ''}.`)
   })
 
   // ---- Workflows ----
@@ -924,7 +962,7 @@ app.whenReady().then(async () => {
   })
   handle('wfrun:openFolder', (_e, id: unknown, item: unknown) => {
     const dir = engine.runFolderOf(text(id), Number.isInteger(item) ? (item as number) : undefined)
-    if (dir) return shell.openPath(dir)
+    if (dir) return openOrSay(dir, `The folder is not there: ${dir}. Its drive may have been removed.`)
   })
   handle('wfrun:revealPublished', (_e, id: unknown, file: unknown) => {
     if (engine.published(text(id), text(file, 4000))) shell.showItemInFolder(text(file, 4000))

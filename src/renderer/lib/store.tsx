@@ -36,6 +36,8 @@ export interface PendingLicense {
 
 export interface LabStore {
   loaded: boolean
+  /** The drive of the results folder is low while scans write to it (audit L-31). */
+  lowDisk?: { folder: string; free: number; limit: number }
   setupDialog: SetupDialogState
   setSetupDialog(s: SetupDialogState): void
   /** Opens the Set up THOR dialog (the "Set up THOR…" buttons, audit M-23). */
@@ -206,15 +208,32 @@ export function LabProvider({ children }: { children: ReactNode }) {
   )
   ensureLicenseRef.current = ensureLicense
 
+  const [lowDisk, setLowDisk] = useState<LabStore['lowDisk']>()
   useEffect(() => {
-    let off: (() => void) | undefined
+    void window.lab.lowDisk().then((l) => setLowDisk(l ?? undefined), () => undefined)
+    return window.lab.onLowDisk((l) => setLowDisk(l ?? undefined))
+  }, [])
+
+  useEffect(() => {
     let gone = false
+    // Listened to before the list is read: an update that comes while it is being read is kept and put on top of it, not lost until the
+    // next one (audit L-42).
+    const early = new Map<string, RunSummary>()
+    let listed = false
+    const off = window.lab.onUpdate((u) => {
+      if (!listed) return void early.set(u.config.id, u)
+      setRuns((prev) => [u, ...prev.filter((x) => x.config.id !== u.config.id)].sort((a, b) => b.config.createdAt.localeCompare(a.config.createdAt)))
+    })
     ;(async () => {
       try {
         const [s, r, c] = await Promise.all([window.lab.getSettings(), window.lab.runs(), window.lab.capabilities()])
         if (gone) return
         setSettings(s)
-        setRuns(r)
+        const merged = new Map(r.map((x) => [x.config.id, x]))
+        for (const [id, u] of early) merged.set(id, u)
+        early.clear()
+        listed = true
+        setRuns([...merged.values()].sort((a, b) => b.config.createdAt.localeCompare(a.config.createdAt)))
         setCapabilities(c)
         setSettingsProblem(c.settingsProblem)
         if (!restoredSeen.current) {
@@ -225,7 +244,6 @@ export function LabProvider({ children }: { children: ReactNode }) {
         if (gone) return
         setLoadError(undefined)
         setLoaded(true)
-        off = window.lab.onUpdate((u) => setRuns((prev) => [u, ...prev.filter((x) => x.config.id !== u.config.id)].sort((a, b) => b.config.createdAt.localeCompare(a.config.createdAt))))
       } catch (e) {
         // Without this the window stays empty for good, with nothing to say why.
         if (!gone) setLoadError(cleanError(e))
@@ -233,7 +251,7 @@ export function LabProvider({ children }: { children: ReactNode }) {
     })()
     return () => {
       gone = true
-      off?.()
+      off()
     }
   }, [refreshScanner, loadAttempt])
   const retryLoad = useCallback(() => {
@@ -366,8 +384,8 @@ export function LabProvider({ children }: { children: ReactNode }) {
   )
 
   const value = useMemo<LabStore>(
-    () => ({ loaded, setupDialog, setSetupDialog, openSetup, pendingLicense, setPendingLicense, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, setDevelopmentRelease, lastSetup, util, runUtil }),
-    [loaded, setupDialog, openSetup, pendingLicense, setPendingLicense, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, lastSetup, util, runUtil]
+    () => ({ loaded, lowDisk, setupDialog, setSetupDialog, openSetup, pendingLicense, setPendingLicense, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, setDevelopmentRelease, lastSetup, util, runUtil }),
+    [loaded, lowDisk, setupDialog, openSetup, pendingLicense, setPendingLicense, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, license, capabilities, saveSettings, reloadRuns, refreshScanner, ensureLicense, importLicense, portalLookup, portalInstall, downloadForLicense, developmentRelease, lastSetup, util, runUtil]
   )
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }

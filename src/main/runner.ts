@@ -33,7 +33,7 @@ import type {
   UsageSeries,
   WorkersSnapshot
 } from '../shared/types'
-import { buildArgs, expandedValues, formatCommand, redactedCommand, runPaths } from './args'
+import { buildArgs, expandedValues, formatCommand, formatPowerShell, redactedCommand, runPaths } from './args'
 import { affectedPaths, groupIssues, type IssueGroup } from '../shared/issues'
 import { CommandChannel } from './command/channel'
 import { detectProtocol } from './command/protocol'
@@ -190,14 +190,15 @@ export class RunManager extends EventEmitter {
     return this.unreadableScans.map((u) => ({ ...u }))
   }
 
-  command(id: string): string | undefined {
+  /** The command THOR was started with (a preview while the scan is queued); `powershell`: written for PowerShell (see formatPowerShell). */
+  command(id: string, form: 'shell' | 'powershell' = 'shell'): string | undefined {
     const h = this.runs.get(id)
     if (!h) return
     const launch = h.summary.launch
-    if (launch?.binary && launch.args) return formatCommand(launch.binary, launch.args, process.platform, launch.env)
+    if (launch?.binary && launch.args) return form === 'powershell' ? formatPowerShell(launch.binary, launch.args) : formatCommand(launch.binary, launch.args, process.platform, launch.env)
     // A queued scan has only a preview. Older manifests did not save their executable, so do not claim they ran today's THOR.
     const binary = h.summary.state === 'Queued' ? findBinary(this.getSettings().thorDir) ?? 'thor' : 'thor'
-    return redactedCommand(binary, h.summary.config, { progressOutput: h.summary.progressFile, ...launch })
+    return redactedCommand(binary, h.summary.config, { progressOutput: h.summary.progressFile, ...launch }, form)
   }
 
   activeCount() {
