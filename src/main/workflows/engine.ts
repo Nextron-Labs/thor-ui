@@ -22,6 +22,7 @@ import {
   type ParamValue,
   type RetryPlan,
   type RunListEntry,
+  type SecretSpot,
   type ShellInfo,
   type Step,
   type StepExec,
@@ -38,7 +39,7 @@ import { endAllNow, runScript } from './exec'
 import { FindError, FindStopped, findFiles, findFolders } from './find'
 import { parseOutputs } from './outputs'
 import { publishReports } from './publish'
-import { CONCEALED, MIN_SECRET_LENGTH, redact } from './redact'
+import { CONCEALED, MIN_SECRET_LENGTH, conceal, redact, reveal, secretsIn } from './redact'
 import type { WorkflowStore } from './store'
 
 /**
@@ -371,8 +372,9 @@ export class WorkflowEngine extends EventEmitter {
       if (root === 'params' && p.length === 2) return this.paramValue(live, a)
       if (root === 'run' && p.length === 2) return a === 'id' ? run.id : a === 'started' ? stampOf(run.createdAt) : undefined
       if (root === 'item' && item) {
-        if (p.length === 1) return typeof item.value === 'string' ? item.value : undefined
-        if (p.length === 2 && isRecord(item.value)) return item.value[a]
+        const value = this.itemValue(live, item)
+        if (p.length === 1) return typeof value === 'string' ? value : undefined
+        if (p.length === 2 && isRecord(value)) return value[a]
         return
       }
       if (root === 'steps' && p.length === 3) {
@@ -384,8 +386,11 @@ export class WorkflowEngine extends EventEmitter {
           if (b === 'failed') return String(items.filter((i) => i.status === 'failed' || i.status === 'skipped').length)
           return
         }
-        if (found.exec?.status === 'succeeded') return found.exec.outputs?.[b]
-        if (cleanup && found.exec) return [...found.exec.attempts].reverse().find((x) => x.outputs)?.outputs?.[b]
+        if (found.exec?.status === 'succeeded') return this.realOutput(live, found.exec, b)
+        if (cleanup && found.exec) {
+          const last = [...found.exec.attempts].reverse().find((x) => x.outputs)
+          return last ? this.realOutput(live, last, b) : undefined
+        }
         return undefined
       }
     }
@@ -394,8 +399,21 @@ export class WorkflowEngine extends EventEmitter {
   /** Why a reference has no value, in words: the value and the step by name, the reference itself only as a hint. */
   private missingReason(live: Live, ref: Ref, item?: ItemRun): string {
     const [root, a, b] = ref.path
+    const unknownSecret = (spots: SecretSpot[] | undefined) => {
+      const name = secretsIn(spots).find((n) => !live.secrets.has(n))
+      if (!name) return
+      const p = live.run.definition.parameters.find((x) => x.name === name)
+      return `Needs the secret “${p?.label || name}”, which is part of ${ref.raw} and is not known: secrets are not kept when THOR UI ends. ${live.run.interruptedAt ? 'Choose Continue' : 'Choose Retry'} to enter it again.`
+    }
+    if (root === 'item' && item) {
+      const why = unknownSecret(item.valueSpots)
+      if (why) return why
+    }
     if (root === 'steps') {
       const found = this.execByKey(live, a, item)
+      const spots = found.exec?.status === 'succeeded' ? found.exec.outputSpots : [...(found.exec?.attempts ?? [])].reverse().find((x) => x.outputs)?.outputSpots
+      const why = unknownSecret(spots?.filter((s) => s.at?.[0] === b))
+      if (why) return why
       if (found.exec && found.step) {
         const state = found.exec.status === 'succeeded' ? 'did not report it' : (ENDED_AS[found.exec.status] ?? found.exec.status)
         return `Needs the value “${b ?? a}” of “${found.step.title}”, but that step ${state}. (${ref.raw})`
@@ -423,6 +441,35 @@ export class WorkflowEngine extends EventEmitter {
 
   private secretValues(live: Live) {
     return [...live.secrets.values()]
+  }
+
+  /**
+   * Outputs and items are kept with every secret in them concealed, and the steps that use them get the real values (audit L-10: a secret
+   * that also appears in a path, such as "work" in every work folder, made the next step look for …/«secret»/mnt).
+   */
+  private concealed(live: Live, value: WfValue) {
+    const r = conceal(value, Object.fromEntries(live.secrets))
+    return { value: r.value, spots: r.spots.length ? r.spots : undefined }
+  }
+
+  /** Keeps the outputs of a step (or attempt) concealed, with where the secrets were. */
+  private keepOutputs(live: Live, holder: { outputs?: Record<string, WfValue>; outputSpots?: SecretSpot[] }, outputs: Record<string, WfValue>) {
+    const r = this.concealed(live, outputs as unknown as WfValue)
+    holder.outputs = r.value as unknown as Record<string, WfValue>
+    holder.outputSpots = r.spots
+  }
+
+  /** The real value of an output; undefined when it holds a secret that is not known now. */
+  private realOutput(live: Live, holder: { outputs?: Record<string, WfValue>; outputSpots?: SecretSpot[] }, name: string): WfValue | undefined {
+    const value = holder.outputs?.[name]
+    if (value === undefined) return undefined
+    const spots = holder.outputSpots?.filter((s) => s.at?.[0] === name).map((s) => ({ ...s, at: s.at.slice(1) }))
+    return reveal(value, spots, Object.fromEntries(live.secrets))
+  }
+
+  /** The real value of an item; undefined when it holds a secret that is not known now. */
+  private itemValue(live: Live, item: ItemRun): WfValue | undefined {
+    return reveal(item.value, item.valueSpots, Object.fromEntries(live.secrets))
   }
 
   /** Secrets the run was started with that are not known now (they are not kept when THOR UI ends). */
@@ -617,17 +664,24 @@ export class WorkflowEngine extends EventEmitter {
       if (r.missing.length) return fail(this.missingReason(live, r.missing[0]))
       if (!Array.isArray(r.value)) return fail(`${node.collection} is not a list.`)
       if (r.value.length > node.maxItems) return fail(`The list has ${r.value.length.toLocaleString('en')} items; this For each takes at most ${node.maxItems.toLocaleString('en')} (Most items). Narrow the selection or raise Most items in the workflow, then start it again.`)
-      const labels = itemLabels(r.value, node.labelField)
-      loop.items = r.value.map((value, index) => ({
-        index,
-        label: labels[index],
-        value,
-        status: 'pending',
-        round: 1,
-        steps: node.steps.map((s) => newExec(s.id)),
-        cleanup: node.cleanup.map((s) => newExec(s.id)),
-        history: []
-      }))
+      // Kept and named with secrets concealed; their steps get the real values (audit L-10).
+      const kept = this.concealed(live, r.value)
+      const shownValues = kept.value as WfValue[]
+      const labels = itemLabels(shownValues, node.labelField)
+      loop.items = shownValues.map((value, index): ItemRun => {
+        const spots = kept.spots?.filter((s) => s.at[0] === index).map((s) => ({ ...s, at: s.at.slice(1) }))
+        return {
+          index,
+          label: labels[index],
+          value,
+          ...(spots?.length ? { valueSpots: spots } : {}),
+          status: 'pending',
+          round: 1,
+          steps: node.steps.map((s) => newExec(s.id)),
+          cleanup: node.cleanup.map((s) => newExec(s.id)),
+          history: []
+        }
+      })
       loop.collectedAt = now()
       loop.status = node.confirmItems && loop.items.length > 0 ? 'choosing' : 'running'
       this.save(live, true)
@@ -868,7 +922,7 @@ export class WorkflowEngine extends EventEmitter {
             // Lists can be long: the attempt keeps how many there were, the step its result.
             if (!attempt.outputs && typeof r.outputs.count === 'string') attempt.outputs = { count: r.outputs.count }
             exec.status = 'succeeded'
-            exec.outputs = r.outputs
+            this.keepOutputs(live, exec, r.outputs)
             return 'succeeded'
           case 'blocked':
             attempt.outcome = 'not-launched'
@@ -951,6 +1005,9 @@ export class WorkflowEngine extends EventEmitter {
     const inputs: NonNullable<Attempt['preview']>['inputs'] = []
     const forCleanup = isCleanup(step)
     const lookup = this.lookupFor(live, item, {}, forCleanup)
+    const secrets = this.secretValues(live)
+    /** Files of list inputs that hold a secret: removed when the command has ended. */
+    const secretFiles: string[] = []
     for (const input of c.inputs) {
       const r = resolveValue(input.value, lookup)
       if (r.missing.length) return { kind: 'blocked', reason: this.missingReason(live, r.missing[0], item) }
@@ -960,13 +1017,17 @@ export class WorkflowEngine extends EventEmitter {
         // A list goes into a file, one entry per line (a record as JSON): an environment variable has a size limit on Windows. Its name
         // cannot be that of the outputs file (audit L-63: an input OUTPUTS was emptied as the outputs file on Windows and macOS).
         const file = `${base}.input-${input.name}.txt`
-        fs.writeFileSync(file, r.value.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join('\n') + '\n', { mode: 0o600 })
+        const text = r.value.map((v) => (typeof v === 'string' ? v : JSON.stringify(v))).join('\n') + '\n'
+        fs.writeFileSync(file, text, { mode: 0o600 })
         env[input.name] = file
-        inputs.push({ name: input.name, value: `${r.value.length} entries, one per line, in ${file}` })
+        const holdsSecret = redact(text, secrets) !== text
+        if (holdsSecret) secretFiles.push(file)
+        inputs.push({ name: input.name, value: `${r.value.length} entries, one per line, in ${file}${holdsSecret ? ' (it holds a secret, so it is removed when the command has ended)' : ''}` })
       } else {
         const value = typeof r.value === 'string' ? r.value : JSON.stringify(r.value)
         env[input.name] = value
-        inputs.push({ name: input.name, value: sensitive ? CONCEALED : value, ...(sensitive ? { sensitive: true } : {}) })
+        // A value can hold a secret without naming it: an output or item in which one appears. What is kept shows it concealed.
+        inputs.push({ name: input.name, value: sensitive ? CONCEALED : redact(value, secrets), ...(sensitive ? { sensitive: true } : {}) })
       }
     }
     let cwd: string | undefined
@@ -990,7 +1051,7 @@ export class WorkflowEngine extends EventEmitter {
       THOR_UI_RUN_FOLDER: this.deps.store.runFolder(live.run),
       ...(item ? { THOR_UI_ITEM_INDEX: String(item.index + 1) } : {})
     })
-    attempt.preview = { shell: c.shell, interpreter: shell.path, script: c.script, ...(cwd ? { workingDir: cwd } : {}), inputs }
+    attempt.preview = { shell: c.shell, interpreter: shell.path, script: c.script, ...(cwd ? { workingDir: redact(cwd, secrets) } : {}), inputs }
     attempt.logFile = this.relative(live, `${base}.log`)
     attempt.phase = 'launching'
     this.save(live, true)
@@ -1012,7 +1073,7 @@ export class WorkflowEngine extends EventEmitter {
       env,
       timeoutMs: c.timeoutMin > 0 ? c.timeoutMin * minute : undefined,
       logFile: `${base}.log`,
-      secrets: this.secretValues(live),
+      secrets,
       expectText: c.checks.outputContains || undefined,
       signal,
       graceMs: this.deps.killGraceMs,
@@ -1025,35 +1086,61 @@ export class WorkflowEngine extends EventEmitter {
       onOutput: (tail, bytes) => this.liveOutput(live, outputKey, tail, bytes)
     })
     live.outputs.delete(outputKey)
+    try {
+      return await this.commandResult(live, step, attempt, signal, { res, outputFile, mustExist, env, cwd, base, interpreter: shell.path, secrets })
+    } finally {
+      // Removed only now: the verification command gets the same inputs.
+      for (const f of secretFiles) fs.rmSync(f, { force: true })
+    }
+  }
+
+  /** What a command that has run comes to: its outputs, its checks, the verification command. */
+  private async commandResult(
+    live: Live,
+    step: Extract<Step, { kind: 'command' }>,
+    attempt: Attempt,
+    signal: AbortSignal,
+    o: { res: Awaited<ReturnType<typeof runScript>>; outputFile: string; mustExist?: string; env: Record<string, string>; cwd?: string; base: string; interpreter: string; secrets: string[] }
+  ): Promise<StepResult> {
+    const { res, outputFile, mustExist, env, cwd, base, secrets } = o
+    const c = step.config
+    const exec = this.deps.exec ?? runScript
+    const minute = this.deps.minuteMs ?? 60_000
     attempt.exitCode = res.exitCode
     attempt.signal = res.signal
     attempt.timedOut = res.timedOut || undefined
     attempt.outputTail = res.outputTail
     attempt.outputBytes = res.outputBytes
     if (res.error && !attempt.launchedAt) return { kind: 'failed', notLaunched: true, error: res.error }
-    // What it reported before it ended counts whatever happens next: its cleanup may need it (audit M-37).
-    const reported = () => {
+    // The outputs file as the command left it. One that removed it reported nothing (audit L-64: the raw ENOENT failed the step).
+    const REMOVED = 'The command removed its outputs file (THOR_UI_OUTPUT), so no outputs were read from it.'
+    const readOutputs = () => {
       try {
-        const parsed = parseOutputs(fs.readFileSync(outputFile), c.outputs)
-        const secrets = this.secretValues(live)
-        return Object.fromEntries(Object.entries(parsed.values).map(([k, v]) => [k, typeof v === 'string' ? redact(v, secrets) : Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? redact(x, secrets) : x)) : v]))
-      } catch {
-        return {}
+        return { ...parseOutputs(fs.readFileSync(outputFile), c.outputs), removed: false }
+      } catch (e: any) {
+        if (e?.code !== 'ENOENT') throw e
+        const p = parseOutputs(Buffer.alloc(0), c.outputs)
+        return { ...p, warnings: [...p.warnings, REMOVED], removed: true }
       }
     }
+    // What it reported before it ended counts whatever happens next: its cleanup may need it (audit M-37).
     if (res.terminationUnconfirmed || res.cancelled) {
-      const early = reported()
-      if (Object.keys(early).length) attempt.outputs = early
+      try {
+        const early = readOutputs().values
+        if (Object.keys(early).length) this.keepOutputs(live, attempt, early)
+      } catch {
+        /* nothing to keep */
+      }
     }
     if (res.terminationUnconfirmed) {
       return { kind: 'uncertain', reason: `The command was asked to end${res.timedOut ? ' at its time limit' : ''}, but processes it started are still running${attempt.pid ? ` (process group ${attempt.pid})` : ''}. What they hold may still be in use. Check, then decide how to go on.` }
     }
     if (res.cancelled) return this.endedResult(signal, attempt)
-    const parsed = parseOutputs(fs.readFileSync(outputFile), c.outputs)
-    const secrets = this.secretValues(live)
-    const outputs = Object.fromEntries(Object.entries(parsed.values).map(([k, v]) => [k, typeof v === 'string' ? redact(v, secrets) : Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? redact(x, secrets) : x)) : v]))
-    attempt.outputs = outputs
-    if (parsed.warnings.length) attempt.warnings = parsed.warnings
+    const parsed = readOutputs()
+    // The real values go on to the steps after it; the attempt keeps them concealed (audit L-10).
+    const outputs = parsed.values
+    this.keepOutputs(live, attempt, outputs)
+    if (parsed.warnings.length) attempt.warnings = parsed.warnings.map((w) => redact(w, secrets))
     const checks = attempt.checks
     if (res.timedOut) checks.push({ label: 'Time limit', ok: false, detail: `It did not finish within ${c.timeoutMin} min and was ended.` })
     else {
@@ -1061,14 +1148,18 @@ export class WorkflowEngine extends EventEmitter {
       checks.push({ label: 'Exit code', ok: code !== null && c.checks.exitCodes.includes(code), detail: code === null ? `It ended by signal ${res.signal ?? '?'}.` : `Exit code ${code}${c.checks.exitCodes.includes(code) ? '' : `; success is ${c.checks.exitCodes.join(', ')}`}.` })
     }
     if (c.checks.outputContains) checks.push({ label: 'Expected output', ok: res.sawText, detail: res.sawText ? `The output contains “${c.checks.outputContains}”.` : `The output does not contain “${c.checks.outputContains}”.` })
-    if (c.outputs.some((o) => o.required)) checks.push({ label: 'Required outputs', ok: parsed.missing.length === 0, detail: parsed.missing.length ? `Not reported: ${parsed.missing.join(', ')}. A command reports an output by appending a line like ${parsed.missing[0]}=value to the file named in THOR_UI_OUTPUT.` : 'All reported.' })
+    if (c.outputs.some((o) => o.required)) {
+      const how = parsed.removed ? REMOVED : `A command reports an output by appending a line like ${parsed.missing[0]}=value to the file named in THOR_UI_OUTPUT.`
+      checks.push({ label: 'Required outputs', ok: parsed.missing.length === 0, detail: parsed.missing.length ? `Not reported: ${parsed.missing.join(', ')}. ${how}` : 'All reported.' })
+    }
     if (mustExist !== undefined) {
       const ok = fs.existsSync(mustExist)
-      checks.push({ label: 'Path exists', ok, detail: ok ? mustExist : `Not found: ${mustExist}` })
+      const shown = redact(mustExist, secrets)
+      checks.push({ label: 'Path exists', ok, detail: ok ? shown : `Not found: ${shown}` })
     }
     if (c.checks.verifyScript?.trim() && checks.every((x) => x.ok)) {
       const extra = Object.fromEntries(Object.entries(outputs).filter(([, v]) => typeof v === 'string').map(([k, v]) => [`OUT_${k.toUpperCase()}`, v as string]))
-      const v = await exec({ shell: c.shell, interpreter: shell.path, script: c.checks.verifyScript, scriptBase: `${base}.verify`, cwd, env: { ...env, ...extra }, timeoutMs: 5 * minute, logFile: `${base}.verify.log`, secrets, signal, graceMs: this.deps.killGraceMs })
+      const v = await exec({ shell: c.shell, interpreter: o.interpreter, script: c.checks.verifyScript, scriptBase: `${base}.verify`, cwd, env: { ...env, ...extra }, timeoutMs: 5 * minute, logFile: `${base}.verify.log`, secrets, signal, graceMs: this.deps.killGraceMs })
       if (v.terminationUnconfirmed) return { kind: 'uncertain', reason: 'The verification command was asked to end, but processes it started are still running.' }
       if (v.cancelled) return this.endedResult(signal, attempt)
       checks.push({ label: 'Verification command', ok: v.exitCode === 0, detail: v.error ?? (v.exitCode === 0 ? 'Exit code 0.' : `Exit code ${v.exitCode ?? v.signal}. ${v.outputTail.trim().split('\n').slice(-3).join(' ')}`.trim()) })
@@ -1937,6 +2028,7 @@ export class WorkflowEngine extends EventEmitter {
     } else if (decision === 'treated-as-done') {
       exec.status = 'succeeded'
       exec.outputs = exec.attempts.at(-1)?.outputs ?? {}
+      exec.outputSpots = exec.attempts.at(-1)?.outputSpots
       exec.reason = 'Treated as done by you.'
     } else {
       exec.status = 'failed'
@@ -2124,6 +2216,7 @@ export class WorkflowEngine extends EventEmitter {
       a.outcome = 'succeeded'
       a.warnings = [...(a.warnings ?? []), 'THOR finished this scan while THOR UI was closed.']
       exec.status = 'succeeded'
+      // At a restart no secret is known, so there is nothing to conceal.
       exec.outputs = r.outputs
       return false
     }

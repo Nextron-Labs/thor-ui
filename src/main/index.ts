@@ -35,7 +35,7 @@ import { cancelUtil, killUtil, runThorUtil, utilRunning } from './util'
 import { cpuCores } from './usage'
 import { DefinitionService } from './workflows/definitions'
 import { WorkflowEngine } from './workflows/engine'
-import { detectShells } from './workflows/exec'
+import { checkShells, detectShells } from './workflows/exec'
 import { runManagerScans } from './workflows/scans'
 import { WorkflowStore } from './workflows/store'
 import { EXAMPLES, exampleDefinition } from '../shared/workflow/examples'
@@ -535,7 +535,13 @@ app.whenReady().then(async () => {
   runs.on('update', (s) => send('runs:update', s))
   // Workflows after the scans: a scan step that was running is reconciled with what became of its scan (see restoreAll below).
   const workflowStore = new WorkflowStore(path.join(app.getPath('userData'), 'workflows'), () => path.join(settings.resultsDir, 'workflow-runs'))
+  // What PATH offers, at once; then each shell is tried on a small script, and only one that can run it is offered (audit L-65).
   let shells = detectShells()
+  const checkAllShells = () =>
+    checkShells()
+      .then((found) => (shells = found))
+      .catch(() => shells)
+  let shellCheck = checkAllShells()
   const engine = new WorkflowEngine({
     store: workflowStore,
     scans: runManagerScans(runs, (draft, origin) => prepareScan(draft, settings, { origin })),
@@ -969,8 +975,8 @@ app.whenReady().then(async () => {
     }
   })
   handle('workflows:shells', (_e, refresh: unknown) => {
-    if (refresh === true) shells = detectShells()
-    return shells
+    if (refresh === true) shellCheck = checkAllShells()
+    return shellCheck
   })
   handle('workflows:examples', () => EXAMPLES)
   handle('workflows:fromExample', (_e, key: unknown) => (EXAMPLES.some((x) => x.key === key) ? exampleDefinition(key as (typeof EXAMPLES)[number]['key'], process.platform) : undefined))

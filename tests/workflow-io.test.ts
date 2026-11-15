@@ -3,7 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { findFiles, findFolders } from '../src/main/workflows/find'
-import { decodeOutputFile, parseOutputs } from '../src/main/workflows/outputs'
+import { decodeOutputLines, parseOutputs } from '../src/main/workflows/outputs'
 import { publishReports, safeFileName, sha256, type PublishRequest } from '../src/main/workflows/publish'
 import type { FindFoldersConfig, OutputDecl, WfRecord } from '../src/shared/workflow/types'
 
@@ -44,9 +44,9 @@ describe('outputs a command reports', () => {
 
   it('reads UTF-8 with a byte order mark and UTF-16 as Windows PowerShell writes it', () => {
     const value = 'C:\\Fälle\\Bild 1'
-    expect(decodeOutputFile(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(`dir=${value}`)]))).toBe(`dir=${value}`)
-    expect(decodeOutputFile(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`dir=${value}\r\n`, 'utf16le')]))).toBe(`dir=${value}\r\n`)
-    expect(decodeOutputFile(Buffer.from(`dir=${value}\r\n`, 'utf16le'))).toBe(`dir=${value}\r\n`)
+    expect(decodeOutputLines(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(`dir=${value}`)]))).toEqual([`dir=${value}`])
+    expect(decodeOutputLines(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(`dir=${value}\r\n`, 'utf16le')]))).toEqual([`dir=${value}`])
+    expect(decodeOutputLines(Buffer.from(`dir=${value}\r\n`, 'utf16le'))).toEqual([`dir=${value}`])
     expect(parseOutputs(Buffer.from(`dir=${value}\r\n`, 'utf16le'), decls).values.dir).toBe(value)
   })
 })

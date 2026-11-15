@@ -148,10 +148,12 @@ The script is saved to a file in the run folder and the chosen interpreter runs 
 | POSIX sh | `sh attempt-1.sh` |
 | PowerShell 7 | `pwsh -NoProfile -NonInteractive -ExecutionPolicy Bypass -File attempt-1.ps1` (UTF-8 with byte order mark) |
 | Windows PowerShell | the same with `powershell.exe` (Windows only) |
-| Command Prompt | `cmd.exe /d /v:on /s /c "attempt-1.cmd"` (Windows only; the file starts with `@echo off` and `chcp 65001`) |
+| Command Prompt | `cmd.exe /d /v:off /s /c ""%THOR_UI_SCRIPT%""` (Windows only; the file starts with `@echo off`, `setlocal EnableDelayedExpansion` and `chcp 65001`) |
 | Python 3 | `python3 -X utf8 attempt-1.py` |
 
-The interpreter is looked up on `PATH` when THOR UI starts, and the editor shows which one it found. On Windows, Bash means the bash of Git for Windows when it is installed; otherwise the first `bash.exe` on `PATH`, and when that is the one of WSL the editor says so, because WSL sees `C:\` as `/mnt/c`. Nothing is translated between platforms: a PowerShell script needs PowerShell. `-ExecutionPolicy Bypass` applies to that one process and lets PowerShell run the unsigned script file THOR UI wrote.
+The interpreter is looked up on `PATH` when THOR UI starts, and each one found is tried on a small script the way a step runs one. The editor offers the first that works and shows which; one that cannot run a script, such as the `python3.exe` of the Microsoft Store (which only opens the Store), a `.bat` shim or the bash of WSL, is passed over, and when none works the editor says what the first one answered. **Check again** in the editor looks again, for a shell installed after THOR UI started. On Windows, Bash means the bash of Git for Windows when it is installed; otherwise the first `bash.exe` on `PATH`. The bash of WSL sees `C:\` as `/mnt/c` and cannot open the script by its Windows path, so it is offered only if it can.
+
+cmd gets the path of the script from the variable `THOR_UI_SCRIPT` rather than on its command line, and delayed expansion (`!NAME!`) is switched on inside the script: on the command line it would also change a `!` or a `%NAME%` in the path of the results folder. Nothing is translated between platforms: a PowerShell script needs PowerShell. `-ExecutionPolicy Bypass` applies to that one process and lets PowerShell run the unsigned script file THOR UI wrote.
 
 ### Inputs
 
@@ -161,7 +163,7 @@ Workflow values reach a script as environment variables only, never as part of i
 | --- | --- |
 | Bash, sh | `"$IMAGE"` |
 | PowerShell | `$env:IMAGE` |
-| cmd | `"!IMAGE!"` (with `/v:on`; `%IMAGE%` would let `&` or `|` in the value be read as commands, and the editor warns about it) |
+| cmd | `"!IMAGE!"` (delayed expansion is on in the script; `%IMAGE%` would let `&` or `|` in the value be read as commands, and the editor warns about it) |
 | Python | `os.environ["IMAGE"]` |
 
 A list input arrives as the path of a file with one entry per line (a record as one line of JSON), because Windows limits the size of environment variables. Input names use letters, digits and `_`. Reserved are the names THOR UI sets (`THOR_UI_…`), those the shells need (`PATH`, `COMSPEC`, `SYSTEMROOT`, `TEMP`, `TMPDIR`, `HOME`, `SHELL`), and those an interpreter reads when it starts, which would change what runs instead of handing over a value (`IFS`, `BASH_ENV`, `ENV`, `LD_…`, `DYLD_…`, `PYTHON…`, `PERL5LIB`, `NODE_OPTIONS`, `PSModulePath` and a few more). An input the script does not mention is pointed out: it is most likely one that was renamed in the list and not in the script.
@@ -180,12 +182,24 @@ THOR UI sets these as well:
 A command reports named outputs by appending lines to the file named in `THOR_UI_OUTPUT`. The file is read when the command has ended.
 
 ```
-name=value                one value (the last one counts)
+name=value                one value (the last one counts); spaces around it are dropped
 name=value                the same name again: one entry each for a list output
-name<<END                 a value over several lines,
+name<<END                 a value over several lines, kept exactly as written,
 ...                       up to a line that holds only END
 END
 ```
+
+Each line is read in its own encoding, UTF-8 or UTF-16, so a script may mix shells and PowerShell versions. A command that removes the file reports nothing: a required output then fails the step with that reason.
+
+**A value with a line break in it.** `name=value` ends at the end of the line, so a value that holds a line break (a file name taken from evidence can) would report a second output with the text after it: `"dir=$NAME"` with a `NAME` of `x⏎exclude=/` also reports `exclude`. A value that comes from the evidence or from another program, rather than from THOR UI or the person, goes in the long form, with an end line nobody can guess:
+
+| Shell | Report a value that may hold a line break |
+| --- | --- |
+| Bash, sh | `D="END_$(od -An -N8 -tx1 /dev/urandom \| tr -d ' \n')"; printf 'name<<%s\n%s\n%s\n' "$D" "$VALUE" "$D" >> "$THOR_UI_OUTPUT"` |
+| PowerShell | `$d = "END_$([guid]::NewGuid().ToString('N'))"; "name<<$d", $value, $d \| Out-File -Append -Encoding utf8 $env:THOR_UI_OUTPUT` |
+| Python | `d = "END_" + secrets.token_hex(8); open(os.environ["THOR_UI_OUTPUT"], "a", encoding="utf-8").write(f"name<<{d}\n{value}\n{d}\n")` |
+
+The examples report only paths THOR UI chose (the work folder) and what the mount tools print on one line, so they use the short form.
 
 | Shell | Report the output `dir` |
 | --- | --- |
@@ -209,6 +223,8 @@ The time limit (60 minutes unless you change it, 0 for none) ends the command an
 
 What a command printed is kept in `attempt-N.log` beside its script (up to 50 MB; the end is always shown in the run view), with every secret concealed.
 
+A process a command leaves running (started with `&`, such as a tunnel or a mount helper) keeps its output: the step ends once the command has ended and its own output has stopped coming, and what the process writes later goes on into the same log until it ends. To keep it out of the log, send its output to a file of its own.
+
 ## THOR scan steps
 
 A THOR scan step is checked like a scan from the New scan page (the sources are there, the results do not land in the evidence, exclusions leave something to scan, THOR accepts the custom flags, the license covers what is asked) and waits in the same queue, so the limit on scans at a time, the CPU budget and the license apply to workflow scans too. Original locations are sent as configured: when the license does not cover them, the scan is refused with that reason. While thor-util updates THOR, or another scan keeps the license check busy, the step waits and tries again.
@@ -227,7 +243,9 @@ Workflow scans appear on the Scans page like any other, with findings, triage, n
 
 Publish reports copies the chosen reports of a THOR scan step (HTML report, JSON log, text log, CSV, audit trail) to a destination folder, which is created when it does not exist. The file name is a template; besides workflow values it can use `{{ file.name }}` (`thor.html`), `{{ file.stem }}`, `{{ file.ext }}`, `{{ scan.hostname }}`, `{{ scan.id }}` and `{{ scan.date }}`. The default is `{{ scan.hostname }}_{{ scan.date }}_{{ scan.id }}_{{ file.name }}`. Characters a file system does not take are replaced with `_`.
 
-An existing file is never overwritten. When the name is taken the step fails (the default), or the copy gets a number (`-2`, `-3`, …). A file of that name with exactly the same content (SHA-256) is this report already, for example copied by an attempt that ended with THOR UI before it could record it: it counts as published. Temporary copies such an attempt left behind (`<name>.<8 hex digits>.part`) are removed. Each copy is written under a temporary name and then hard-linked to its own name, which fails when that name was taken in the meantime; on file systems without hard links (FAT, some network shares) it is renamed after one more check, which leaves a moment in which another program could take the name. The size of every copy is checked and its SHA-256 is recorded. A retry counts a file that an earlier attempt of the same step published, with the same content, as published, so it does not collide with its own copies, and it never starts another scan.
+The destination has to be a full path (`/Volumes/reports`, `D:\Reports`, `\\server\reports`); a relative one would be taken from wherever THOR UI was started. A value can fill in part of it, such as a folder per host, but not its start, and a destination that goes up with `..` is refused, so a value cannot lead out of the folder. A file name longer than 200 bytes is shortened before its extension, which it keeps.
+
+An existing file is never overwritten. When the name is taken the step fails (the default), or the copy gets a number (`-2`, `-3`, …). A file of that name with exactly the same content (SHA-256) is this report already, for example copied by an attempt that ended with THOR UI before it could record it: it counts as published. Temporary copies such an attempt left behind (`<name>.<8 hex digits>.part`) are removed. Each copy is written under a temporary name, compared with the report (SHA-256), and only then hard-linked to its own name, which fails when that name was taken in the meantime; a copy that differs is removed and the step fails, so the next attempt is not refused by it. On file systems without hard links (FAT, exFAT, some network shares) the checked copy is copied once more under its name, which also fails when the name is taken; there the report is written under its final name directly, and checked again afterwards. The SHA-256 recorded is that of the copy. A retry counts a file that an earlier attempt of the same step published, with the same content, as published, so it does not collide with its own copies, and it never starts another scan.
 
 ## When a step fails
 
@@ -311,7 +329,9 @@ When a run waits for you (a decision, the choice of items, Continue after THOR U
 
 ## Secrets
 
-A parameter of the kind *secret* (a password, a token) is asked for at every start and never saved: not in the definition, not in the run, not in an export. It can be given to a command only as an input; the editor refuses it in a working directory, a scan step or a publish step, which would write it into files. It is concealed as `«secret»` in the command preview, in the output THOR UI keeps and shows (also when a command prints it in two pieces), and in error messages. A secret shorter than four characters is refused, because it could not be told apart from ordinary output. The editor warns about an input named like a credential (`PASSWORD`, `TOKEN`, `API_KEY`) that holds a typed value instead of a secret parameter. What a command writes to its outputs file is its own; THOR UI conceals secrets in the outputs it reads from there.
+A parameter of the kind *secret* (a password, a token) is asked for at every start and never saved: not in the definition, not in the run, not in an export. It can be given to a command only as an input; the editor refuses it in a working directory, a scan step or a publish step, which would write it into files. It is concealed as `«secret»` in the command preview, in the output THOR UI keeps and shows (also when a command prints it in two pieces), and in error messages. Besides the secret as typed, THOR UI conceals the forms commands and tools usually print it in: base64 (as in an HTTP Basic authorization header, wherever the secret starts in what was encoded), URL-encoded (as `mount_smbfs` needs it), JSON-escaped, quoted by `set -x`, and UTF-16 output. It cannot conceal a secret a command changes otherwise (hashed, encrypted, printed in parts or in another encoding): a command should not print its secrets. A secret shorter than four characters is refused, because it could not be told apart from ordinary output. The editor warns about an input named like a credential (`PASSWORD`, `TOKEN`, `API_KEY`) that holds a typed value instead of a secret parameter.
+
+What a command writes to its outputs file is its own. THOR UI keeps those outputs, and the items a For each takes from them, with secrets concealed, and gives the steps that use them the real values: a secret that happens to appear in a path (a password `2026` in `/cases/2026/`) does not change the path a later step gets. After a restart the real values come back once the secret is entered again. A list input that holds a secret is written to a file for the command and removed when the command has ended. A value that reaches a THOR scan, such as an evidence path, is the real one in that scan's own record.
 
 ## Where workflows are kept
 
