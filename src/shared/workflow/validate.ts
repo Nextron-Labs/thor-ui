@@ -198,6 +198,10 @@ function validateConfig(def: WorkflowDefinition, p: Placed, err: Report, warn: R
       else if (!scanSteps.includes(c.scanStep)) err(`There is no THOR scan step “${c.scanStep}” before this step.`, s.id, 'scanStep')
       if (!c.reports.length) err('Choose at least one report.', s.id, 'reports')
       if (!c.destination.trim()) err('Enter the destination folder.', s.id, 'destination')
+      // A full path of any system (the workflow may be written on another), or one that starts with a value. A relative path would be taken
+      // from wherever THOR UI was started, and ~ is not expanded (audit L-12).
+      else if (!/^\s*(\/|[\\/]{2}[^\\/]|[a-z]:[\\/]|\{\{)/i.test(c.destination)) err('Enter the destination as a full path, such as /Volumes/reports, D:\\Reports or \\\\server\\reports. A relative path or ~ would not be the folder you mean.', s.id, 'destination')
+      else if (c.destination.split(/[\\/]/).includes('..')) err('The destination may not go up with “..”. Write the folder itself.', s.id, 'destination')
       if (!c.fileName.trim()) err('Enter the file name.', s.id, 'fileName')
       else if (c.reports.length > 1 && !/\{\{\s*file\.(name|ext)\s*\}\}/.test(c.fileName)) err('With more than one report, the file name needs {{ file.name }} or {{ file.ext }}, so that every report gets a name of its own.', s.id, 'fileName')
       break

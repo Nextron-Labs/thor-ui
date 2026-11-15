@@ -138,7 +138,7 @@ function StepRow({
 export function WorkflowEditorPage({ id }: { id: string }) {
   const { capabilities } = useLab()
   const platform = capabilities.platform.split(' ')[0]
-  const { shells } = useShells()
+  const { shells, refresh: refreshShells } = useShells()
   const [def, setDef] = useState<WorkflowDefinition>()
   const [saved, setSaved] = useState<string>()
   const [isNew, setIsNew] = useState(false)
@@ -442,7 +442,7 @@ export function WorkflowEditorPage({ id }: { id: string }) {
           ) : selectedNode.kind === 'for-each' ? (
             <LoopPanel def={def} loop={selectedNode} issues={issuesOf(selectedNode.id)} onChange={(m) => edit(updateStep(def, selectedNode.id, (n) => m(n as ForEachNode)))} onRename={(a, b) => edit(renameKey(def, a, b))} />
           ) : (
-            <StepPanel key={selectedNode.id} def={def} step={selectedNode} issues={issuesOf(selectedNode.id)} shells={shells} onChange={(m) => edit(updateStep(def, selectedNode.id, (n) => m(n as Step)))} onRename={(a, b) => edit(renameKey(def, a, b))} />
+            <StepPanel key={selectedNode.id} def={def} step={selectedNode} issues={issuesOf(selectedNode.id)} shells={shells} onCheckShells={() => refreshShells(true)} onChange={(m) => edit(updateStep(def, selectedNode.id, (n) => m(n as Step)))} onRename={(a, b) => edit(renameKey(def, a, b))} />
           )}
         </aside>
       </div>

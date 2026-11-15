@@ -170,6 +170,20 @@ try {
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s')
   await page.getByText(/^Saved/).waitFor({ timeout: 5000 })
   check(!(await page.getByText('Unsaved changes').isVisible()), 'Cmd/Ctrl+S saves')
+  // A shell that is not there can be looked for again, without a restart (audit L-65).
+  const shellField = page.locator('.field', { has: page.getByLabel('Shell', { exact: true }) })
+  check(/Runs with \//.test(await shellField.innerText()), 'the shell found is named with its path')
+  await page.getByLabel('Shell', { exact: true }).selectOption('cmd')
+  const checkAgain = shellField.getByRole('button', { name: 'Check again' })
+  check(/Not available on this computer/.test(await shellField.innerText()) && (await checkAgain.count()) === 1, 'a shell that is not available says so and offers Check again')
+  await checkAgain.click()
+  await waitFor(async () => !(await checkAgain.isDisabled()), { timeout: 30000, label: 'the shells checked again' })
+  check(/Not available on this computer/.test(await shellField.innerText()), 'and says the same after looking again')
+  await page.getByLabel('Shell', { exact: true }).selectOption('bash')
+  if (await page.getByText('Unsaved changes').isVisible()) {
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s')
+    await page.getByText(/^Saved/).waitFor({ timeout: 5000 })
+  }
 
   // ---- A cleanup command that hangs (audit M-44, L-57) ----
   const hangs = {

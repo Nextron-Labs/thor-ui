@@ -165,7 +165,7 @@ rmdir "$M"`
     shell: 'bash',
     about: `${SSHFS_ABOUT} sshfs 3 (fuse3): -v passes on why ssh could not connect, and sshfs's own "read: Connection reset by peer" after it is left out, so the reason is the last line of the output.`,
     // ssh keeps the error output it was started with for as long as the host is mounted: a file, removed at once, rather than the step's
-    // own output, whose end the workflow would otherwise wait for (3 s) before it takes the step as finished.
+    // own output, which it would hold open until the host is let go (everything ssh wrote meanwhile would go on into the step's log).
     setUp: String.raw`M="$THOR_UI_WORK_DIR/mnt"
 mkdir -p "$M"
 printf '%s\n' "$PASSWORD" | sshfs -v "$USER_NAME@$HOST:$SHARE" "$M" -o ro,password_stdin,${SSH_OPTIONS} 2>"$M.err"

@@ -14,6 +14,17 @@ export type WfValue = string | WfRecord | WfValue[]
 export type WfRecord = { [field: string]: string }
 
 /**
+ * Where a secret was concealed in a value that is kept (an output, an item): the text there, with each secret named by its parameter and
+ * the form it had (as typed, base64, URL-encoded, …). The secret itself is never kept; with it entered again the value can be put together.
+ */
+export type SecretPart = string | { secret: string; form: string }
+export interface SecretSpot {
+  /** The way to the text inside the value: field names and list positions, empty for a text value. */
+  at: (string | number)[]
+  parts: SecretPart[]
+}
+
+/**
  * What a reference holds, for checking a definition before it runs: a text, a list of texts, or a list of records with these fields.
  * A list can be iterated over; only a text can be written into a field.
  */
@@ -312,6 +323,8 @@ export interface Attempt {
   outputBytes?: number
   checks: CheckResult[]
   outputs?: Record<string, WfValue>
+  /** Where secrets were concealed in the outputs (a cleanup gets the real values of a step that failed). */
+  outputSpots?: SecretSpot[]
   warnings?: string[]
   scan?: ScanRef
   published?: PublishedFile[]
@@ -328,6 +341,8 @@ export interface StepExec {
   attempts: Attempt[]
   /** The outputs of the successful attempt. */
   outputs?: Record<string, WfValue>
+  /** Where secrets were concealed in the outputs: the steps after it get the real values (audit L-10). */
+  outputSpots?: SecretSpot[]
   /** Why it was skipped, blocked or not needed, or what it waits for from the person. */
   reason?: string
   /** It waits for a decision of the person (retry, skip the item, stop). */
@@ -344,6 +359,8 @@ export interface ItemRun {
   index: number
   label: string
   value: WfValue
+  /** Where secrets were concealed in the value (from the output of a step): its steps get the real value. */
+  valueSpots?: SecretSpot[]
   status: ItemStatus
   outcome?: Outcome
   /** Goes up when a retry reopens the item; the earlier steps are kept in history. */

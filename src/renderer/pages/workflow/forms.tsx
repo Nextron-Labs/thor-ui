@@ -1,4 +1,4 @@
-import { FolderOpen, Plus, X } from 'lucide-react'
+import { FolderOpen, Plus, RotateCcw, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { plural } from '../../../shared/format'
 import { unavailableReason } from '../../../shared/mode'
@@ -146,8 +146,18 @@ function inputNameFor(path: string, taken: string[]): string {
   return name
 }
 
-export function CommandForm({ step, scope, issues, change, shells }: FormProps<'command'> & { shells: ShellInfo[] }) {
+export function CommandForm({ step, scope, issues, change, shells, onCheckShells }: FormProps<'command'> & { shells: ShellInfo[]; onCheckShells?: () => Promise<void> }) {
   const c = step.config
+  const [checking, setChecking] = useState(false)
+  /** Looks for the shells again: one installed after THOR UI started is found without a restart (audit L-65). */
+  const checkAgain = async () => {
+    setChecking(true)
+    try {
+      await onCheckShells?.()
+    } finally {
+      setChecking(false)
+    }
+  }
   const script = useRef<HTMLTextAreaElement>(null)
   /** Esc was pressed in the script: the next Tab leaves it. */
   const escaped = useRef(false)
@@ -170,7 +180,27 @@ export function CommandForm({ step, scope, issues, change, shells }: FormProps<'
   }
   return (
     <>
-      <Field label="Shell" help={shell?.available ? <>Runs with <span className="mono">{shell.path}</span>{shell.note ? `. Note: ${shell.note}.` : '.'} The script is not translated for other platforms.</> : shell ? `Not available on this computer: ${shell.note}. The workflow can be edited here, but it cannot start until it is.` : undefined} error={errFor(issues, 'shell')}>
+      <Field
+        label="Shell"
+        help={
+          shell?.available ? (
+            <>
+              Runs with <span className="mono">{shell.path}</span>
+              {shell.note ? `. Note: ${shell.note}.` : '.'} The script is not translated for other platforms.
+            </>
+          ) : shell ? (
+            <>
+              Not available on this computer: {shell.note}. The workflow can be edited here, but it cannot start until it is.{' '}
+              {onCheckShells && (
+                <Button variant="ghost" size="sm" icon={RotateCcw} loading={checking} disabled={checking} onClick={() => void checkAgain()}>
+                  Check again
+                </Button>
+              )}
+            </>
+          ) : undefined
+        }
+        error={errFor(issues, 'shell')}
+      >
         {(a) => (
           <select {...a} className="select" value={c.shell} onChange={(e) => change((s) => void (s.config.shell = e.target.value as ShellKind))}>
             {SHELL_KINDS.map((k) => {
@@ -212,7 +242,7 @@ export function CommandForm({ step, scope, issues, change, shells }: FormProps<'
 
       <fieldset className="wf-group">
         <legend className="h3">Inputs</legend>
-        <p className="field__help">Each input is an environment variable with a workflow value. A list arrives as the path of a file with one entry per line. A secret is concealed wherever THOR UI shows or writes output.</p>
+        <p className="field__help">Each input is an environment variable with a workflow value. A list arrives as the path of a file with one entry per line. A secret is concealed wherever THOR UI shows or writes output: as typed and in the forms commands print it in (base64, URL-encoded, JSON, set -x quoting), not when a command changes it otherwise.</p>
         {c.inputs.map((input, i) => (
           <div key={i} className="wf-input">
             <input
@@ -577,13 +607,13 @@ export function PublishForm({ step, scope, issues, change }: FormProps<'publish-
         ))}
         {errFor(issues, 'reports') && <div className="field__error">{errFor(issues, 'reports')}</div>}
       </fieldset>
-      <Field label="Destination folder" help="Created when it does not exist." error={errFor(issues, 'destination')}>
+      <Field label="Destination folder" help="A full path, such as /Volumes/reports, D:\Reports or \\server\reports; created when it does not exist. A value used in it may not lead out of the folder with “..”." error={errFor(issues, 'destination')}>
         {(a) => <ValueField id={a.id} value={c.destination} onChange={(v) => change((s) => void (s.config.destination = v))} values={textValues(scope)} invalid={!!errFor(issues, 'destination')} />}
       </Field>
-      <Field label="File name" help="Characters that a file system does not take are replaced with _." error={errFor(issues, 'fileName')}>
+      <Field label="File name" help="Characters that a file system does not take are replaced with _. A name longer than 200 bytes is shortened before its extension." error={errFor(issues, 'fileName')}>
         {(a) => <ValueField id={a.id} value={c.fileName} onChange={(v) => change((s) => void (s.config.fileName = v))} values={[...locals, ...textValues(scope)]} invalid={!!errFor(issues, 'fileName')} />}
       </Field>
-      <Field label="When a file of that name exists" help="Existing files are never overwritten. Retrying a failed publication does not start another scan.">
+      <Field label="When a file of that name exists" help="Existing files are never overwritten. Each copy is compared with the report (SHA-256) before it gets its name. Retrying a failed publication does not start another scan.">
         {(a) => (
           <select {...a} className="select" value={c.onCollision} onChange={(e) => change((s) => void (s.config.onCollision = e.target.value as 'fail'))}>
             <option value="fail">Fail the step</option>

@@ -1,5 +1,6 @@
 import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { SHELLS } from '../../shared/workflow/steps'
@@ -12,21 +13,63 @@ import { StreamRedactor } from './redact'
  * Nothing is translated between platforms: a PowerShell script needs PowerShell.
  */
 
-/** An executable on PATH (with PATHEXT on Windows), or undefined. */
-export function findExecutable(name: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | undefined {
+/** Every executable of that name on PATH (with PATHEXT on Windows), in the order PATH gives. */
+export function findExecutables(name: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string[] {
   const sep = platform === 'win32' ? ';' : ':'
   const exts = platform === 'win32' ? ['', ...(env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : ['']
   const pathVar = env.PATH ?? env.Path ?? ''
+  const found: string[] = []
   for (const dir of pathVar.split(sep).filter(Boolean)) {
     for (const ext of exts) {
       const candidate = path.join(dir.replace(/^"|"$/g, ''), name + ext)
       try {
         const st = fs.statSync(candidate)
-        if (st.isFile() && (platform === 'win32' || (st.mode & 0o111) !== 0)) return candidate
+        if (st.isFile() && (platform === 'win32' || (st.mode & 0o111) !== 0) && !found.includes(candidate)) found.push(candidate)
       } catch {
         /* not here */
       }
     }
+  }
+  return found
+}
+
+/** An executable on PATH (with PATHEXT on Windows), or undefined. */
+export function findExecutable(name: string, env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string | undefined {
+  return findExecutables(name, env, platform)[0]
+}
+
+/** A batch file cannot be the interpreter of a script: Windows starts it only through cmd (a .bat shim of python or bash). */
+const isBatch = (file: string) => /\.(bat|cmd)$/i.test(file)
+
+/** Git for Windows' bash, which sees Windows paths as they are. */
+function gitBash(env: NodeJS.ProcessEnv): string[] {
+  return [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs')]
+    .filter((d): d is string => !!d)
+    .map((d) => path.join(d, 'Git', 'bin', 'bash.exe'))
+    .filter((p) => fs.existsSync(p))
+}
+
+const WSL_NOTE = 'this is the bash of WSL: it runs in Linux, where C:\\ is /mnt/c'
+const isWslBash = (file: string) => /\\system32\\bash\.exe$/i.test(file)
+
+/** Where each shell may be, best first: what the shell list offers is the first of these that can run a script. */
+function shellCandidates(kind: ShellKind, env: NodeJS.ProcessEnv, platform: string): string[] {
+  const win = platform === 'win32'
+  const onPath = (...names: string[]) => names.flatMap((n) => findExecutables(n, env, platform)).filter((f) => !win || kind === 'cmd' || !isBatch(f))
+  switch (kind) {
+    case 'bash':
+      // System32\bash.exe starts WSL, where C:\ is /mnt/c: Git for Windows' bash comes first.
+      return win ? [...new Set([...gitBash(env), ...onPath('bash')])] : onPath('bash')
+    case 'sh':
+      return onPath('sh')
+    case 'pwsh':
+      return onPath('pwsh')
+    case 'powershell':
+      return win ? [...new Set([...onPath('powershell'), POWERSHELL()].filter((f) => fs.existsSync(f)))] : []
+    case 'cmd':
+      return win ? [...new Set([env.ComSpec ?? env.COMSPEC, ...onPath('cmd')].filter((f): f is string => !!f))] : []
+    case 'python':
+      return onPath('python3', 'python')
   }
 }
 
@@ -37,26 +80,83 @@ export function detectShells(env: NodeJS.ProcessEnv = process.env, platform: str
     file ? { kind, available: true, path: file, ...(note ? { note } : {}) } : { kind, available: false, note: missing }
   const onlyWindows = (kind: ShellKind): ShellInfo => ({ kind, available: false, note: `${SHELLS[kind].label} exists only on Windows` })
 
-  let bash = findExecutable('bash', env, platform)
-  let bashNote: string | undefined
-  if (win) {
-    // System32\bash.exe starts WSL, where C:\ is /mnt/c. Git for Windows' bash sees Windows paths as they are, so it is preferred.
-    const git = [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs')]
-      .filter((d): d is string => !!d)
-      .map((d) => path.join(d, 'Git', 'bin', 'bash.exe'))
-      .find((p) => fs.existsSync(p))
-    if (git) bash = git
-    else if (bash && /\\system32\\bash\.exe$/i.test(bash)) bashNote = 'this is the bash of WSL: it runs in Linux, where C:\\ is /mnt/c'
-  }
-  const python = findExecutable('python3', env, platform) ?? findExecutable('python', env, platform)
+  const first = (kind: ShellKind) => shellCandidates(kind, env, platform)[0]
+  const bash = first('bash')
   return [
-    found('bash', bash, 'bash was not found on PATH', bashNote),
-    found('sh', findExecutable('sh', env, platform), 'sh was not found on PATH'),
-    found('pwsh', findExecutable('pwsh', env, platform), 'pwsh (PowerShell 7) was not found on PATH'),
-    win ? found('powershell', findExecutable('powershell', env, platform), 'powershell.exe was not found on PATH') : onlyWindows('powershell'),
-    win ? found('cmd', env.ComSpec ?? env.COMSPEC ?? findExecutable('cmd', env, platform), 'cmd.exe was not found') : onlyWindows('cmd'),
-    found('python', python, 'python3 was not found on PATH')
+    found('bash', bash, 'bash was not found on PATH', bash && win && isWslBash(bash) ? WSL_NOTE : undefined),
+    found('sh', first('sh'), 'sh was not found on PATH'),
+    found('pwsh', first('pwsh'), 'pwsh (PowerShell 7) was not found on PATH'),
+    win ? found('powershell', first('powershell'), 'powershell.exe was not found on PATH') : onlyWindows('powershell'),
+    win ? found('cmd', first('cmd'), 'cmd.exe was not found') : onlyWindows('cmd'),
+    found('python', first('python'), 'python3 was not found on PATH')
   ]
+}
+
+const PROBE_TOKEN = 'thor-ui-shell-check'
+const PROBE_SCRIPT: Record<ShellKind, string> = {
+  bash: `echo ${PROBE_TOKEN}`,
+  sh: `echo ${PROBE_TOKEN}`,
+  pwsh: `Write-Output '${PROBE_TOKEN}'`,
+  powershell: `Write-Output '${PROBE_TOKEN}'`,
+  cmd: `echo ${PROBE_TOKEN}`,
+  python: `print("${PROBE_TOKEN}")`
+}
+/** Windows PowerShell can take several seconds to start the first time (a cold CI runner took 5 s). */
+const PROBE_MS = 20_000
+
+/** Why this interpreter cannot run a script file the way a step runs one, or undefined when it can. */
+function probe(kind: ShellKind, interpreter: string, dir: string): Promise<string | undefined> {
+  const file = path.join(dir, `check-${kind}.${SHELLS[kind].ext}`)
+  return new Promise((resolve) => {
+    try {
+      fs.writeFileSync(file, scriptContent(kind, PROBE_SCRIPT[kind]))
+    } catch (e: any) {
+      return resolve(`the check could not be written (${e?.code ?? e?.message})`)
+    }
+    const { args, verbatim } = invocation(kind, file)
+    execFile(
+      interpreter,
+      args,
+      { cwd: dir, env: { ...process.env, ...scriptEnv(kind, file) }, timeout: PROBE_MS, windowsHide: true, windowsVerbatimArguments: !!verbatim, maxBuffer: 64 * 1024 },
+      (err, stdout, stderr) => {
+        if (!err && String(stdout).includes(PROBE_TOKEN)) return resolve(undefined)
+        const said = `${stderr}\n${stdout}`.split(/\r?\n/).map((l) => l.trim()).find(Boolean)
+        const e = err as (NodeJS.ErrnoException & { killed?: boolean; code?: string | number }) | null
+        if (e?.killed) return resolve(`it did not answer within ${PROBE_MS / 1000} s`)
+        const how = e && typeof e.code === 'string' ? e.message : e?.code !== undefined ? `exit code ${e.code}` : 'it printed something else'
+        resolve(said ? `${how}: ${said.slice(0, 200)}` : how)
+      }
+    )
+  })
+}
+
+/**
+ * The shells of this computer, each tried on a small script first (audit L-65: the shell list offered interpreters that cannot run one,
+ * such as the bash of WSL, the python3 of the Microsoft Store that only opens the Store, and .bat shims). Of the candidates for a shell the
+ * first that works is offered; when none works the shell is not available, with what the first one said.
+ */
+export async function checkShells(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): Promise<ShellInfo[]> {
+  const listed = detectShells(env, platform)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thor-ui-shells-'))
+  try {
+    return await Promise.all(
+      listed.map(async (info): Promise<ShellInfo> => {
+        const candidates = shellCandidates(info.kind, env, platform)
+        if (!candidates.length) return info
+        let firstProblem: { file: string; why: string } | undefined
+        for (const file of candidates) {
+          const why = await probe(info.kind, file, dir)
+          if (!why) return { kind: info.kind, available: true, path: file, ...(platform === 'win32' && isWslBash(file) ? { note: WSL_NOTE } : {}) }
+          firstProblem ??= { file, why }
+        }
+        const { file, why } = firstProblem!
+        const wsl = platform === 'win32' && isWslBash(file) ? ` (${WSL_NOTE})` : ''
+        return { kind: info.kind, available: false, note: `${file} could not run a script${wsl}: ${why}` }
+      })
+    )
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
 }
 
 /** The file a script is saved as, in the form its interpreter reads best. */
@@ -68,11 +168,18 @@ export function scriptContent(shell: ShellKind, script: string): string | Buffer
       // Windows PowerShell reads a file without a byte order mark in the ANSI code page.
       return Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(lf, 'utf8')])
     case 'cmd':
-      // UTF-8 from the second line on, and the commands themselves are not echoed, as in any batch file that starts with @echo off.
-      return `@echo off\r\nchcp 65001 >nul\r\n${lf.replace(/\n/g, '\r\n')}\r\n`
+      // UTF-8 from the third line on, and the commands themselves are not echoed, as in any batch file that starts with @echo off. Delayed
+      // expansion is switched on here, inside the script: !NAME! expands after the line is read, so characters like & and | in a value
+      // stay text. On cmd's command line it would also expand a ! in the path of the script (audit L-65).
+      return `@echo off\r\nsetlocal EnableDelayedExpansion\r\nchcp 65001 >nul\r\n${lf.replace(/\n/g, '\r\n')}\r\n`
     default:
       return lf.endsWith('\n') ? lf : lf + '\n'
   }
+}
+
+/** What the interpreter needs in its environment to find the script: cmd takes its path from THOR_UI_SCRIPT. */
+export function scriptEnv(shell: ShellKind, file: string): Record<string, string> {
+  return shell === 'cmd' ? { THOR_UI_SCRIPT: file } : {}
 }
 
 /** How the interpreter is started for a script file. */
@@ -87,9 +194,10 @@ export function invocation(shell: ShellKind, file: string): { args: string[]; ve
       // The execution policy applies to this one process only; without it Windows refuses to run a script file it did not sign.
       return { args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file] }
     case 'cmd':
-      // /v:on: !NAME! expands after the line is read, so characters like & and | in a value stay text. cmd reads its own command line, so
-      // it is passed as written (/s drops the outer quotes).
-      return { args: ['/d', '/v:on', '/s', '/c', `""${file}""`], verbatim: true }
+      // cmd reads its own command line, so it is passed as written (/s drops the outer quotes). The path of the script comes from the
+      // environment (scriptEnv): cmd expands %…% on its command line once, and does not expand what that put there again, so a ! or a %NAME%
+      // in the path of the results folder stays as it is (audit L-65). Delayed expansion is switched on inside the script (scriptContent).
+      return { args: ['/d', '/v:off', '/s', '/c', '""%THOR_UI_SCRIPT%""'], verbatim: true }
     case 'python':
       return { args: ['-X', 'utf8', file] }
   }
@@ -276,6 +384,12 @@ export interface ExecResult {
 
 const LOG_LIMIT = 50 * 1024 * 1024
 const TAIL = 16 * 1024
+/**
+ * After the command has ended, its output is taken as complete once nothing more arrived for this long (or after 3 s at most). What a
+ * process it left running writes later still goes into the log (audit L-38).
+ */
+const QUIET_MS = 200
+const AFTER_EXIT_MS = 3000
 
 /** Merges the inputs into the environment. Windows does not tell names apart by letter case, so an input replaces a variable of any case. */
 export function mergedEnv(base: NodeJS.ProcessEnv, add: Record<string, string>, platform: string = process.platform): NodeJS.ProcessEnv {
@@ -330,15 +444,19 @@ export async function runScript(req: ExecRequest): Promise<ExecResult> {
   let truncated = false
   let sawText = false
   const expect = req.expectText ?? ''
+  /** The command has ended and its result is given: what still arrives (from a process it left running) only goes into the log. */
+  let after = false
+  let lastData = Date.now()
   const write = (text: string) => {
     if (!text) return
-    tail = (tail + text).slice(-TAIL)
     const bytes = Buffer.byteLength(text)
     if (written + bytes > LOG_LIMIT) {
       if (!truncated) out.write('\n[THOR UI: the output is longer than 50 MB; the rest is not kept in this file. The end is shown in the run view.]\n')
       truncated = true
     } else out.write(text)
     written += bytes
+    if (after) return
+    tail = (tail + text).slice(-TAIL)
     req.onOutput?.(tail, written)
   }
   /** stdout and stderr each have their own decoder, redactor and search window: a secret split on one is not mixed with the other. */
@@ -355,6 +473,7 @@ export async function runScript(req: ExecRequest): Promise<ExecResult> {
     }
     return {
       data: (d: Buffer) => {
+        lastData = Date.now()
         const text = decoder.write(d)
         look(text)
         write(redactor.push(text))
@@ -372,7 +491,7 @@ export async function runScript(req: ExecRequest): Promise<ExecResult> {
   try {
     child = spawn(req.interpreter, args, {
       cwd: req.cwd || path.dirname(scriptFile),
-      env: mergedEnv(process.env, req.env),
+      env: mergedEnv(process.env, { ...req.env, ...scriptEnv(req.shell, scriptFile) }),
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
       windowsHide: true,
@@ -410,19 +529,38 @@ export async function runScript(req: ExecRequest): Promise<ExecResult> {
     }
     child.once('spawn', () => child.pid && req.onSpawn?.(child.pid))
     child.once('error', (e) => finish({ code: null, signal: null, error: `${SHELLS[req.shell].label} could not be started: ${e.message}` }))
-    // A process it left behind can hold the pipes open; the command itself has ended, so its result does not wait for that.
-    child.once('exit', (code, signal) => setTimeout(() => finish({ code, signal }), 3000).unref?.())
+    // A process it left running (started with &) can hold the pipes open for as long as it runs; the command itself has ended, so its
+    // result does not wait for that: once its own output has stopped coming, it is complete.
+    child.once('exit', (code, signal) => {
+      const exited = Date.now()
+      const check = () => {
+        const quiet = Date.now() - lastData
+        if (quiet >= QUIET_MS || Date.now() - exited >= AFTER_EXIT_MS) finish({ code, signal })
+        else setTimeout(check, QUIET_MS - quiet).unref?.()
+      }
+      setTimeout(check, QUIET_MS).unref?.()
+    })
     child.once('close', (code, signal) => finish({ code, signal }))
   })
   if (timer) clearTimeout(timer)
   running.delete(child)
   req.signal?.removeEventListener('abort', onAbort)
   const killed = killing ? await killing : undefined
-  child.stdout?.destroy()
-  child.stderr?.destroy()
-  stdout.end()
-  stderr.end()
-  await new Promise<void>((r) => out.end(r))
+  const closeLog = () => {
+    stdout.end()
+    stderr.end()
+    return new Promise<void>((r) => out.end(r))
+  }
+  const held = [child.stdout, child.stderr].filter((p): p is NonNullable<typeof p> => !!p && !p.readableEnded && !p.destroyed)
+  if (!held.length) await closeLog()
+  else {
+    // A process it left running still holds the pipes. They are not cut off: it would die at its next write (audit L-38, a tunnel or mount
+    // helper started with &). Its output goes on into the log until it ends; what is in the log so far is written out first.
+    after = true
+    let open = held.length
+    for (const p of held) p.once('close', () => void (--open === 0 && closeLog()))
+    await new Promise<void>((r) => out.write('', () => r()))
+  }
   return result({
     exitCode: finished.code,
     signal: finished.signal,

@@ -49,6 +49,7 @@ export function StepPanel({
   step,
   issues,
   shells,
+  onCheckShells,
   onChange,
   onRename
 }: {
@@ -56,6 +57,8 @@ export function StepPanel({
   step: Step | CleanupStep
   issues: WorkflowIssue[]
   shells: ShellInfo[]
+  /** Looks for the shells again (one was installed after THOR UI started). */
+  onCheckShells?: () => Promise<void>
   onChange: (mutate: (s: Step | CleanupStep) => void) => void
   onRename: (from: string, to: string) => void
 }) {
@@ -88,7 +91,7 @@ export function StepPanel({
 
       <section className="wf-panel__section" aria-label="Configuration">
         <h3 className="h3">Configuration</h3>
-        {step.kind === 'command' && <CommandForm {...props} step={step} shells={shells} />}
+        {step.kind === 'command' && <CommandForm {...props} step={step} shells={shells} onCheckShells={onCheckShells} />}
         {step.kind === 'thor-scan' && <ScanForm {...props} step={step} />}
         {(step.kind === 'find-files' || step.kind === 'find-folders') && <FindForm {...props} step={step} />}
         {step.kind === 'input-list' && <InputListForm {...props} step={step} />}
