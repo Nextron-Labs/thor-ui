@@ -191,10 +191,12 @@ describe('M-50: one item that cannot be fixed does not block the others', () => 
 })
 
 describe('M-51: failed items are retried together', () => {
+  // A minute is a second here (minuteMs), so the default time limit of 1 would end item a after 1 s: three bash processes starting at once
+  // on a Windows runner took longer than that with its 0.8 s, and item a was skipped instead of completed (main 5e07971, run 43710834642).
   const flaky = (marker: string) =>
     definition([
       values('a', 'b', 'c'),
-      loop('each', '{{ steps.items.items }}', [command('job', `if [ -f "${marker}" ]; then [ "$ITEM" = a ] && sleep 0.8; exit 0; fi; exit 1`, { inputs: [{ name: 'ITEM', value: '{{ item }}' }] }, { onFailure: 'skip-item' })], [], { maxActive: 3 })
+      loop('each', '{{ steps.items.items }}', [command('job', `if [ -f "${marker}" ]; then [ "$ITEM" = a ] && sleep 0.8; exit 0; fi; exit 1`, { inputs: [{ name: 'ITEM', value: '{{ item }}' }], timeoutMin: 30 }, { onFailure: 'skip-item' })], [], { maxActive: 3 })
     ])
 
   it('while one failed item is retried, the other failed items keep their Retry', async () => {
@@ -282,7 +284,8 @@ describe('L-56: starting a workflow', () => {
 
 describe('L-60: the run page', () => {
   it('shows the output of a command while it runs', async () => {
-    const def = definition([command('slow', 'echo first line; sleep 1.5; echo second line')])
+    // Its own time limit: the default of 1 is 1 s here (minuteMs), shorter than the command.
+    const def = definition([command('slow', 'echo first line; sleep 1.5; echo second line', { timeoutMin: 30 })])
     const id = start(def)
     await until(() => runOf(id).nodes[0] && 'attempts' in runOf(id).nodes[0] && (runOf(id).nodes[0] as { status: string }).status === 'running')
     const key = `run:${def.steps[0].id}`
