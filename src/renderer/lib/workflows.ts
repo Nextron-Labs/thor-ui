@@ -1,6 +1,6 @@
 import { CircleAlert, CircleCheck, CircleDashed, CircleOff, CirclePause, CircleX, Clock, Hand, ListChecks, LoaderCircle, CircleMinus, Unplug, type LucideIcon } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { RunView } from '../../shared/workflow/status'
+import { waitingForYou, type RunView } from '../../shared/workflow/status'
 import type { ExecStatus, ItemStatus, RunListEntry, RunStatus, ShellInfo } from '../../shared/workflow/types'
 import { cleanError } from './hooks'
 
@@ -17,6 +17,35 @@ export function useWorkflowRuns() {
     return window.lab.onWorkflowUpdate((e) => setRuns((list) => [e, ...list.filter((r) => r.id !== e.id)].sort((a, b) => b.createdAt.localeCompare(a.createdAt))))
   }, [reload])
   return { runs, loaded, reload }
+}
+
+/**
+ * How many workflow runs wait for the person (audit M-46), for the navigation and the window title. Only the number is state: run updates
+ * come often (a running command's output once a second), and the whole window must not be drawn again for each. `again` reads the list anew
+ * (after the runs have been restored).
+ */
+export function useWaitingRuns(again: unknown) {
+  const [count, setCount] = useState(0)
+  useEffect(() => {
+    const waits = new Map<string, boolean>()
+    const apply = () => setCount([...waits.values()].filter(Boolean).length)
+    const take = (e: RunListEntry) => waits.set(e.id, waitingForYou([e]).length > 0)
+    let gone = false
+    void window.lab.workflowRuns().then((list) => {
+      if (gone) return
+      for (const e of list) if (!waits.has(e.id)) take(e)
+      apply()
+    })
+    const off = window.lab.onWorkflowUpdate((e) => {
+      take(e)
+      apply()
+    })
+    return () => {
+      gone = true
+      off()
+    }
+  }, [again])
+  return count
 }
 
 /** One run with all its detail, read again when it changes (at most a few times a second). */

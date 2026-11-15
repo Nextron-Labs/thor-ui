@@ -213,7 +213,7 @@ export function WorkflowEditorPage({ id }: { id: string }) {
   const sel = selected.kind === 'node' ? selected.id : undefined
 
   const add = (section: Section, kind: StepKind, at?: number) => {
-    const step = section.kind === 'cleanup' || section.kind === 'loop-cleanup' ? newCleanupStep(kind as 'command', def, platform) : newStep(kind, def, platform)
+    const step = section.kind === 'cleanup' || section.kind === 'loop-cleanup' ? newCleanupStep(kind as 'command', def, platform) : newStep(kind, def, platform, undefined, section.kind === 'loop' ? 'loop' : 'main')
     if (kind === 'publish-reports') {
       // The scan step it most likely means: the last one before it.
       const scans = placedSteps(def).filter((p) => p.step.kind === 'thor-scan' && (section.kind === 'main' || section.kind === 'cleanup' ? p.section === 'main' : p.loop?.id === (section as { loopId: string }).loopId))

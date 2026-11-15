@@ -97,6 +97,8 @@ export function moveOutOfLoop(def: WorkflowDefinition, id: string): WorkflowDefi
   const at = loop ? loop.steps.findIndex((s) => s.id === id) : -1
   if (!loop || at < 0) return next
   const [step] = loop.steps.splice(at, 1)
+  // There is no item to skip outside the For each.
+  if (step.onFailure === 'skip-item') step.onFailure = 'stop'
   next.steps.splice(at === 0 ? loopAt : loopAt + 1, 0, step)
   return next
 }

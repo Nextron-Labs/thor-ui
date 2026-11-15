@@ -598,6 +598,8 @@ export interface NotificationSettings {
   findingLevel: 'off' | Severity
   findingCount: number
   showHostnames: boolean
+  /** A workflow run needs a decision, fails or ends. */
+  workflows: boolean
 }
 
 export interface Settings {

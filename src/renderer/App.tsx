@@ -10,6 +10,7 @@ import { SetupDialog } from './ui/SetupDialog'
 import { Splash, splashRequested } from './ui/Splash'
 import { hrefFor, navigate, useRoute } from './lib/router'
 import { LabProvider, useLab } from './lib/store'
+import { useWaitingRuns } from './lib/workflows'
 import { NewScanPage } from './pages/NewScanPage'
 import { RunPage } from './pages/RunPage'
 import { ScansPage } from './pages/ScansPage'
@@ -23,7 +24,11 @@ import { WorkflowsPage } from './pages/WorkflowsPage'
 function Shell({ covered }: { covered: boolean }) {
   const route = useRoute()
   useEffect(() => window.lab.onOpenRun(id => navigate({ name: 'run', id, tab: 'findings' })), [])
+  useEffect(() => window.lab.onOpenWorkflowRun((id) => navigate({ name: 'workflow-run', id })), [])
   const { loaded, loadError, retryLoad, restoring, restoreProgress, settingsProblem, dismissSettingsProblem, runs, settings, scanner, setupDialog, setSetupDialog, lowDisk } = useLab()
+  // Workflow runs that wait for the person, counted on the navigation and in the window title from every page (audit M-46: a batch waited
+  // at item 3 of 40 without a sign outside its own page).
+  const waiting = useWaitingRuns(restoring)
   const main = useRef<HTMLElement>(null)
   const section = route.name === 'run' ? 'scans' : route.name === 'workflow' || route.name === 'workflow-run' ? 'workflows' : route.name
 
@@ -35,8 +40,9 @@ function Shell({ covered }: { covered: boolean }) {
 
   useEffect(() => {
     const run = route.name === 'run' ? runs.find((r) => r.config.id === route.id) : undefined
-    document.title = { scans: 'Scans', new: 'New scan', search: 'Search', settings: 'Settings', run: run ? run.config.sourceHostname : 'Scan', workflows: 'Workflows', workflow: 'Workflow', 'workflow-run': 'Workflow run' }[route.name] + ' – THOR UI'
-  }, [route, runs])
+    const page = { scans: 'Scans', new: 'New scan', search: 'Search', settings: 'Settings', run: run ? run.config.sourceHostname : 'Scan', workflows: 'Workflows', workflow: 'Workflow', 'workflow-run': 'Workflow run' }[route.name]
+    document.title = `${waiting ? `${waiting === 1 ? 'A workflow needs you' : `${waiting} workflows need you`} · ` : ''}${page} – THOR UI`
+  }, [route, runs, waiting])
 
   // Decided once, when the app has loaded, and then only closed by the person: importing a license must not make it vanish before
   // they have seen whether THOR accepted it. "Set up THOR…" opens it again from anywhere (audit M-23).
@@ -79,6 +85,12 @@ function Shell({ covered }: { covered: boolean }) {
           <a className="appnav__link" href={hrefFor({ name: 'workflows' })} aria-current={section === 'workflows' ? 'page' : undefined}>
             Workflows
             <BetaBadge title={WORKFLOWS_BETA} />
+            {waiting > 0 && (
+              <span className="badge badge--warning badge--sm num appnav__count" title={`${waiting === 1 ? 'A workflow run waits' : `${waiting} workflow runs wait`} for you: a decision, the choice of items, or Continue after THOR UI ended.`}>
+                {waiting}
+                <span className="sr-only"> {waiting === 1 ? 'run waits' : 'runs wait'} for you</span>
+              </span>
+            )}
           </a>
           <a className="appnav__link" href={hrefFor({ name: 'search' })} aria-current={section === 'search' ? 'page' : undefined}>Search</a>
           <a className="appnav__link" href={hrefFor({ name: 'settings' })} aria-current={section === 'settings' ? 'page' : undefined}>

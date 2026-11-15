@@ -118,7 +118,20 @@ export function runWarnings(run: WorkflowRun): { items: number; steps: number } 
 }
 
 export type OutstandingKind = 'cleanup' | 'attention' | 'uncertain' | 'choose-items' | 'failed-step' | 'work-dir' | 'interrupted'
-export type OutstandingAction = 'retry' | 'skip-item' | 'stop' | 'run-anyway' | 'mark-handled' | 'run-again' | 'treat-failed' | 'treat-done' | 'choose-items' | 'continue' | 'open-folder'
+export type OutstandingAction =
+  | 'retry'
+  | 'skip-item'
+  /** A failed item stopped the run (its failure setting): skip it and go on with the other items (audit M-50). */
+  | 'skip-continue'
+  | 'stop'
+  | 'run-anyway'
+  | 'mark-handled'
+  | 'run-again'
+  | 'treat-failed'
+  | 'treat-done'
+  | 'choose-items'
+  | 'continue'
+  | 'open-folder'
 
 export interface Outstanding {
   key: string
@@ -131,6 +144,30 @@ export interface Outstanding {
   /** It is about cleanup: something the run set up may still be in place. */
   cleanup?: boolean
 }
+
+const FINAL_ITEM: ItemRun['status'][] = ['completed', 'failed', 'skipped', 'cancelled', 'not-run']
+
+/**
+ * The step that failed in each item that has ended with a failure: what Retry of that item, and Retry all failed items, run again. Also while
+ * the run goes on with other items, or with the retry of one of them (audit M-51: every other Retry was gone then). Not while the run is
+ * stopping, nor in a run the person stopped (it is started again instead), nor before Continue.
+ */
+export function failedItemSteps(run: WorkflowRun): { item: number; stepId: string }[] {
+  if (run.interruptedAt || (run.control.stop && run.control.stop.reason !== 'policy') || deriveStatus(run) === 'stopping') return []
+  const out: { item: number; stepId: string }[] = []
+  for (const i of loopOf(run)?.items ?? []) {
+    if (!FINAL_ITEM.includes(i.status)) continue
+    const e = i.steps.find((x) => x.status === 'failed' || x.status === 'blocked')
+    if (e && !e.attention) out.push({ item: i.index, stepId: e.stepId })
+  }
+  return out
+}
+
+/**
+ * Runs that wait for the person: a decision, the choice of items, Continue after THOR UI ended. The navigation and the window title count
+ * them, so that a batch that waits at item 3 of 40 is seen from every page (audit M-46).
+ */
+export const waitingForYou = (runs: RunListEntry[]): RunListEntry[] => runs.filter((r) => r.status === 'needs-attention' || r.status === 'interrupted')
 
 const titleOf = (run: WorkflowRun, stepId: string) => placedSteps(run.definition).find((p) => p.step.id === stepId)?.step.title ?? 'A step'
 
@@ -146,6 +183,7 @@ export function outstanding(run: WorkflowRun): Outstanding[] {
   const loop = loopOf(run)
   // A run the person stopped (or closed THOR UI on with Stop and exit) is not continued by retrying its steps: only its cleanup is open.
   const stoppedByPerson = !!run.control.stop && run.control.stop.reason !== 'policy'
+  const retryable = new Set(failedItemSteps(run).map((f) => `${f.item}:${f.stepId}`))
   if (loop?.status === 'choosing') out.push({ key: 'choose', kind: 'choose-items', title: 'Choose the items to process', message: `${loop.items.length} items were found. The run continues with the ones you choose.`, actions: ['choose-items', 'stop'] })
   for (const { exec, item, cleanup } of allExecs(run)) {
     const where = item ? ` (${item.label})` : ''
@@ -159,8 +197,10 @@ export function outstanding(run: WorkflowRun): Outstanding[] {
       out.push({ key, kind: 'cleanup', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The cleanup step failed.', actions: termination ? ['run-anyway', 'mark-handled'] : ['retry', 'mark-handled'], cleanup: true })
     } else if (exec.attention) {
       out.push({ key, kind: 'attention', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The step failed.', actions: item ? ['retry', 'skip-item', 'stop'] : ['retry', 'stop'] })
-    } else if (!cleanup && !active && !stoppedByPerson && isTerminal(status) && (exec.status === 'failed' || exec.status === 'blocked')) {
-      out.push({ key, kind: 'failed-step', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The step failed.', actions: ['retry'] })
+    } else if (!cleanup && (item ? retryable.has(key) : !active && !stoppedByPerson && isTerminal(status) && (exec.status === 'failed' || exec.status === 'blocked'))) {
+      // The item whose failure stopped the run can also be skipped, so that the others go on (audit M-50).
+      const skipGo = !!item && item.status === 'failed' && run.control.stop?.reason === 'policy' && !!run.endedAt
+      out.push({ key, kind: 'failed-step', item: item?.index, stepId: exec.stepId, title, message: exec.reason ?? 'The step failed.', actions: skipGo ? ['retry', 'skip-continue'] : ['retry'] })
     }
   }
   for (const item of loop?.items ?? []) {
@@ -225,4 +265,6 @@ export interface RunView {
   saveError?: string
   /** Secret parameters the run needs to continue that are not known (they are not kept when THOR UI ends). */
   missingSecrets: string[]
+  /** The end of the output of each command that runs now (concealed), by `<item index or "run">:<step id>` (audit L-60). */
+  liveOutput?: Record<string, { tail: string; bytes: number }>
 }

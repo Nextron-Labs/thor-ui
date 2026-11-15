@@ -6,6 +6,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { notificationSettings } from '../shared/notifications'
 import { NotificationTracker, type ScanNotification } from './notifications'
+import { thorPreflight } from './workflows/preflight'
 import { CUSTOM_FLAGS_MAX_CHARS, checkFlagsText } from '../shared/customFlags'
 import { plural } from '../shared/format'
 import { isOpenableLink } from '../shared/links'
@@ -229,7 +230,8 @@ function showNotification(n: ScanNotification): Promise<{ ok: boolean; error?: s
         if (!win || win.isDestroyed()) return
         if (win.isMinimized()) win.restore()
         win.show(); win.focus()
-        if (runs.get(n.runId)) send('app:openRun', n.runId)
+        if (n.workflowRunId) send('app:openWorkflowRun', n.workflowRunId)
+        else if (runs.get(n.runId)) send('app:openRun', n.runId)
       })
       notice.show()
     } catch (e: any) { finish(false, e.message) }
@@ -534,7 +536,13 @@ app.whenReady().then(async () => {
   // Workflows after the scans: a scan step that was running is reconciled with what became of its scan (see restoreAll below).
   const workflowStore = new WorkflowStore(path.join(app.getPath('userData'), 'workflows'), () => path.join(settings.resultsDir, 'workflow-runs'))
   let shells = detectShells()
-  const engine = new WorkflowEngine({ store: workflowStore, scans: runManagerScans(runs, (draft, origin) => prepareScan(draft, settings, { origin })), shells: () => shells })
+  const engine = new WorkflowEngine({
+    store: workflowStore,
+    scans: runManagerScans(runs, (draft, origin) => prepareScan(draft, settings, { origin })),
+    shells: () => shells,
+    // THOR folder and license, once at the start instead of for every item (audit L-56).
+    preflight: (def) => thorPreflight(def, settings.thorDir)
+  })
   workflows = engine
   let runProblems: ReturnType<WorkflowEngine['restore']> = []
   const definitions = new DefinitionService(workflowStore)
@@ -574,6 +582,8 @@ app.whenReady().then(async () => {
     }
     notifications.seed(runs.list())
     runs.on('update', (s) => notifications.update(s))
+    notifications.seedWorkflows(engine.list())
+    engine.on('update', (entry) => notifications.workflow(entry))
     restoring = false
     send('app:restored')
   }
@@ -595,6 +605,7 @@ app.whenReady().then(async () => {
         log('error', 'Workflow runs could not be listed', e)
       }
       notifications.seed(runs.list())
+      notifications.seedWorkflows(engine.list())
       log('info', `Results folder changed to ${settings.resultsDir}: listed ${plural(runs.list().length, 'scan')}`)
     } finally {
       restoring = false
@@ -1000,13 +1011,17 @@ app.whenReady().then(async () => {
   handle('wfrun:stop', (_e, id: unknown) => engine.stop(text(id)))
   handle('wfrun:retryPlan', (_e, id: unknown, t: unknown) => engine.retryPlan(text(id), target(t)))
   handle('wfrun:retry', (_e, id: unknown, t: unknown, secrets: unknown) => engine.retry(text(id), target(t), strings(secrets)))
-  handle('wfrun:skipItem', (_e, id: unknown, index: unknown) => engine.skipItem(text(id), Number(index)))
-  handle('wfrun:chooseItems', (_e, id: unknown, indexes: unknown) => engine.chooseItems(text(id), Array.isArray(indexes) ? indexes.filter((i): i is number => Number.isInteger(i)) : []))
-  handle('wfrun:resolve', (_e, id: unknown, t: unknown, decision: unknown) =>
-    decision === 'run-again' || decision === 'treated-as-failed' || decision === 'treated-as-done' ? engine.resolve(text(id), target(t), decision) : { ok: false, error: 'Unknown decision.' }
+  handle('wfrun:skipItem', (_e, id: unknown, index: unknown, secrets: unknown) => engine.skipItem(text(id), Number(index), strings(secrets)))
+  handle('wfrun:skipAndContinue', (_e, id: unknown, index: unknown, secrets: unknown) => engine.skipAndContinue(text(id), Number(index), strings(secrets)))
+  handle('wfrun:retryFailedItems', (_e, id: unknown, secrets: unknown) => engine.retryFailedItems(text(id), strings(secrets)))
+  handle('wfrun:chooseItems', (_e, id: unknown, indexes: unknown, secrets: unknown) =>
+    engine.chooseItems(text(id), Array.isArray(indexes) ? indexes.filter((i): i is number => Number.isInteger(i)) : [], strings(secrets))
   )
-  handle('wfrun:runAnyway', (_e, id: unknown, t: unknown) => engine.runCleanupAnyway(text(id), target(t)))
-  handle('wfrun:markHandled', (_e, id: unknown, t: unknown) => engine.markHandled(text(id), target(t)))
+  handle('wfrun:resolve', (_e, id: unknown, t: unknown, decision: unknown, secrets: unknown) =>
+    decision === 'run-again' || decision === 'treated-as-failed' || decision === 'treated-as-done' ? engine.resolve(text(id), target(t), decision, strings(secrets)) : { ok: false, error: 'Unknown decision.' }
+  )
+  handle('wfrun:runAnyway', (_e, id: unknown, t: unknown, secrets: unknown) => engine.runCleanupAnyway(text(id), target(t), strings(secrets)))
+  handle('wfrun:markHandled', (_e, id: unknown, t: unknown, secrets: unknown) => engine.markHandled(text(id), target(t), strings(secrets)))
   handle('wfrun:endCommand', (_e, id: unknown, t: unknown) => engine.endCommand(text(id), target(t)))
   // Only what the run recorded can be opened: an attempt's output file, the run folder, a work folder left in place.
   handle('wfrun:openLog', (_e, id: unknown, rel: unknown) => {
