@@ -5,8 +5,9 @@ import { plural } from '../../shared/format'
 import { scanFormToDraft, type ScanForm } from '../../shared/scanForm'
 import type { IssueRow, RunConfig, RunState, RunSummary, ScanDraft, ScanOrigin } from '../../shared/types'
 import { parseTemplate, refName, resolveText, resolveValue, type Lookup, type Ref } from '../../shared/workflow/refs'
+import { itemLabels } from '../../shared/workflow/labels'
 import { checkDefinitionShape } from '../../shared/workflow/schema'
-import { allExecs, deriveStatus, finalStatus, hasActiveWork, listEntry, loopOf, needsAttention, onlyCleanupLeft, outstanding, type RunView } from '../../shared/workflow/status'
+import { allExecs, deriveStatus, failedItemSteps, finalStatus, hasActiveWork, listEntry, loopOf, needsAttention, onlyCleanupLeft, outstanding, type RunView } from '../../shared/workflow/status'
 import { clone, isCleanup, newId, placedSteps, SHELLS, templateFields } from '../../shared/workflow/steps'
 import {
   isForEach,
@@ -69,6 +70,11 @@ export interface EngineDeps {
   killGraceMs?: number
   /** Minutes stand for this many milliseconds (tests make time limits short). */
   minuteMs?: number
+  /**
+   * What would make every item fail, checked before a run starts (a workflow with a scan step and no THOR folder or no license): one refusal
+   * at the start instead of the same refusal for each of 40 items (audit L-56).
+   */
+  preflight?: (def: WorkflowDefinition) => WorkflowIssue[]
 }
 
 type StepResult =
@@ -98,6 +104,9 @@ interface Live {
   saveTimer?: NodeJS.Timeout
   emitTimer?: NodeJS.Timeout
   saveError?: string
+  /** The output of each command while it runs, by `<item or "run">:<step id>`; not saved (audit L-60: "No output." until it had ended). */
+  outputs: Map<string, { tail: string; bytes: number }>
+  outputTimer?: NodeJS.Timeout
 }
 
 const TERMINAL_SCAN: RunState[] = ['Completed', 'Completed with issues', 'Failed', 'Cancelled', 'Interrupted']
@@ -150,12 +159,6 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
-function labelOf(v: WfValue, field?: string): string {
-  if (typeof v === 'string') return v
-  if (isRecord(v)) return (field && v[field]) || v.name || v.host || v.path || Object.values(v)[0] || '(empty)'
-  return JSON.stringify(v)
-}
-
 export class WorkflowEngine extends EventEmitter {
   private lives = new Map<string, Live>()
   private scanWaiters = new Map<string, (s: RunSummary) => void>()
@@ -194,7 +197,7 @@ export class WorkflowEngine extends EventEmitter {
   }
 
   private newLive(run: WorkflowRun, secrets: Map<string, string>): Live {
-    const live: Live = { run, secrets, controllers: new Set(), cleanupControllers: new Set(), execControllers: new Map(), running: new Set(), itemsInFlight: new Set(), kickScheduled: false, cleaningUp: false }
+    const live: Live = { run, secrets, controllers: new Set(), cleanupControllers: new Set(), execControllers: new Map(), running: new Set(), itemsInFlight: new Set(), kickScheduled: false, cleaningUp: false, outputs: new Map() }
     this.lives.set(run.id, live)
     return live
   }
@@ -224,7 +227,14 @@ export class WorkflowEngine extends EventEmitter {
       }
     }
     if (gone) this.save(live)
-    return { run: live.run, folder: this.deps.store.runFolder(live.run), outstanding: outstanding(live.run), saveError: live.saveError, missingSecrets: this.missingSecrets(live) }
+    return {
+      run: live.run,
+      folder: this.deps.store.runFolder(live.run),
+      outstanding: outstanding(live.run),
+      saveError: live.saveError,
+      missingSecrets: this.missingSecrets(live),
+      ...(live.outputs.size ? { liveOutput: Object.fromEntries(live.outputs) } : {})
+    }
   }
 
   /**
@@ -267,7 +277,7 @@ export class WorkflowEngine extends EventEmitter {
     }
     // A workflow from a file starts once the person has looked at what it runs (audit M-47).
     if (def.imported && !def.imported.reviewedAt) return { issues: [{ message: `“${def.name}” was imported and has not been reviewed yet. Review the commands it runs and where it publishes first.`, severity: 'error' }] }
-    const issues = errorsOf(validateDefinition(def, { shells: this.deps.shells() }))
+    const issues = [...errorsOf(validateDefinition(def, { shells: this.deps.shells() })), ...(this.deps.preflight?.(def) ?? [])]
     const values: WorkflowRun['params'] = {}
     const secretMap = new Map<string, string>()
     for (const p of def.parameters) {
@@ -431,6 +441,19 @@ export class WorkflowEngine extends EventEmitter {
     for (const [k, v] of Object.entries(secrets)) if (names.includes(k) && v) live.secrets.set(k, v)
   }
 
+  /**
+   * A decision that lets the run go on (skip an item, choose the items, decide about a step, run or let go of a cleanup) asks for the secrets
+   * THOR UI does not know any more first, as Continue and Retry do (audit M-42: after a restart, Skip the item went on without them, and
+   * every remaining item whose step needed one was blocked, or skipped within seconds). The secrets given with the decision are taken first.
+   * `always`: also for a run that has ended (it starts items again).
+   */
+  private secretsFirst(live: Live, secrets: Record<string, string>, always = false): WorkflowActionResult | undefined {
+    const refused = this.takeSecrets(live, secrets)
+    if (refused) return { ok: false, error: refused }
+    const missing = this.missingSecrets(live)
+    if (missing.length && (always || !live.run.endedAt)) return { ok: false, needSecrets: missing }
+  }
+
   private usesSecret(live: Live, t: string) {
     const secrets = this.secretNames(live)
     return parseTemplate(t).refs.some((r) => r.path[0] === 'params' && secrets.includes(r.path[1]))
@@ -454,6 +477,16 @@ export class WorkflowEngine extends EventEmitter {
       write()
     } else if (!live.saveTimer) live.saveTimer = setTimeout(write, 1000)
     this.announce(live)
+  }
+
+  /** The output of a command that runs, shown on the run page: told at most once a second, never saved. */
+  private liveOutput(live: Live, key: string, tail: string, bytes: number) {
+    live.outputs.set(key, { tail, bytes })
+    if (live.outputTimer) return
+    live.outputTimer = setTimeout(() => {
+      live.outputTimer = undefined
+      this.announce(live)
+    }, 1000)
   }
 
   private announce(live: Live) {
@@ -584,9 +617,10 @@ export class WorkflowEngine extends EventEmitter {
       if (r.missing.length) return fail(this.missingReason(live, r.missing[0]))
       if (!Array.isArray(r.value)) return fail(`${node.collection} is not a list.`)
       if (r.value.length > node.maxItems) return fail(`The list has ${r.value.length.toLocaleString('en')} items; this For each takes at most ${node.maxItems.toLocaleString('en')} (Most items). Narrow the selection or raise Most items in the workflow, then start it again.`)
+      const labels = itemLabels(r.value, node.labelField)
       loop.items = r.value.map((value, index) => ({
         index,
-        label: labelOf(value, node.labelField),
+        label: labels[index],
         value,
         status: 'pending',
         round: 1,
@@ -968,6 +1002,7 @@ export class WorkflowEngine extends EventEmitter {
     }
     const exec = this.deps.exec ?? runScript
     const minute = this.deps.minuteMs ?? 60_000
+    const outputKey = `${item?.index ?? 'run'}:${step.id}`
     const res = await exec({
       shell: c.shell,
       interpreter: shell.path,
@@ -986,8 +1021,10 @@ export class WorkflowEngine extends EventEmitter {
         attempt.launchedAt = now()
         attempt.phase = 'running'
         this.save(live, true)
-      }
+      },
+      onOutput: (tail, bytes) => this.liveOutput(live, outputKey, tail, bytes)
     })
+    live.outputs.delete(outputKey)
     attempt.exitCode = res.exitCode
     attempt.signal = res.signal
     attempt.timedOut = res.timedOut || undefined
@@ -1470,11 +1507,13 @@ export class WorkflowEngine extends EventEmitter {
     return { ok: true }
   }
 
-  chooseItems(id: string, indexes: number[]): WorkflowActionResult {
+  chooseItems(id: string, indexes: number[], secrets: Record<string, string> = {}): WorkflowActionResult {
     if (this.closing) return { ok: false, error: CLOSING }
     const live = this.liveOf(id)
     const loop = live && loopOf(live.run)
     if (!live || !loop || loop.status !== 'choosing') return { ok: false, error: 'The run does not wait for a choice of items.' }
+    const asked = this.secretsFirst(live, secrets)
+    if (asked) return asked
     const keep = new Set(indexes)
     for (const item of loop.items) {
       if (!keep.has(item.index)) {
@@ -1675,43 +1714,7 @@ export class WorkflowEngine extends EventEmitter {
     }
     const rerun = new Set(plan.steps.map((s) => s.stepId))
     delete run.interruptedAt
-    if (run.control.stop) {
-      // The failure setting of a step stopped the run: retrying goes on with what the stop left out (the items not started, the steps after).
-      delete run.control.stop
-      const loop = loopOf(run)
-      for (const i of loop?.items ?? []) {
-        if (i.status === 'not-run' && i.steps.every((e) => e.status === 'pending')) i.status = 'pending'
-        // Items the stop cancelled while they were in progress start again from their first step: their cleanup has run, so what they had
-        // prepared is gone (audit M-41: they stayed cancelled, listed nowhere).
-        else if (i.status === 'cancelled' && i !== item) {
-          i.history.push({ round: i.round, steps: clone(i.steps), cleanup: clone(i.cleanup) })
-          i.round++
-          i.steps = i.steps.map((e) => newExec(e.stepId))
-          i.cleanup = i.cleanup.map((e) => newExec(e.stepId))
-          i.endedAt = undefined
-          i.workDirLeft = undefined
-          i.closing = undefined
-          i.outcome = undefined
-          i.status = 'pending'
-        }
-      }
-      if (loop?.status === 'done' && loop.items.some((i) => i.status === 'pending')) loop.status = 'running'
-      // What the stop left out is open again, and no longer says why it did not run (audit L-57: a reopened For each kept it).
-      for (const n of run.nodes) {
-        if (n.status !== 'skipped' || n.reason !== 'Not run: the run was stopped.') continue
-        n.status = 'pending'
-        n.reason = undefined
-      }
-    }
-    if (run.endedAt || run.cleanupDone) {
-      // The run had ended: its workflow cleanup is looked at again at the new end. A cleanup step that undoes a step runs only when that step ran again.
-      run.cleanupDone = false
-      for (const e of run.cleanup) {
-        e.status = 'pending'
-        e.reason = undefined
-      }
-    }
-    run.endedAt = undefined
+    this.reopenRun(live, item)
     if (item) {
       const node = this.loopNode(run)!
       const targetIndex = node.steps.findIndex((s) => s.id === t.stepId)
@@ -1764,12 +1767,58 @@ export class WorkflowEngine extends EventEmitter {
     return { ok: true }
   }
 
+  /**
+   * The run goes on after it had stopped or ended: what a stop by the failure setting left out is open again (the items not started, the
+   * steps after), items the stop cancelled start again from their first step (not `except`, which the caller takes care of), and the
+   * workflow cleanup is looked at again at the new end.
+   */
+  private reopenRun(live: Live, except?: ItemRun) {
+    const run = live.run
+    if (run.control.stop) {
+      // The failure setting of a step stopped the run: it goes on with what the stop left out (the items not started, the steps after).
+      delete run.control.stop
+      const loop = loopOf(run)
+      for (const i of loop?.items ?? []) {
+        if (i.status === 'not-run' && i.steps.every((e) => e.status === 'pending')) i.status = 'pending'
+        // Items the stop cancelled while they were in progress start again from their first step: their cleanup has run, so what they had
+        // prepared is gone (audit M-41: they stayed cancelled, listed nowhere).
+        else if (i.status === 'cancelled' && i !== except) {
+          i.history.push({ round: i.round, steps: clone(i.steps), cleanup: clone(i.cleanup) })
+          i.round++
+          i.steps = i.steps.map((e) => newExec(e.stepId))
+          i.cleanup = i.cleanup.map((e) => newExec(e.stepId))
+          i.endedAt = undefined
+          i.workDirLeft = undefined
+          i.closing = undefined
+          i.outcome = undefined
+          i.status = 'pending'
+        }
+      }
+      if (loop?.status === 'done' && loop.items.some((i) => i.status === 'pending')) loop.status = 'running'
+      // What the stop left out is open again, and no longer says why it did not run (audit L-57: a reopened For each kept it).
+      for (const n of run.nodes) {
+        if (n.status !== 'skipped' || n.reason !== 'Not run: the run was stopped.') continue
+        n.status = 'pending'
+        n.reason = undefined
+      }
+    }
+    if (run.endedAt || run.cleanupDone) {
+      // The run had ended: its workflow cleanup is looked at again at the new end. A cleanup step that undoes a step runs only when that step ran again.
+      run.cleanupDone = false
+      for (const e of run.cleanup) {
+        e.status = 'pending'
+        e.reason = undefined
+      }
+    }
+    run.endedAt = undefined
+  }
+
   private usesAny(live: Live, step: Step, ids: Set<string>) {
     const keys = [...ids].map((i) => this.stepById(live.run, i)?.key)
     return this.depsOf(step).some((k) => keys.includes(k))
   }
 
-  skipItem(id: string, index: number): WorkflowActionResult {
+  skipItem(id: string, index: number, secrets: Record<string, string> = {}): WorkflowActionResult {
     if (this.closing) return { ok: false, error: CLOSING }
     const live = this.liveOf(id)
     const node = live && this.loopNode(live.run)
@@ -1777,6 +1826,8 @@ export class WorkflowEngine extends EventEmitter {
     if (!live || !node || !item) return { ok: false, error: 'This item is not available.' }
     if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
     if (item.status !== 'attention') return { ok: false, error: 'Only an item that waits for you can be skipped.' }
+    const asked = this.secretsFirst(live, secrets)
+    if (asked) return asked
     for (const e of item.steps) e.attention = false
     this.closeItem(item, 'skipped', `Not run: the item was skipped.`)
     item.status = 'cleaning-up'
@@ -1787,8 +1838,82 @@ export class WorkflowEngine extends EventEmitter {
     return { ok: true }
   }
 
+  /**
+   * What the items use of the steps that run once, when it is no longer there: the workflow cleanup at the end of the run undid it (a share
+   * disconnected), or it did not complete. Items that start again would fail on it, so the workflow has to start again.
+   */
+  private loopDepsGone(live: Live, node: ForEachNode): string | undefined {
+    for (const s of [...node.steps, ...node.cleanup]) {
+      for (const key of this.depsOf(s)) {
+        const d = this.execByKey(live, key)
+        if (!d.exec || !d.step) continue
+        const by = d.exec.effect && this.stepById(live.run, d.exec.effect.by)?.title
+        if (d.exec.effect?.state === 'undone') return `The items use “${d.step.title}”, which runs once for the whole run and was undone at its end by the cleanup step “${by}”. Start the workflow again.`
+        if (d.exec.effect?.state === 'unknown') return `The items use “${d.step.title}”, which runs once for the whole run; its cleanup “${by}” failed at the end of the run, so its state is not known. Start the workflow again.`
+        if (d.exec.status !== 'succeeded') return `The items use “${d.step.title}”, which runs once for the whole run and did not complete. Start the workflow again.`
+      }
+    }
+  }
+
+  /**
+   * A failed item stopped the run (its step is set to stop the workflow): the person skips it, and the run goes on with the items the stop left
+   * out (audit M-50: only a retry of the same step could continue such a run, so one item that could not be fixed held back all the others).
+   * The item's failure stays recorded; it counts as skipped.
+   */
+  skipAndContinue(id: string, index: number, secrets: Record<string, string> = {}): WorkflowActionResult {
+    if (this.closing) return { ok: false, error: CLOSING }
+    const live = this.liveOf(id)
+    const node = live && this.loopNode(live.run)
+    const item = live && loopOf(live.run)?.items[index]
+    if (!live || !node || !item) return { ok: false, error: 'This item is not available.' }
+    const run = live.run
+    if (run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
+    if (run.control.stop?.reason !== 'policy' || item.status !== 'failed') return { ok: false, error: 'Only an item whose failure stopped the run can be skipped to go on.' }
+    if (hasActiveWork(run) || live.cleaningUp || !run.endedAt) return { ok: false, error: 'The run is stopping. Wait until it has stopped.' }
+    const gone = this.loopDepsGone(live, node)
+    if (gone) return { ok: false, error: gone }
+    const asked = this.secretsFirst(live, secrets, true)
+    if (asked) return asked
+    this.act(live, 'skip item and continue', item.label)
+    item.status = 'skipped'
+    item.closing = 'skipped'
+    this.reopenRun(live, item)
+    this.clearAttentionPause(live)
+    this.save(live, true)
+    this.kick(live)
+    return { ok: true }
+  }
+
+  /**
+   * Retries every failed item at once, each from its step that failed (audit M-51: one at a time, and the Retry of the other items was gone
+   * while one ran). Items that cannot be retried are named in the answer; the others start, as many at a time as the For each allows.
+   */
+  retryFailedItems(id: string, secrets: Record<string, string> = {}): WorkflowActionResult & { retried?: number; notes?: string[] } {
+    if (this.closing) return { ok: false, error: CLOSING }
+    const live = this.liveOf(id)
+    const node = live && this.loopNode(live.run)
+    const loop = live && loopOf(live.run)
+    if (!live || !node || !loop) return { ok: false, error: 'This run has no items.' }
+    if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
+    const targets = failedItemSteps(live.run).map((f) => ({ item: loop.items[f.item], t: { stepId: f.stepId, item: f.item } }))
+    if (!targets.length) return { ok: false, error: 'No item has a failed step to retry.' }
+    const refused = this.takeSecrets(live, secrets)
+    if (refused) return { ok: false, error: refused }
+    const missing = this.missingSecrets(live)
+    if (missing.length) return { ok: false, needSecrets: missing }
+    const notes: string[] = []
+    let retried = 0
+    for (const { item, t } of targets) {
+      const r = this.retry(id, t)
+      if (r.ok) retried++
+      else notes.push(`${item.label}: ${r.error ?? 'it cannot be retried.'}`)
+    }
+    if (!retried) return { ok: false, error: notes.join(' ') }
+    return { ok: true, retried, ...(notes.length ? { notes } : {}) }
+  }
+
   /** The person's decision about a step whose outcome is not known. */
-  resolve(id: string, t: ExecTarget, decision: 'run-again' | 'treated-as-failed' | 'treated-as-done'): WorkflowActionResult {
+  resolve(id: string, t: ExecTarget, decision: 'run-again' | 'treated-as-failed' | 'treated-as-done', secrets: Record<string, string> = {}): WorkflowActionResult {
     if (this.closing) return { ok: false, error: CLOSING }
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
@@ -1801,6 +1926,8 @@ export class WorkflowEngine extends EventEmitter {
     if (closed && decision === 'run-again') return { ok: false, error: `This item has ended. Treat the step as failed or as done${stoppedByPerson ? '' : '; a failed step can then be retried'}.` }
     if (decision === 'treated-as-done' && step.kind !== 'command') return { ok: false, error: 'Only a command can be treated as done: other steps produce values that cannot be made up.' }
     if (decision === 'treated-as-done' && step.kind === 'command' && step.config.outputs.some((o) => o.required)) return { ok: false, error: 'This command has required outputs, so it cannot be treated as done. Run it again or treat it as failed.' }
+    const asked = this.secretsFirst(live, secrets)
+    if (asked) return asked
     exec.resolution = decision
     this.act(live, DECIDED[decision], step.title + (item ? ` (${item.label})` : ''))
     const run = live.run
@@ -1844,13 +1971,15 @@ export class WorkflowEngine extends EventEmitter {
     return { ok: true }
   }
 
-  runCleanupAnyway(id: string, t: ExecTarget): WorkflowActionResult {
+  runCleanupAnyway(id: string, t: ExecTarget, secrets: Record<string, string> = {}): WorkflowActionResult {
     if (this.closing) return { ok: false, error: CLOSING }
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
     if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
     const found = this.locate(live, t)
     if (!found?.cleanup || found.exec.status !== 'blocked') return { ok: false, error: 'This cleanup step is not waiting.' }
+    const asked = this.secretsFirst(live, secrets)
+    if (asked) return asked
     found.exec.force = true
     found.exec.status = 'pending'
     this.act(live, 'ran a cleanup step anyway', found.step.title + (found.item ? ` (${found.item.label})` : ''))
@@ -1862,13 +1991,16 @@ export class WorkflowEngine extends EventEmitter {
    * The person has dealt with a cleanup step that failed or could not run (by hand, or it was not needed after all): it leaves the open
    * actions without running, the decision is recorded, and cleanup steps of the same scope that waited are looked at again.
    */
-  markHandled(id: string, t: ExecTarget): WorkflowActionResult {
+  markHandled(id: string, t: ExecTarget, secrets: Record<string, string> = {}): WorkflowActionResult {
     if (this.closing) return { ok: false, error: CLOSING }
     const live = this.liveOf(id)
     if (!live) return { ok: false, error: 'This run is not available.' }
     if (live.run.interruptedAt) return { ok: false, error: CONTINUE_FIRST }
     const found = this.locate(live, t)
     if (!found?.cleanup || !['failed', 'blocked'].includes(found.exec.status) || live.running.has(found.exec)) return { ok: false, error: 'Only a cleanup step that failed or could not run can be marked as handled.' }
+    // The cleanup steps that waited for this one run next.
+    const asked = this.secretsFirst(live, secrets)
+    if (asked) return asked
     found.exec.status = 'skipped'
     found.exec.reason = `Marked as handled by you at ${new Date().toLocaleTimeString()}; THOR UI did not run it again.`
     // Handled by hand means let go of by hand: a retry prepares again what it needs (audit M-38).

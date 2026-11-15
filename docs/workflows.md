@@ -6,7 +6,7 @@ A workflow repeats the same steps for many targets: find them, prepare each one 
 
 A **definition** is what you edit and save: its name, parameters, steps and settings. A **run** is one execution of it. Every run keeps its own copy of the definition and the parameter values it was started with, so editing a saved workflow never changes a run, finished or not.
 
-**Contents:** [Try it on the demo images](#try-it-on-the-demo-images) · [Your own workflow](#your-own-workflow) · [Steps](#steps) · [Values and references](#values-and-references) · [Commands](#commands) · [THOR scan steps](#thor-scan-steps) · [Publish reports](#publish-reports) · [When a step fails](#when-a-step-fails) · [Cleanup](#cleanup) · [Retrying a failed step](#retrying-a-failed-step) · [Pause, resume and stop](#pause-resume-and-stop) · [When THOR UI ends during a run](#when-thor-ui-ends-during-a-run) · [Secrets](#secrets) · [Where workflows are kept](#where-workflows-are-kept) · [Examples](#examples) · [Platforms and what was verified](#platforms-and-what-was-verified)
+**Contents:** [Try it on the demo images](#try-it-on-the-demo-images) · [Your own workflow](#your-own-workflow) · [Steps](#steps) · [Values and references](#values-and-references) · [Commands](#commands) · [THOR scan steps](#thor-scan-steps) · [Publish reports](#publish-reports) · [When a step fails](#when-a-step-fails) · [Cleanup](#cleanup) · [Retrying a failed step](#retrying-a-failed-step) · [Pause, resume and stop](#pause-resume-and-stop) · [When THOR UI ends during a run](#when-thor-ui-ends-during-a-run) · [Following a run](#following-a-run) · [Secrets](#secrets) · [Where workflows are kept](#where-workflows-are-kept) · [Examples](#examples) · [Platforms and what was verified](#platforms-and-what-was-verified)
 
 ## Try it on the demo images
 
@@ -38,7 +38,7 @@ The images are raw copies (`dd`) of small FAT volumes with the folders of made-u
 
    ![The THOR scan step, with values of the item and of the mount step](screenshots/42-workflow-editor-scan.png)
 
-2. **Start** asks for the parameters. They are filled in with the demo folder and a `published-reports` folder beside the images.
+2. **Start** asks for the parameters. They are filled in with the demo folder and a `published-reports` folder beside the images. Once the workflow has run, the start dialog offers to fill in the values of its last run, and **Start again** on a run page starts the saved workflow with that run's values (secrets are not kept with a run: enter them again). A table parameter, such as a host list, takes rows pasted into a cell: copied from a spreadsheet, or one row per line with commas or semicolons between the columns. A workflow with a THOR scan step does not start without a THOR folder or a license: that is said once, at the start, not for every item.
 
    ![The start dialog](screenshots/43-workflow-start.png)
 
@@ -233,9 +233,11 @@ An existing file is never overwritten. When the name is taken the step fails (th
 
 A step does not retry by itself unless you set it up: up to 10 retries with a delay between attempts. When the retries are used up:
 
-- **Stop the workflow**: no new item starts, running commands are ended, running scans cancelled, and cleanup runs (as for Stop below). The run is *Failed*.
-- **Skip the item** (inside the For each): the item's remaining steps are skipped, its cleanup runs, the failure is kept with the item, and the next item starts. The run ends *Completed with failures*.
+- **Skip the item** (inside the For each, and what a new step there is set to): the item's remaining steps are skipped, its cleanup runs, the failure is kept with the item, and the next item starts. The run ends *Completed with failures*. One image that cannot be read does not hold back the others.
 - **Wait for me**: the item waits with what it prepared (no cleanup yet), no new item starts, and the run *Needs attention*. You retry the step, skip the item or stop the run.
+- **Stop the workflow** (what a step outside the For each is set to): no new item starts, running commands are ended, running scans cancelled, and cleanup runs (as for Stop below). The run is *Failed*. When an item's failure stopped it, **Skip this item and continue** in Open actions lets the run go on with the items the stop left out; the item counts as skipped, its failure stays recorded. That is refused when the workflow cleanup at the end of the run undid something the items use (a share it disconnected): start the workflow again then.
+
+A step moved out of the For each is set to stop the workflow if it was set to skip the item, which only works inside it.
 
 A step that failed is never passed over: the steps that need its values do not run. While the run is stopping, a step that ends ends because of the stop: no failure setting applies, nothing waits for you, and the cleanup follows.
 
@@ -258,7 +260,7 @@ THOR UI promises no rollback: cleanup does what its commands do. The work folder
 
 ## Retrying a failed step
 
-**Retry** in **Open actions** (or **Waiting for you**, while the run waits for a decision) works during the run and after it has ended. A failed command's entry shows the last line it wrote, which usually says why. Before anything runs, THOR UI shows what will:
+**Retry** in **Open actions** (or **Waiting for you**, while the run waits for a decision) works during the run and after it has ended. A failed item is listed with its Retry as soon as it has ended, while the run goes on with the others or retries another item. **Retry all failed items** starts every failed item again at once, each from its failed step, as many at a time as the For each allows; an item that cannot be retried is named with the reason. The title of each entry leads to its item. A failed command's entry shows the last line it wrote, which usually says why. Before anything runs, THOR UI shows what will:
 
 - The step runs again alone (and what follows it in the item, then the item's cleanup) when every step it uses values of is still good: it succeeded, no cleanup undid it, and its scan is still there. Retrying a publication after the image was unmounted is therefore a direct retry: the scan's results do not need the mount.
 - Otherwise those steps run again first, each with the reason (*Mount image: reversed by the cleanup step “Release the image” at 14:02, so it has to run again*), and so do the steps that use their values. Retrying a scan after the cleanup unmounted the image mounts it again, scans, and releases it again.
@@ -293,11 +295,19 @@ Runs are written to disk before every command and every scan starts, so after a 
 - a scan step takes over what became of its scan: a scan THOR finished while THOR UI was closed counts, a scan that never left the queue runs again on Continue, an interrupted scan waits for your decision;
 - Find, Input list and Publish steps run again on Continue (publishing counts its own earlier copies).
 
+A run that waited for a decision or for the choice of items when THOR UI ended is not interrupted: it still waits. Every decision that lets it go on (**Skip the item**, choosing the items, **Run it again**, **Treat as failed** or **done**, **Run cleanup anyway**, **Mark as handled**) first asks for the secrets it was started with, as Continue and Retry do: without them, every remaining item that needs one would fail.
+
 **Continue** first shows the commands the run goes on with: a run is continued from its own copy of the workflow, which may not be one you started on this computer (a run in a results folder you received). Until you choose it, nothing of the run moves: the decisions, **Retry**, **Skip the item** and the cleanup actions are switched off, because a decision would otherwise start the item's next steps at once. Secrets are not kept when THOR UI ends, so Continue asks again for the ones the run was started with, held to the same rules as at the start. A run you had paused stays paused (and was pausing: it goes on pausing), and an item that waits for you keeps new items from starting.
 
 Closing THOR UI while workflows run asks first, like closing it during a scan. **Stop and exit** stops the workflows (their cleanup runs) and cancels the scans before the application closes; no scan or workflow starts while it closes. A run that waits for your decision is named in the question: what it set up stays in place while it waits, so **Stop and exit** stops it too and runs its cleanup, and when nothing else runs, **Exit** leaves it as it is, to be continued after the next start. A run that THOR UI's last end interrupted and that you have not continued stays as it is.
 
 If something has not ended after 15 seconds (a cleanup command that hangs), THOR UI offers **Exit now**, and so does every further attempt to close it meanwhile. Exit now ends every command that still runs; cleanup that has not finished is not done, and the run lists it when THOR UI starts again.
+
+## Following a run
+
+The run page shows what a command writes while it runs (the last 16 KB, updated about once a second, secrets concealed); **Open full output** opens the whole log once it has ended. Items found on disk are named by their file or folder name, and by their path below the folder searched when two have the same name (26 images all called `disk.E01` in different case folders); rows of a list that share their first value show all their values. A long name is shortened in the middle, where names that share a beginning still differ.
+
+When a run waits for you (a decision, the choice of items, Continue after THOR UI ended), the **Workflows** link shows how many runs wait and the window title says so, on every page. With desktop notifications on (**Settings › Notifications**), a run that starts to wait, fails or ends raises one; clicking it opens the run. It says the workflow's name and what happened, nothing about the items (no host names, no paths).
 
 ## Secrets
 

@@ -135,9 +135,9 @@ export function StepPanel({
           <Field label="If it fails" help={step.retry.count > 0 ? `After ${plural(step.retry.count, 'retry', 'retries')} that failed as well.` : undefined} error={errFor(issues, 'onFailure')}>
             {(a) => (
               <select {...a} className="select" value={step.onFailure} onChange={(e) => onChange((s) => void (s.onFailure = e.target.value as Step['onFailure']))}>
-                <option value="stop">Stop the workflow</option>
                 {inLoop && <option value="skip-item">Skip the item and go on with the next (its cleanup runs)</option>}
                 <option value="pause">Wait for me (the item keeps what it prepared)</option>
+                <option value="stop">{inLoop ? 'Stop the workflow: no other item starts' : 'Stop the workflow'}</option>
               </select>
             )}
           </Field>

@@ -51,6 +51,10 @@
   color: var(--text);
   border-bottom-color: var(--accent);
 }
+.appnav__count {
+  min-width: 20px;
+  justify-content: center;
+}
 .appbar__spacer {
   flex: 1;
 }
@@ -1600,6 +1604,18 @@
 .wf-table__grid td:last-child {
   width: 40px;
 }
+.wf-table__tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-3);
+}
+.wf-start__from {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin: 0;
+}
 
 /* Editor */
 .wfedit {
@@ -2145,6 +2161,15 @@
 }
 .wf-out__title {
   font-weight: 500;
+}
+.wf-out__why {
+  margin-top: var(--s-1);
+}
+.wf-outstanding > .wf-section__head {
+  margin-bottom: var(--s-3);
+}
+.wf-outstanding > .wf-section__head .h2 {
+  margin-bottom: 0;
 }
 .wf-out__waits {
   margin-left: var(--s-2);

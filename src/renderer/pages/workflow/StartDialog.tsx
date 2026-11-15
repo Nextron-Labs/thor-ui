@@ -1,9 +1,13 @@
-import { FileText, FolderOpen, Plus, X } from 'lucide-react'
+import { FileText, FolderOpen, History, Plus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import type { ParamValue, WorkflowDefinition, WorkflowIssue, WorkflowParameter } from '../../../shared/workflow/types'
+import { formatShortDateTime } from '../../../shared/format'
+import { pasteRows, valuesFromRun } from '../../../shared/workflow/params'
+import type { ParamValue, WorkflowDefinition, WorkflowIssue, WorkflowParameter, WorkflowRun } from '../../../shared/workflow/types'
 import { cleanError } from '../../lib/hooks'
 import { Button } from '../../ui/Button'
+import { ConfirmDialog } from '../../ui/Dialog'
 import { Field } from '../../ui/Field'
+import { Ic } from '../../ui/Ic'
 import { commandsShort, WorkflowCommands } from './WorkflowCommands'
 
 /** The value a parameter starts with in the form: its saved default, or empty. */
@@ -50,7 +54,19 @@ export function ParamInput({ p, value, onChange, error }: { p: WorkflowParameter
               <tr key={r}>
                 {cols.map((c, i) => (
                   <td key={c}>
-                    <input className="input input--sm input--mono" aria-label={`${c}, row ${r + 1}`} value={row[i] ?? ''} onChange={(e) => onChange(rows.map((x, j) => (j === r ? x.map((y, k) => (k === i ? e.target.value : y)) : x)))} />
+                    <input
+                      className="input input--sm input--mono"
+                      aria-label={`${c}, row ${r + 1}`}
+                      value={row[i] ?? ''}
+                      onChange={(e) => onChange(rows.map((x, j) => (j === r ? x.map((y, k) => (k === i ? e.target.value : y)) : x)))}
+                      onPaste={(e) => {
+                        // Rows copied from a spreadsheet or a list fill the table from this cell on (audit L-56).
+                        const next = pasteRows(rows, cols.length, e.clipboardData.getData('text'), { row: r, col: i })
+                        if (!next) return
+                        e.preventDefault()
+                        onChange(next)
+                      }}
+                    />
                   </td>
                 ))}
                 <td>
@@ -60,9 +76,12 @@ export function ParamInput({ p, value, onChange, error }: { p: WorkflowParameter
             ))}
           </tbody>
         </table>
-        <Button size="sm" icon={Plus} onClick={() => onChange([...rows, cols.map(() => '')])}>
-          Add a row
-        </Button>
+        <div className="wf-table__tools">
+          <Button size="sm" icon={Plus} onClick={() => onChange([...rows, cols.map(() => '')])}>
+            Add a row
+          </Button>
+          <span className="meta">Or paste rows into a cell: copied from a spreadsheet, or one row per line with the columns separated by commas or semicolons.</span>
+        </div>
         {error && <div className="field__error">{error}</div>}
       </fieldset>
     )
@@ -94,21 +113,65 @@ export function ParamInput({ p, value, onChange, error }: { p: WorkflowParameter
   )
 }
 
-/** Review or supply the parameters, then start. Values are not remembered here: the run keeps them (secrets excepted). */
-export function StartDialog({ definition, onClose, onStarted }: { definition: WorkflowDefinition; onClose: () => void; onStarted: (runId: string) => void }) {
-  const [values, setValues] = useState<Record<string, ParamValue>>(() => Object.fromEntries(definition.parameters.map((p) => [p.name, initial(p)])))
+/**
+ * Review or supply the parameters, then start. The run keeps the values (secrets excepted); `prefill` fills them in from an earlier run (Start
+ * again), and otherwise the last run of the workflow is offered to fill them in from (audit L-56: everything was typed again each time).
+ */
+export function StartDialog({
+  definition,
+  onClose,
+  onStarted,
+  prefill
+}: {
+  definition: WorkflowDefinition
+  onClose: () => void
+  onStarted: (runId: string) => void
+  prefill?: { createdAt: string; params: WorkflowRun['params'] }
+}) {
+  const [values, setValues] = useState<Record<string, ParamValue>>(() => ({
+    ...Object.fromEntries(definition.parameters.map((p) => [p.name, initial(p)])),
+    ...(prefill ? valuesFromRun(definition, prefill.params) : {})
+  }))
   const [issues, setIssues] = useState<WorkflowIssue[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [touched, setTouched] = useState(false)
+  const [askDiscard, setAskDiscard] = useState(false)
+  /** The last run of this workflow, to fill the form in from. */
+  const [last, setLast] = useState<{ id: string; createdAt: string }>()
+  const [filledFrom, setFilledFrom] = useState(prefill?.createdAt)
+  /** Set before the first await: a second activation of Start (a double click, Enter held down) does not start a second run. */
+  const starting = useRef(false)
   const first = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null
     first.current?.querySelector<HTMLElement>('input, textarea, button')?.focus()
     return () => opener?.focus?.()
   }, [])
+  useEffect(() => {
+    if (prefill || !definition.parameters.some((p) => p.type !== 'secret')) return
+    let gone = false
+    void window.lab.workflowRuns().then((runs) => {
+      const r = runs.filter((x) => x.workflowId === definition.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+      if (!gone && r) setLast({ id: r.id, createdAt: r.createdAt })
+    })
+    return () => {
+      gone = true
+    }
+  }, [definition, prefill])
+
+  const fillFromLast = async () => {
+    if (!last) return
+    const view = await window.lab.workflowRun(last.id)
+    if (!view) return setError('That run is no longer available.')
+    setValues((v) => ({ ...v, ...valuesFromRun(definition, view.run.params) }))
+    setFilledFrom(last.createdAt)
+    setTouched(true)
+  }
 
   const start = async () => {
+    if (starting.current) return
+    starting.current = true
     setBusy(true)
     setError(undefined)
     try {
@@ -127,6 +190,7 @@ export function StartDialog({ definition, onClose, onStarted }: { definition: Wo
     } catch (e) {
       setError(cleanError(e))
     } finally {
+      starting.current = false
       setBusy(false)
     }
   }
@@ -148,7 +212,9 @@ export function StartDialog({ definition, onClose, onStarted }: { definition: Wo
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
             e.stopPropagation()
-            onClose()
+            // What was typed (a host table) is not dropped by one key (audit L-75).
+            if (touched) setAskDiscard(true)
+            else onClose()
           }
           if (e.key === 'Tab') {
             // Keep focus inside the dialog.
@@ -175,6 +241,20 @@ export function StartDialog({ definition, onClose, onStarted }: { definition: Wo
             <WorkflowCommands def={definition} />
           </details>
           {definition.parameters.length === 0 ? <p className="muted">This workflow has no parameters. It starts with the steps as they are saved.</p> : <p className="muted">The run keeps these values and the steps as they are now. Editing the workflow later does not change it.</p>}
+          {filledFrom ? (
+            <p className="meta wf-start__from">
+              <Ic as={History} size={14} /> Filled in with the values of the run of {formatShortDateTime(filledFrom)}
+              {definition.parameters.some((p) => p.type === 'secret') ? '; secrets are not kept with a run, enter them again' : ''}.
+            </p>
+          ) : (
+            last && (
+              <p className="wf-start__from">
+                <Button size="sm" variant="ghost" icon={History} onClick={() => void fillFromLast()}>
+                  Fill in the values of the run of {formatShortDateTime(last.createdAt)}
+                </Button>
+              </p>
+            )
+          )}
           {definition.parameters.map((p) => (
             <ParamInput
               key={p.name}
@@ -205,11 +285,25 @@ export function StartDialog({ definition, onClose, onStarted }: { definition: Wo
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <Button type="submit" variant="primary" loading={busy}>
+          <Button type="submit" variant="primary" loading={busy} disabled={busy}>
             Start
           </Button>
         </div>
       </form>
+      {askDiscard && (
+        <ConfirmDialog
+          title="Discard what you typed?"
+          confirmLabel="Discard"
+          cancelLabel="Keep editing"
+          onClose={() => setAskDiscard(false)}
+          onConfirm={() => {
+            setAskDiscard(false)
+            onClose()
+          }}
+        >
+          The values typed for this start are lost.
+        </ConfirmDialog>
+      )}
     </>
   )
 }

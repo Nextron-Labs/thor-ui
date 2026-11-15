@@ -108,8 +108,12 @@ export function defaultConfig<K extends StepKind>(kind: K, platform: string): St
   return configs[kind] as StepConfigs[K]
 }
 
-export function newStep<K extends StepKind>(kind: K, def: WorkflowDefinition, platform: string, title = STEP_TYPES[kind].label): Step {
-  return { id: newId(), key: keyFor(title, allKeys(def)), kind, title, config: defaultConfig(kind, platform), retry: { count: 0, delaySec: 10 }, onFailure: 'stop' } as Step
+/**
+ * A new step. Inside the For each it is set to skip the item when it fails, so that one item that cannot be processed (a damaged image at
+ * position 3 of 40) does not hold back the others (audit M-50); a step that runs once stops the workflow.
+ */
+export function newStep<K extends StepKind>(kind: K, def: WorkflowDefinition, platform: string, title = STEP_TYPES[kind].label, where: 'main' | 'loop' = 'main'): Step {
+  return { id: newId(), key: keyFor(title, allKeys(def)), kind, title, config: defaultConfig(kind, platform), retry: { count: 0, delaySec: 10 }, onFailure: where === 'loop' ? 'skip-item' : 'stop' } as Step
 }
 
 export function newCleanupStep(kind: 'command' | 'publish-reports', def: WorkflowDefinition, platform: string, title?: string): CleanupStep {

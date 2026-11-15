@@ -42,6 +42,8 @@ export interface LabApi {
   /** What the page has not saved (undefined: nothing): closing, quitting and reloading ask first. */
   setUnsaved(what: string | undefined): Promise<void>
   onOpenRun(cb: (id: string) => void): () => void
+  /** A notification about a workflow run was clicked. */
+  onOpenWorkflowRun(cb: (id: string) => void): () => void
   getSettings(): Promise<Settings>
   setSettings(s: Settings): Promise<Settings>
   thorInfo(withLicenses: boolean, force?: boolean): Promise<ThorInfo>
@@ -155,11 +157,16 @@ export interface LabApi {
   stopWorkflowRun(id: string): Promise<WorkflowActionResult>
   retryPlan(id: string, target: ExecTarget): Promise<RetryPlan>
   retryStep(id: string, target: ExecTarget, secrets?: Record<string, string>): Promise<WorkflowActionResult>
-  skipItem(id: string, index: number): Promise<WorkflowActionResult>
-  chooseItems(id: string, indexes: number[]): Promise<WorkflowActionResult>
-  resolveStep(id: string, target: ExecTarget, decision: 'run-again' | 'treated-as-failed' | 'treated-as-done'): Promise<WorkflowActionResult>
-  runCleanupAnyway(id: string, target: ExecTarget): Promise<WorkflowActionResult>
-  markCleanupHandled(id: string, target: ExecTarget): Promise<WorkflowActionResult>
+  /** Decisions that let a run go on take the secrets it needs (needSecrets says which), as Continue and Retry do. */
+  skipItem(id: string, index: number, secrets?: Record<string, string>): Promise<WorkflowActionResult>
+  /** A failed item stopped the run: skip it and go on with the other items. */
+  skipAndContinue(id: string, index: number, secrets?: Record<string, string>): Promise<WorkflowActionResult>
+  /** Retries every item that failed, each from its failed step. */
+  retryFailedItems(id: string, secrets?: Record<string, string>): Promise<WorkflowActionResult & { retried?: number; notes?: string[] }>
+  chooseItems(id: string, indexes: number[], secrets?: Record<string, string>): Promise<WorkflowActionResult>
+  resolveStep(id: string, target: ExecTarget, decision: 'run-again' | 'treated-as-failed' | 'treated-as-done', secrets?: Record<string, string>): Promise<WorkflowActionResult>
+  runCleanupAnyway(id: string, target: ExecTarget, secrets?: Record<string, string>): Promise<WorkflowActionResult>
+  markCleanupHandled(id: string, target: ExecTarget, secrets?: Record<string, string>): Promise<WorkflowActionResult>
   /** Ends a cleanup command that runs (one that hangs); the step then counts as failed. */
   endWorkflowCommand(id: string, target: ExecTarget): Promise<WorkflowActionResult>
   /** Opens a file of the run (an attempt's output) by its path inside the run folder. Resolves with an error text when it cannot. */

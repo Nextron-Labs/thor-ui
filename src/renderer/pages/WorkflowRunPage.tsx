@@ -1,12 +1,12 @@
-import { ChevronDown, ChevronRight, CircleAlert, CirclePause, CirclePlay, ExternalLink, FileText, FolderOpen, OctagonX, Radar, RotateCcw } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { ChevronDown, ChevronRight, CircleAlert, CirclePause, CirclePlay, ExternalLink, FileText, FolderOpen, OctagonX, Play, Radar, RotateCcw, SkipForward } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatDuration, formatShortDateTime, plural } from '../../shared/format'
 import { collectionsFor } from '../../shared/workflow/scope'
-import { execWarnings, itemCounts, itemWarnings, loopOf, onlyCleanupLeft, runWarnings, scanIdsOf, type Outstanding } from '../../shared/workflow/status'
+import { execWarnings, itemCounts, itemWarnings, loopOf, onlyCleanupLeft, runWarnings, scanIdsOf, type Outstanding, type RunView } from '../../shared/workflow/status'
 import { placedSteps, STEP_TYPES } from '../../shared/workflow/steps'
 import { isLoopExec, type Attempt, type CleanupStep, type ExecTarget, type ForEachNode, type ItemRun, type RetryPlan, type Step, type StepExec, type WorkflowDefinition, type WorkflowRun } from '../../shared/workflow/types'
 import { useNow } from '../lib/hooks'
-import { hrefFor } from '../lib/router'
+import { hrefFor, navigate } from '../lib/router'
 import { useLab } from '../lib/store'
 import { ATTEMPT_OUTCOME, EXEC_STATUS, isRunActive, ITEM_STATUS, ON_HOLD, useWorkflowRun } from '../lib/workflows'
 import { StateBadge } from '../ui/Badges'
@@ -20,9 +20,16 @@ import { Ic } from '../ui/Ic'
 import { PathText } from '../ui/PathText'
 import { STEP_ICONS } from './workflow/icons'
 import { RunStatusBadge } from './WorkflowsPage'
+import { StartDialog } from './workflow/StartDialog'
 import { CommandsDialog, commandsSummary } from './workflow/WorkflowCommands'
 
-type Act = (work: () => Promise<{ ok: boolean; error?: string; needSecrets?: string[] } | void>) => Promise<void>
+type ActResult = { ok: boolean; error?: string; needSecrets?: string[]; notes?: string[] } | void
+/**
+ * Runs an action of the page. One that needs the secrets of the run (THOR UI was closed since it started) asks for them and runs again with
+ * them: every decision that lets the run go on, not only Continue and Retry (audit M-42). `confirm` labels the button of that question.
+ */
+type Act = (work: (secrets?: Record<string, string>) => Promise<ActResult>, confirm?: string) => Promise<void>
+type Live = NonNullable<RunView['liveOutput']>[string]
 
 function Badge({ map, value }: { map: Record<string, { label: string; tone: string; icon: typeof CircleAlert; spin?: boolean }>; value: string }) {
   const s = map[value]
@@ -34,7 +41,8 @@ function Badge({ map, value }: { map: Record<string, { label: string; tone: stri
   )
 }
 
-function AttemptView({ runId, attempt, step }: { runId: string; attempt: Attempt; step: Step | CleanupStep }) {
+/** `running`: the attempt of a command that runs now; `live` is what it has written so far. */
+function AttemptView({ runId, attempt, step, running, live }: { runId: string; attempt: Attempt; step: Step | CleanupStep; running?: boolean; live?: Live }) {
   const { runs } = useLab()
   const scan = attempt.scan ? runs.find((r) => r.config.id === attempt.scan!.id) : undefined
   return (
@@ -138,7 +146,14 @@ function AttemptView({ runId, attempt, step }: { runId: string; attempt: Attempt
           ))}
         </ul>
       )}
-      {(attempt.outputTail || attempt.logFile) && (
+      {/* While the command runs, the end of what it has written so far (audit L-60: "No output." until it had ended). */}
+      {running && (
+        <details className="wf-details" open>
+          <summary>Output so far{live?.bytes ? ` (${live.bytes.toLocaleString()} bytes)` : ''}</summary>
+          {live?.tail ? <pre className="codeblock wf-code wf-code--live" aria-live="off">{live.tail}</pre> : <p className="meta">No output yet. What the command writes appears here as it runs.</p>}
+        </details>
+      )}
+      {!running && (attempt.outputTail || attempt.logFile) && (
         <details className="wf-details" open={attempt.outcome !== 'succeeded' && !!attempt.outputTail}>
           <summary>Output{attempt.outputBytes ? ` (${attempt.outputBytes.toLocaleString()} bytes)` : ''}</summary>
           {attempt.outputTail ? <pre className="codeblock wf-code">{attempt.outputTail}</pre> : <p className="meta">No output.</p>}
@@ -156,12 +171,13 @@ function AttemptView({ runId, attempt, step }: { runId: string; attempt: Attempt
   )
 }
 
-function StepBlock({ run, exec, step, item, marker, onEnd }: { run: WorkflowRun; exec: StepExec; step: Step | CleanupStep; item?: ItemRun; marker: string; onEnd?: () => void }) {
+function StepBlock({ run, exec, step, item, marker, onEnd, live }: { run: WorkflowRun; exec: StepExec; step: Step | CleanupStep; item?: ItemRun; marker: string; onEnd?: () => void; live?: RunView['liveOutput'] }) {
   // A step that succeeded with warnings (a scan with incomplete coverage, places a search could not read) is open, and says so in its header
   // (audit M-40: it was folded away under "Succeeded").
   const warnings = execWarnings(exec)
   const [open, setOpen] = useState((exec.status !== 'succeeded' && exec.status !== 'pending' && exec.status !== 'not-needed' && exec.status !== 'skipped') || warnings.length > 0)
   const last = exec.attempts[exec.attempts.length - 1]
+  const output = live?.[`${item?.index ?? 'run'}:${step.id}`]
   return (
     <li className="wf-exec">
       <button type="button" className="wf-exec__head" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
@@ -199,7 +215,7 @@ function StepBlock({ run, exec, step, item, marker, onEnd }: { run: WorkflowRun;
       {open && exec.attempts.length > 0 && (
         <div className="wf-exec__attempts">
           {[...exec.attempts].reverse().map((a) => (
-            <AttemptView key={a.n} runId={run.id} attempt={a} step={step} />
+            <AttemptView key={a.n} runId={run.id} attempt={a} step={step} running={a === last && step.kind === 'command' && exec.status === 'running'} live={a === last ? output : undefined} />
           ))}
         </div>
       )}
@@ -225,9 +241,23 @@ function failedMeans(step: Step | CleanupStep | undefined, label?: string): stri
   return `“${step.title}” is set to stop the workflow: no new item starts, running scans are cancelled and the cleanup steps run.`
 }
 
-type Decision = { title: string; body: string; confirm: string; run: () => Promise<{ ok: boolean; error?: string; needSecrets?: string[] } | void> }
+type Decision = { title: string; body: string; confirm: string; run: (secrets?: Record<string, string>) => Promise<ActResult> }
 
-function OutstandingPanel({ run, items, act, onRetry, busy }: { run: WorkflowRun; items: Outstanding[]; act: Act; onRetry: (t: ExecTarget, title: string, cleanup: boolean) => void; busy: boolean }) {
+function OutstandingPanel({
+  run,
+  items,
+  act,
+  onRetry,
+  busy,
+  missingSecrets
+}: {
+  run: WorkflowRun
+  items: Outstanding[]
+  act: Act
+  onRetry: (t: ExecTarget, title: string, cleanup: boolean) => void
+  busy: boolean
+  missingSecrets: string[]
+}) {
   const [decision, setDecision] = useState<Decision | null>(null)
   if (!items.length) return null
   const target = (o: Outstanding): ExecTarget => ({ stepId: o.stepId!, ...(o.item !== undefined ? { item: o.item } : {}) })
@@ -244,18 +274,41 @@ function OutstandingPanel({ run, items, act, onRetry, busy }: { run: WorkflowRun
   // Say whether the run is held up by these entries or whether they can wait, and what a failed cleanup can mean.
   const waits = run.status === 'needs-attention'
   const lead = waits
-    ? 'The run waits for your decision: no new item starts until you have dealt with the entries marked as waiting. Items that are already active finish.'
+    ? `The run waits for your decision: no new item starts until you have dealt with the entries marked as waiting. Items that are already active finish.${missingSecrets.length ? ' THOR UI was closed since the run started and does not keep secrets: it asks for them again before the run goes on.' : ''}`
     : run.status === 'interrupted'
       ? undefined
       : [
           items.some((o) => o.kind === 'cleanup' || o.kind === 'work-dir') && 'A cleanup that failed or could not run may have left something behind, such as an attached image or an open connection: check it, then retry the cleanup.',
           items.some((o) => o.kind === 'failed-step') && 'A failed step can be retried once its cause is fixed. Nothing happens by itself, and you can also leave it as it is.'
         ].filter(Boolean).join(' ')
+  // Items with a failed step, retried together (audit M-51).
+  const failedItems = items.filter((o) => o.kind === 'failed-step' && o.item !== undefined)
+  const atOnce = run.definition.steps.find((n): n is ForEachNode => n.kind === 'for-each')?.maxActive ?? 1
   return (
     <section className="wf-outstanding" aria-labelledby="wf-out">
-      <h2 className="h2" id="wf-out">
-        {waits ? 'Waiting for you' : 'Open actions'}
-      </h2>
+      <div className="wf-section__head">
+        <h2 className="h2" id="wf-out">
+          {waits ? 'Waiting for you' : 'Open actions'}
+        </h2>
+        {failedItems.length > 1 && (
+          <Button
+            size="sm"
+            icon={RotateCcw}
+            disabled={!!held || busy}
+            reason={held}
+            onClick={() =>
+              ask({
+                title: `Retry ${plural(failedItems.length, 'failed item')}?`,
+                body: `Each starts again from the step that failed (and the steps whose values it uses), ${atOnce === 1 ? 'one item at a time' : `${atOnce} items at a time`}, as the For each allows. Fix what made them fail first.`,
+                confirm: 'Retry all',
+                run: (s) => window.lab.retryFailedItems(run.id, s)
+              })
+            }
+          >
+            Retry all failed items ({failedItems.length})
+          </Button>
+        )}
+      </div>
       {lead && <p className="meta wf-outstanding__lead">{lead}</p>}
       {/* Every button below is switched off until then: the way on is said where it is seen, not only in their tooltips (audit M-58). */}
       {held && (
@@ -270,10 +323,13 @@ function OutstandingPanel({ run, items, act, onRetry, busy }: { run: WorkflowRun
             <Ic as={CircleAlert} size={16} className={o.kind === 'failed-step' || o.kind === 'cleanup' ? 'status--err' : 'status--warn'} />
             <div className="wf-out__body">
               <div className="wf-out__title">
-                {o.title}
+                {/* The entry leads to its item (audit L-60). */}
+                {o.item !== undefined && o.kind !== 'work-dir' ? <a href={hrefFor({ name: 'workflow-run', id: run.id, item: o.item })}>{o.title}</a> : o.title}
                 {(o.kind === 'attention' || (o.kind === 'uncertain' && waits)) && <span className="badge badge--warning wf-out__waits">Needs you</span>}
               </div>
               <div className="meta">{o.message}</div>
+              {/* Why Treat as done is not offered, where it is seen, not only in the tooltip of a switched-off button (audit L-75). */}
+              {o.actions.includes('treat-done') && !held && doneOff(o) && <div className="meta wf-out__why">{doneOff(o)}</div>}
             </div>
             {/* While an action is under way the buttons wait for it: a second click used to come back as a false error (audit L-58). */}
             <div className="wf-out__actions" aria-busy={busy || undefined} style={busy ? { pointerEvents: 'none', opacity: 0.6 } : undefined}>
@@ -283,33 +339,51 @@ function OutstandingPanel({ run, items, act, onRetry, busy }: { run: WorkflowRun
                 </Button>
               )}
               {o.actions.includes('run-again') && (
-                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Run “${o.title}” again?`, body: 'If the earlier attempt is still running or did part of its work, running it again can do that work twice (mount an image a second time, copy files again). Check first.', confirm: 'Run it again', run: () => window.lab.resolveStep(run.id, target(o), 'run-again') })}>
+                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Run “${o.title}” again?`, body: 'If the earlier attempt is still running or did part of its work, running it again can do that work twice (mount an image a second time, copy files again). Check first.', confirm: 'Run it again', run: (s) => window.lab.resolveStep(run.id, target(o), 'run-again', s) })}>
                   Run it again
                 </Button>
               )}
               {o.actions.includes('treat-failed') && (
-                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Treat “${o.title}” as failed?`, body: failedMeans(stepOf(o), labelOf(o)), confirm: 'Treat as failed', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-failed') })}>
+                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Treat “${o.title}” as failed?`, body: failedMeans(stepOf(o), labelOf(o)), confirm: 'Treat as failed', run: (s) => window.lab.resolveStep(run.id, target(o), 'treated-as-failed', s) })}>
                   Treat as failed
                 </Button>
               )}
               {o.actions.includes('treat-done') && (
-                <Button size="sm" disabled={!!doneOff(o)} reason={doneOff(o)} onClick={() => ask({ title: `Treat “${o.title}” as done?`, body: 'Do this only when you have checked that it did its work. The steps after it then go on as if it had succeeded.', confirm: 'Treat as done', run: () => window.lab.resolveStep(run.id, target(o), 'treated-as-done') })}>
+                <Button size="sm" disabled={!!doneOff(o)} reason={doneOff(o)} onClick={() => ask({ title: `Treat “${o.title}” as done?`, body: 'Do this only when you have checked that it did its work. The steps after it then go on as if it had succeeded.', confirm: 'Treat as done', run: (s) => window.lab.resolveStep(run.id, target(o), 'treated-as-done', s) })}>
                   Treat as done
                 </Button>
               )}
               {o.actions.includes('run-anyway') && (
-                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Run “${o.title}” anyway?`, body: `${o.message} If that command is still running, the cleanup may release what it is still using.`, confirm: 'Run cleanup anyway', run: () => window.lab.runCleanupAnyway(run.id, target(o)) })}>
+                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Run “${o.title}” anyway?`, body: `${o.message} If that command is still running, the cleanup may release what it is still using.`, confirm: 'Run cleanup anyway', run: (s) => window.lab.runCleanupAnyway(run.id, target(o), s) })}>
                   Run cleanup anyway
                 </Button>
               )}
               {o.actions.includes('mark-handled') && (
-                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Mark “${o.title}” as handled?`, body: 'Do this when you have checked what it should have done, or done it by hand. THOR UI does not run it again; your decision is recorded with the run, and the entry leaves the open actions.', confirm: 'Mark as handled', run: () => window.lab.markCleanupHandled(run.id, target(o)) })}>
+                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Mark “${o.title}” as handled?`, body: 'Do this when you have checked what it should have done, or done it by hand. THOR UI does not run it again; your decision is recorded with the run, and the entry leaves the open actions.', confirm: 'Mark as handled', run: (s) => window.lab.markCleanupHandled(run.id, target(o), s) })}>
                   Mark as handled
                 </Button>
               )}
               {o.actions.includes('skip-item') && o.item !== undefined && (
-                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Skip the item ${labelOf(o) ?? ''}?`, body: 'Its remaining steps do not run, its cleanup runs, and the failure stays recorded with the item. The next item starts.', confirm: 'Skip the item', run: () => window.lab.skipItem(run.id, o.item!) })}>
+                <Button size="sm" disabled={!!held} reason={held} onClick={() => ask({ title: `Skip the item ${labelOf(o) ?? ''}?`, body: 'Its remaining steps do not run, its cleanup runs, and the failure stays recorded with the item. The next item starts.', confirm: 'Skip the item', run: (s) => window.lab.skipItem(run.id, o.item!, s) })}>
                   Skip the item
+                </Button>
+              )}
+              {o.actions.includes('skip-continue') && o.item !== undefined && (
+                <Button
+                  size="sm"
+                  icon={SkipForward}
+                  disabled={!!held}
+                  reason={held}
+                  onClick={() =>
+                    ask({
+                      title: `Skip ${labelOf(o) ?? 'this item'} and continue?`,
+                      body: `The failure of this item stopped the run. Skipping it lets the run go on with the items the stop left out; its failure stays recorded, and it counts as skipped. Its cleanup has already run.${run.definition.cleanup.length ? ' The workflow cleanup runs again at the new end.' : ''}`,
+                      confirm: 'Skip and continue',
+                      run: (s) => window.lab.skipAndContinue(run.id, o.item!, s)
+                    })
+                  }
+                >
+                  Skip this item and continue
                 </Button>
               )}
               {o.actions.includes('open-folder') && o.item !== undefined && (
@@ -331,7 +405,7 @@ function OutstandingPanel({ run, items, act, onRetry, busy }: { run: WorkflowRun
           onConfirm={() => {
             const d = decision
             setDecision(null)
-            void act(d.run)
+            void act(d.run, d.confirm)
           }}
         >
           {decision.body}
@@ -374,10 +448,80 @@ function ChooseItems({ run, act }: { run: WorkflowRun; act: Act }) {
           </li>
         ))}
       </ul>
-      <Button variant="primary" disabled={chosen.size === 0} onClick={() => void act(() => window.lab.chooseItems(run.id, [...chosen]))}>
+      <Button variant="primary" disabled={chosen.size === 0} onClick={() => void act((s) => window.lab.chooseItems(run.id, [...chosen], s), `Process ${plural(chosen.size, 'item')}`)}>
         Process {plural(chosen.size, 'item')}
       </Button>
     </section>
+  )
+}
+
+/**
+ * The secrets of a run, entered again after THOR UI was closed. What is typed lives in this dialog only: Cancel drops it (audit L-75: it was
+ * kept and shown again), and Enter submits.
+ */
+function SecretsDialog({ def, names, confirm, onSubmit, onClose }: { def: WorkflowDefinition; names: string[]; confirm: string; onSubmit: (values: Record<string, string>) => void; onClose: () => void }) {
+  const [values, setValues] = useState<Record<string, string>>({})
+  const first = useRef<HTMLInputElement>(null)
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null
+    first.current?.focus()
+    return () => opener?.focus?.()
+  }, [])
+  const complete = names.every((n) => (values[n] ?? '').length >= 4)
+  return (
+    <>
+      <div className="scrim scrim--dialog" onClick={onClose} />
+      <form
+        className="dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="wf-secrets-title"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (complete) onSubmit(values)
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation()
+            onClose()
+          }
+          if (e.key === 'Tab') {
+            const f = e.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled])')
+            const firstEl = f[0]
+            const last = f[f.length - 1]
+            if (e.shiftKey && document.activeElement === firstEl) {
+              e.preventDefault()
+              last.focus()
+            } else if (!e.shiftKey && document.activeElement === last) {
+              e.preventDefault()
+              firstEl.focus()
+            }
+          }
+        }}
+      >
+        <h2 className="dialog__title" id="wf-secrets-title">
+          Enter the secrets again
+        </h2>
+        <p className="muted">THOR UI does not keep secrets after it closes. Enter the same values as at the start; they are used for this run only and never saved. Each has at least 4 characters.</p>
+        {names.map((n, i) => {
+          const p = def.parameters.find((x) => x.name === n)
+          return (
+            <label key={n} className="field">
+              <span className="field__label">{p?.label || n}</span>
+              <input ref={i === 0 ? first : undefined} className="input" type="password" autoComplete="off" value={values[n] ?? ''} onChange={(e) => setValues((v) => ({ ...v, [n]: e.target.value }))} />
+            </label>
+          )
+        })}
+        <div className="dialog__actions">
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn--primary" disabled={!complete}>
+            {confirm}
+          </button>
+        </div>
+      </form>
+    </>
   )
 }
 
@@ -391,27 +535,41 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
   const [ending, setEnding] = useState<{ target: ExecTarget; title: string } | null>(null)
   const [continuing, setContinuing] = useState(false)
   const [retry, setRetry] = useState<{ target: ExecTarget; title: string; cleanup: boolean; plan?: RetryPlan } | null>(null)
-  const [secretsNeeded, setSecretsNeeded] = useState<{ names: string[]; confirm: string; then: (s: Record<string, string>) => Promise<unknown> } | null>(null)
-  const [secretValues, setSecretValues] = useState<Record<string, string>>({})
+  const [secretsNeeded, setSecretsNeeded] = useState<{ names: string[]; confirm: string; then: (s: Record<string, string>) => Promise<ActResult> } | null>(null)
+  const [note, setNote] = useState<string>()
+  const [startAgain, setStartAgain] = useState<WorkflowDefinition | null>(null)
   const [filter, setFilter] = useState<ItemFilter>('all')
   const [openItem, setOpenItem] = useState<number | undefined>(item)
   const now = useNow(!!view && isRunActive(view.run.status))
 
   const [busy, setBusy] = useState(false)
-  const act: Act = async (work) => {
+  const settle = (r: ActResult, confirm: string, again: (s?: Record<string, string>) => Promise<ActResult>) => {
+    if (r && !r.ok && r.needSecrets?.length) setSecretsNeeded({ names: r.needSecrets, confirm, then: again })
+    else if (r && !r.ok) setMessage(r.error ?? 'That did not work.')
+    else if (r && r.notes?.length) setNote(`Not retried: ${r.notes.join(' ')}`)
+  }
+  const act: Act = async (work, confirm = 'Go on') => {
     if (busy) return
     setMessage(undefined)
+    setNote(undefined)
     setBusy(true)
     try {
-      const r = await work()
-      if (r && !r.ok) {
-        setMessage(r.error ?? (r.needSecrets?.length ? 'This needs the secrets of the run: choose Continue or Retry, which ask for them.' : 'That did not work.'))
-      }
+      settle(await work(), confirm, work)
       await reload()
     } finally {
       setBusy(false)
     }
   }
+
+  // A link to an item (from a notification, the open actions, the scans of a run) opens it and brings it into view (audit L-60).
+  const shownOnce = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    if (item === undefined || !view || shownOnce.current === item) return
+    shownOnce.current = item
+    setOpenItem(item)
+    setFilter('all')
+    requestAnimationFrame(() => document.getElementById(`wf-item-${item}`)?.scrollIntoView({ block: 'start' }))
+  }, [item, view])
 
   const steps = useMemo(() => (view ? new Map(placedSteps(view.run.definition).map((p) => [p.step.id, p.step])) : new Map()), [view])
   if (!loaded) return null
@@ -475,11 +633,13 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
     return `${plural(sum.Alert, 'alert')} · ${plural(sum.Warning, 'warning')} · ${plural(sum.Notice, 'notice')}`
   }
 
-  const resume = async () => {
-    const r = await window.lab.resumeWorkflowRun(run.id)
-    if (!r.ok && r.needSecrets?.length) setSecretsNeeded({ names: r.needSecrets, confirm: 'Continue the run', then: (s) => window.lab.resumeWorkflowRun(run.id, s) })
-    else if (!r.ok) setMessage(r.error)
-    void reload()
+  const resume = () => act((s) => window.lab.resumeWorkflowRun(run.id, s), 'Continue the run')
+
+  /** The saved workflow again, with the values of this run filled in (audit L-56). */
+  const openStartAgain = async () => {
+    const saved = await window.lab.workflow(def.id)
+    if (!saved) return setMessage(`“${def.name}” is no longer saved, so it cannot be started again from here.`)
+    setStartAgain(saved)
   }
 
   const openRetry = async (target: ExecTarget, title: string, cleanup: boolean) => {
@@ -520,6 +680,11 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
               Stop
             </Button>
           )}
+          {run.endedAt && (
+            <Button icon={Play} onClick={() => void openStartAgain()}>
+              Start again
+            </Button>
+          )}
           <Button variant="ghost" icon={FolderOpen} onClick={() => void window.lab.openRunFolder(run.id)}>
             Run folder
           </Button>
@@ -553,10 +718,11 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
       </div>
       {pendingNote && <p className="notice-line" role="status">{pendingNote}</p>}
       {message && <Banner tone="error">{message}</Banner>}
+      {note && <Banner tone="warning">{note}</Banner>}
       {view.saveError && <Banner tone="error" title="The run could not be saved">{view.saveError}</Banner>}
 
       {loop?.status === 'choosing' && <ChooseItems run={run} act={act} />}
-      <OutstandingPanel run={run} items={view.outstanding.filter((o) => o.kind !== 'choose-items')} act={act} busy={busy} onRetry={(t, title, cleanup) => void openRetry(t, title, cleanup)} />
+      <OutstandingPanel run={run} items={view.outstanding.filter((o) => o.kind !== 'choose-items')} act={act} busy={busy} missingSecrets={view.missingSecrets} onRetry={(t, title, cleanup) => void openRetry(t, title, cleanup)} />
 
       {topBefore.length > 0 && (
         <section className="wf-run-section" aria-labelledby="run-before">
@@ -564,7 +730,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
             {loop ? 'Before the items' : 'Steps'}
           </h2>
           <ol className="wf-execs">
-            {topBefore.map(({ n, e }) => !isLoopExec(e) && <StepBlock key={n.id} run={run} exec={e} step={n as Step} marker="Once" />)}
+            {topBefore.map(({ n, e }) => !isLoopExec(e) && <StepBlock key={n.id} run={run} exec={e} step={n as Step} marker="Once" live={view.liveOutput} />)}
           </ol>
         </section>
       )}
@@ -601,11 +767,14 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
               const isOpen = openItem === i.index
               const cur = currentStep(i)
               return (
-                <li key={i.index} className="wf-item" data-open={isOpen || undefined}>
+                <li key={i.index} id={`wf-item-${i.index}`} className="wf-item" data-open={isOpen || undefined}>
                   <button type="button" className="wf-item__head" aria-expanded={isOpen} onClick={() => setOpenItem(isOpen ? undefined : i.index)}>
                     <Ic as={isOpen ? ChevronDown : ChevronRight} size={16} />
                     <span className="wf-item__n num">{i.index + 1}</span>
-                    <span className="wf-item__label mono">{i.label}</span>
+                    {/* Cut in the middle, where labels that share a beginning still differ (audit L-60). */}
+                    <span className="wf-item__label">
+                      <PathText value={i.label} maxChars={64} />
+                    </span>
                     <Badge map={ITEM_STATUS} value={i.status} />
                     {itemWarnings(i).length > 0 && (
                       <span className="badge badge--warning" title={itemWarnings(i).join('\n')}>
@@ -620,10 +789,10 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
                     <div className="wf-item__body">
                       <ol className="wf-execs">
                         {i.steps.map((e, n) => (
-                          <StepBlock key={e.stepId} run={run} exec={e} step={loopNode.steps[n]} item={i} marker="Each item" />
+                          <StepBlock key={e.stepId} run={run} exec={e} step={loopNode.steps[n]} item={i} marker="Each item" live={view.liveOutput} />
                         ))}
                         {i.cleanup.map((e, n) => (
-                          <StepBlock key={e.stepId} run={run} exec={e} step={loopNode.cleanup[n]} item={i} marker="Item cleanup" onEnd={endOf(e.stepId, loopNode.cleanup[n].title, i)} />
+                          <StepBlock key={e.stepId} run={run} exec={e} step={loopNode.cleanup[n]} item={i} marker="Item cleanup" onEnd={endOf(e.stepId, loopNode.cleanup[n].title, i)} live={view.liveOutput} />
                         ))}
                       </ol>
                       {i.history.length > 0 && (
@@ -659,7 +828,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
             After the items
           </h2>
           <ol className="wf-execs">
-            {topAfter.map(({ n, e }) => !isLoopExec(e) && <StepBlock key={n.id} run={run} exec={e} step={n as Step} marker="Once" />)}
+            {topAfter.map(({ n, e }) => !isLoopExec(e) && <StepBlock key={n.id} run={run} exec={e} step={n as Step} marker="Once" live={view.liveOutput} />)}
           </ol>
         </section>
       )}
@@ -671,7 +840,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
           </h2>
           <ol className="wf-execs">
             {run.cleanup.map((e, n) => (
-              <StepBlock key={e.stepId} run={run} exec={e} step={def.cleanup[n]} marker="Cleanup" onEnd={endOf(e.stepId, def.cleanup[n].title)} />
+              <StepBlock key={e.stepId} run={run} exec={e} step={def.cleanup[n]} marker="Cleanup" onEnd={endOf(e.stepId, def.cleanup[n].title)} live={view.liveOutput} />
             ))}
           </ol>
         </section>
@@ -770,12 +939,7 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
             const r = retry
             setRetry(null)
             if (!r.plan?.ok) return
-            void (async () => {
-              const res = await window.lab.retryStep(run.id, r.target)
-              if (!res.ok && res.needSecrets?.length) setSecretsNeeded({ names: res.needSecrets, confirm: 'Retry', then: (s) => window.lab.retryStep(run.id, r.target, s) })
-              else if (!res.ok) setMessage(res.error)
-              void reload()
-            })()
+            void act((s) => window.lab.retryStep(run.id, r.target, s), r.cleanup ? 'Retry cleanup' : 'Retry')
           }}
         >
           {retry.plan?.ok ? (
@@ -799,35 +963,28 @@ export function WorkflowRunPage({ id, item }: { id: string; item?: number }) {
         </ConfirmDialog>
       )}
       {secretsNeeded && (
-        <ConfirmDialog
-          title="Enter the secrets again"
-          confirmLabel={secretsNeeded.confirm}
-          confirmDisabled={secretsNeeded.names.some((n) => (secretValues[n] ?? '').length < 4)}
-          cancelLabel="Cancel"
-          tone="primary"
+        <SecretsDialog
+          def={def}
+          names={secretsNeeded.names}
+          confirm={secretsNeeded.confirm}
           onClose={() => setSecretsNeeded(null)}
-          onConfirm={() => {
+          onSubmit={(values) => {
             const s = secretsNeeded
             setSecretsNeeded(null)
-            void s.then(secretValues).then((r) => {
-              const res = r as { ok?: boolean; error?: string } | undefined
-              if (res && res.ok === false) setMessage(res.error ?? 'That did not work.')
-              setSecretValues({})
-              void reload()
-            })
+            void act(() => s.then(values), s.confirm)
           }}
-        >
-          <p>THOR UI does not keep secrets after it closes. Enter the same values as at the start; they are used for this run only and never saved. Each has at least 4 characters.</p>
-          {secretsNeeded.names.map((n) => {
-            const p = def.parameters.find((x) => x.name === n)
-            return (
-              <label key={n} className="field">
-                <span className="field__label">{p?.label || n}</span>
-                <input className="input" type="password" autoComplete="off" value={secretValues[n] ?? ''} onChange={(e) => setSecretValues((v) => ({ ...v, [n]: e.target.value }))} />
-              </label>
-            )
-          })}
-        </ConfirmDialog>
+        />
+      )}
+      {startAgain && (
+        <StartDialog
+          definition={startAgain}
+          prefill={{ createdAt: run.createdAt, params: run.params }}
+          onClose={() => setStartAgain(null)}
+          onStarted={(rid) => {
+            setStartAgain(null)
+            navigate({ name: 'workflow-run', id: rid })
+          }}
+        />
       )}
     </div>
   )

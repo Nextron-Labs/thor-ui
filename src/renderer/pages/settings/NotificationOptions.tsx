@@ -40,6 +40,7 @@ export function NotificationOptions({ value, onChange, supported }: { value: Not
       <Checkbox checked={value.failed} onChange={v => set('failed', v)} label="Scan failed" />
       <Checkbox checked={value.sources} onChange={v => set('sources', v)} label="Evidence source unavailable or changed" />
       <Checkbox checked={value.lowDisk} onChange={v => set('lowDisk', v)} label="Results disk space is low" />
+      <Checkbox checked={value.workflows} onChange={v => set('workflows', v)} label="Workflow run needs a decision, fails or ends" help="Click one to open the run. The notification names the workflow." />
       <div className="row2">
         <Field label="Low disk threshold (GiB)">{p => <WholeNumber {...p} min={1} max={10000} className="input" value={value.lowDiskGiB} disabled={!value.lowDisk} onChange={v => set('lowDiskGiB', v)} />}</Field>
         <Field label="Finding threshold">{p => <select {...p} className="input" value={value.findingLevel} onChange={e => set('findingLevel', e.target.value as NotificationSettings['findingLevel'])}><option value="off">Off</option><option value="Alert">Alerts</option><option value="Warning">Warnings and alerts</option><option value="Notice">All findings</option></select>}</Field>

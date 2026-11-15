@@ -262,7 +262,7 @@ Everything is done in the main process, over every finding of the scan, not over
 
 ## Desktop notifications
 
-Enable notifications in **Settings → Notifications**, then save the settings. Choose completion, failure, evidence source problems, low result-disk space, and a finding-count threshold by minimum severity. Notifications are silent, identify the scan, and open it when clicked. Host names are opt-in; evidence paths, note text and finding content are never included. Restoring old scans does not replay notifications. A source problem alerts once per incident; low disk space alerts once until space recovers. Disk checks run every 30 seconds while scans are active.
+Enable notifications in **Settings → Notifications**, then save the settings. Choose completion, failure, evidence source problems, low result-disk space, a finding-count threshold by minimum severity, and workflow runs that need a decision, fail or end. Notifications are silent, identify the scan (or the workflow by its name), and open it when clicked. Host names are opt-in; evidence paths, note text and finding content are never included. Restoring old scans does not replay notifications. A source problem alerts once per incident; low disk space alerts once until space recovers. Disk checks run every 30 seconds while scans are active.
 
 **Test notification** asks the operating system to show a test, even before settings are saved. The application must remain open. OS permissions and Do Not Disturb still apply. Windows portable ZIP builds may need a Start menu shortcut registered with the application's AppUserModelID; the application does not install one or claim delivery when the OS does not confirm it.
 

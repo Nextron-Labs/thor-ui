@@ -10,6 +10,11 @@ contextBridge.exposeInMainWorld('lab', {
     ipcRenderer.on('app:openRun', handler)
     return () => ipcRenderer.removeListener('app:openRun', handler)
   },
+  onOpenWorkflowRun: (cb: (id: string) => void) => {
+    const handler = (_: unknown, id: string) => cb(id)
+    ipcRenderer.on('app:openWorkflowRun', handler)
+    return () => ipcRenderer.removeListener('app:openWorkflowRun', handler)
+  },
   getSettings: () => call('settings:get'),
   setSettings: (s: unknown) => call('settings:set', s),
   thorInfo: (withLicenses: boolean, force?: boolean) => call('thor:info', withLicenses, force),
@@ -104,11 +109,13 @@ contextBridge.exposeInMainWorld('lab', {
   stopWorkflowRun: (id: string) => call('wfrun:stop', id),
   retryPlan: (id: string, target: unknown) => call('wfrun:retryPlan', id, target),
   retryStep: (id: string, target: unknown, secrets?: unknown) => call('wfrun:retry', id, target, secrets),
-  skipItem: (id: string, index: number) => call('wfrun:skipItem', id, index),
-  chooseItems: (id: string, indexes: number[]) => call('wfrun:chooseItems', id, indexes),
-  resolveStep: (id: string, target: unknown, decision: string) => call('wfrun:resolve', id, target, decision),
-  runCleanupAnyway: (id: string, target: unknown) => call('wfrun:runAnyway', id, target),
-  markCleanupHandled: (id: string, target: unknown) => call('wfrun:markHandled', id, target),
+  skipItem: (id: string, index: number, secrets?: unknown) => call('wfrun:skipItem', id, index, secrets),
+  skipAndContinue: (id: string, index: number, secrets?: unknown) => call('wfrun:skipAndContinue', id, index, secrets),
+  retryFailedItems: (id: string, secrets?: unknown) => call('wfrun:retryFailedItems', id, secrets),
+  chooseItems: (id: string, indexes: number[], secrets?: unknown) => call('wfrun:chooseItems', id, indexes, secrets),
+  resolveStep: (id: string, target: unknown, decision: string, secrets?: unknown) => call('wfrun:resolve', id, target, decision, secrets),
+  runCleanupAnyway: (id: string, target: unknown, secrets?: unknown) => call('wfrun:runAnyway', id, target, secrets),
+  markCleanupHandled: (id: string, target: unknown, secrets?: unknown) => call('wfrun:markHandled', id, target, secrets),
   endWorkflowCommand: (id: string, target: unknown) => call('wfrun:endCommand', id, target),
   openRunLog: (id: string, rel: string) => call('wfrun:openLog', id, rel),
   openRunFolder: (id: string, item?: number) => call('wfrun:openFolder', id, item),

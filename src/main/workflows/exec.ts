@@ -250,6 +250,8 @@ export interface ExecRequest {
   /** Ends the command (Stop). */
   signal?: AbortSignal
   onSpawn?: (pid: number) => void
+  /** The end of the output so far (concealed), and how much there was, as it comes. */
+  onOutput?: (tail: string, bytes: number) => void
   graceMs?: number
 }
 
@@ -337,6 +339,7 @@ export async function runScript(req: ExecRequest): Promise<ExecResult> {
       truncated = true
     } else out.write(text)
     written += bytes
+    req.onOutput?.(tail, written)
   }
   /** stdout and stderr each have their own decoder, redactor and search window: a secret split on one is not mixed with the other. */
   const stream = () => {

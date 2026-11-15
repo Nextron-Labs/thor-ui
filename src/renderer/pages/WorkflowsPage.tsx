@@ -103,8 +103,14 @@ export function WorkflowsPage() {
       return copy ? `Saved a copy as “${copy.name}”.` : undefined
     })
 
-  const shownRuns = only ? runs.filter((r) => r.workflowId === only) : runs
   const entries = list?.entries ?? []
+  // The workflow the history was narrowed to was deleted: the select can no longer show it, so the history is not narrowed either (audit
+  // L-75: rows were missing while the select read "All workflows").
+  const onlyGone = !!only && !!list && !entries.some((e) => e.definition.id === only)
+  useEffect(() => {
+    if (onlyGone) setOnly(undefined)
+  }, [onlyGone])
+  const shownRuns = only && !onlyGone ? runs.filter((r) => r.workflowId === only) : runs
 
   return (
     <div className="page workflows">
