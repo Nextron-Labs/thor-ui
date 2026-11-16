@@ -38,17 +38,19 @@ const alive = (pid: number) => {
 
 describe('short THOR runs that do not end', () => {
   it('are killed when THOR ignores the request to stop, say that THOR did not answer, and are asked again next time', async () => {
-    Object.assign(HELPER_TIMEOUTS, { flags: 300, kill: 300 })
+    // Time enough for the stand-in to start and write down its start: on Windows the request to stop ends a process at once, and with 300 ms
+    // a start that took longer was ended before it could (main d9f3be0, run 43715754638). Still far below the 20 s THOR is given.
+    Object.assign(HELPER_TIMEOUTS, { flags: 2000, kill: 300 })
     const { dir, pids } = silentThor()
     const started = Date.now()
     const first = await checkCustomFlags(dir, ['--low-priority'])
     expect(first).toEqual({ status: 'unchecked', message: expect.stringMatching(/did not answer within/) })
-    expect(Date.now() - started).toBeLessThan(5000)
-    await until(() => pids().length === 1 && !alive(pids()[0]), 3000)
+    expect(Date.now() - started).toBeLessThan(10000)
+    await until(() => pids().length === 1 && !alive(pids()[0]), 5000)
     // Not kept as an answer: the next check starts THOR again.
     await checkCustomFlags(dir, ['--low-priority'])
     expect(pids()).toHaveLength(2)
-  })
+  }, 30000)
 })
 
 describe('names handed to THOR for the checks of hidden flags', () => {
