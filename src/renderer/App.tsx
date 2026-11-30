@@ -1,5 +1,5 @@
 import { Layers, LoaderCircle, Plus, Search, Settings as SettingsIcon, Workflow } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { BetaBadge, WORKFLOWS_BETA } from './ui/Badges'
 import { formatBytes, formatCount } from '../shared/format'
 import { Banner } from './ui/Banner'
@@ -19,7 +19,7 @@ import { NewScanPage } from './pages/NewScanPage'
 import { RunPage } from './pages/RunPage'
 import { ScansPage } from './pages/ScansPage'
 import { SearchPage } from './pages/SearchPage'
-import { SettingsPage } from './pages/SettingsPage'
+import { SETTINGS_SECTIONS, SettingsPage, settingsSectionId, type SettingsSection } from './pages/SettingsPage'
 import { WorkflowEditorPage } from './pages/WorkflowEditorPage'
 import { WorkflowRunPage } from './pages/WorkflowRunPage'
 import { WorkflowsPage } from './pages/WorkflowsPage'
@@ -46,6 +46,42 @@ function scanStatus(runs: RunSummary[]): { dot: string; text: string } {
   return { dot: 'busy', text: [active ? `${active} running` : '', queued ? `${queued} queued` : ''].filter(Boolean).join(' · ') }
 }
 
+/**
+ * The section of Settings in view: the last one whose top has passed the top of the content, or the last one when the content is
+ * scrolled to its end (a short last section never reaches the top).
+ */
+function useSettingsSectionInView(main: RefObject<HTMLElement | null>, active: boolean): [SettingsSection, (s: SettingsSection) => void] {
+  const [current, setCurrent] = useState<SettingsSection>(SETTINGS_SECTIONS[0])
+  useEffect(() => {
+    const el = main.current
+    if (!active || !el) return
+    const update = () => {
+      const top = el.getBoundingClientRect().top + 32
+      const sections = [...el.querySelectorAll<HTMLElement>('[data-settings-section]')]
+      if (!sections.length) return
+      const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 2
+      const passed = sections.filter((s) => s.getBoundingClientRect().top <= top)
+      const pick = atEnd ? sections[sections.length - 1] : (passed[passed.length - 1] ?? sections[0])
+      setCurrent(pick.dataset.settingsSection as SettingsSection)
+    }
+    update()
+    el.addEventListener('scroll', update, { passive: true })
+    return () => el.removeEventListener('scroll', update)
+  }, [main, active])
+  // Only the content scrolls, never the frame around it.
+  const go = useCallback(
+    (s: SettingsSection) => {
+      const el = main.current
+      const section = document.getElementById(settingsSectionId(s))?.closest('section')
+      if (!el || !section) return
+      el.scrollTo({ top: el.scrollTop + section.getBoundingClientRect().top - el.getBoundingClientRect().top - 16 })
+      setCurrent(s)
+    },
+    [main]
+  )
+  return [current, go]
+}
+
 /** `covered`: the start logo is still over the window; the page takes no keys and no clicks, and the setup dialog waits for it. */
 function Shell({ covered }: { covered: boolean }) {
   const route = useRoute()
@@ -57,6 +93,7 @@ function Shell({ covered }: { covered: boolean }) {
   const waiting = useWaitingRuns(restoring)
   const main = useRef<HTMLElement>(null)
   const section = route.name === 'run' ? 'scans' : route.name === 'workflow' || route.name === 'workflow-run' ? 'workflows' : route.name
+  const [settingsInView, goToSettings] = useSettingsSectionInView(main, route.name === 'settings' && loaded && !restoring)
 
   // Each page starts at the top; the scroll container is shared between pages.
   const pageKey = route.name === 'run' || route.name === 'workflow' || route.name === 'workflow-run' ? `${route.name}:${route.id}` : route.name
@@ -151,6 +188,17 @@ function Shell({ covered }: { covered: boolean }) {
             </span>
           )}
         </a>
+        {section === 'settings' && (
+          <ul className="appnav__sub" aria-label="Sections of Settings">
+            {SETTINGS_SECTIONS.map((s) => (
+              <li key={s}>
+                <button type="button" className="appnav__sublink" aria-current={settingsInView === s ? 'location' : undefined} onClick={() => goToSettings(s)}>
+                  {s}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
       </nav>
       {(settingsProblem || lowDisk) && (
         <div className="appnotice appnotice--stack">

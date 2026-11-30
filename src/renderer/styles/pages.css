@@ -131,6 +131,37 @@
   min-width: 20px;
   justify-content: center;
 }
+/* The sections of the open place (Settings), indented under it; the one in view has the fill of a selection. */
+.appnav__sub {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 1px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.appnav__sublink {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 8px 2px 32px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+}
+.appnav__sublink:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.appnav__sublink[aria-current='location'] {
+  background: var(--pressed);
+  color: var(--text);
+  font-weight: 500;
+}
 /* A narrow window keeps only the icons of the places; each names itself in its tooltip. */
 @media (max-width: 1099px) {
   .shell {
@@ -159,6 +190,9 @@
     right: 1px;
   }
   .appnav__trail .num:not(.badge) {
+    display: none;
+  }
+  .appnav__sub {
     display: none;
   }
 }
@@ -278,8 +312,11 @@ a.statusbar__item:focus-visible {
   display: grid;
   gap: var(--s-2);
 }
+/* The content is the containing block of what is positioned in it, so that it scrolls with the content: otherwise such an element
+   is laid out against the document, makes the document taller than the window, and a scroll into view moves the whole frame. */
 .main {
   grid-area: main;
+  position: relative;
   min-height: 0;
   overflow: auto;
   outline: none;
@@ -292,10 +329,12 @@ a.statusbar__item:focus-visible {
 .page {
   padding: var(--s-6);
 }
-.page--form {
-  max-width: 960px;
-  margin: 0 auto;
+/* A form is a pane of the window: it starts at the left edge of the content, as a window's settings do, and does not grow wider than
+   a line can be read. */
+.page--form > :not(.savebar):not(.formactions) {
+  max-width: 872px;
 }
+/* The bar with Save or Start spans the content, as the bottom bar of a window does, with its buttons at the right. */
 .page-head {
   display: flex;
   align-items: center;
