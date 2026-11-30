@@ -162,8 +162,10 @@
   color: var(--text);
   font-weight: 500;
 }
-/* A narrow window keeps only the icons of the places; each names itself in its tooltip. */
-@media (max-width: 1099px) {
+/* A narrow window keeps only the icons of the places; each names itself in its tooltip. From 1300 px the names fit beside a
+   content of 1120 px or more; below that the content needs the room more (the details of a finding open beside the list from
+   1160 px of content, FindingsTab). */
+@media (max-width: 1299px) {
   .shell {
     --w-sidebar: 52px;
   }
