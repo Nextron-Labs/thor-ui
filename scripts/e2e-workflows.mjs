@@ -65,7 +65,7 @@ try {
   await page.getByLabel('File name', { exact: true }).fill('{{ scan.hostname }}.html')
   await page.getByLabel('If it fails').selectOption('skip-item')
   const rows = await page.locator('.wf-loop .wf-step').allInnerTexts()
-  check(rows.length === 2 && rows[0].includes('THOR SCAN') && rows[1].includes('PUBLISH REPORTS') && rows.every((r) => r.includes('Each item')), 'the steps inside the For each are marked as running for each item, with their kind in words')
+  check(rows.length === 2 && rows[0].includes('THOR scan') && rows[1].includes('Publish reports') && rows.every((r) => r.includes('Each item')), 'the steps inside the For each are marked as running for each item, with their kind in words')
   check(await page.getByText('Ready to start').isVisible(), 'the editor finds nothing missing')
   // Unsaved work holds navigation.
   await page.locator('.appnav').getByRole('link', { name: 'Scans' }).click()

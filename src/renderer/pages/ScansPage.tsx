@@ -263,6 +263,7 @@ export function ScansPage({ workflowRun }: { workflowRun?: string }) {
           </EmptyState>
         )
       ) : (
+        <div className="scans__table">
         <table className="table">
           <caption className="sr-only">Scans</caption>
           <colgroup>
@@ -285,7 +286,7 @@ export function ScansPage({ workflowRun }: { workflowRun?: string }) {
               <th scope="col" className="col-res">
                 Resources
               </th>
-              <th scope="col" title="Size of the results folder, everything in it">
+              <th scope="col" className="col-size" title="Size of the results folder, everything in it">
                 Size
               </th>
               <th scope="col">
@@ -376,7 +377,7 @@ export function ScansPage({ workflowRun }: { workflowRun?: string }) {
                   <td className="col-res">
                     <ResourceCell run={r} />
                   </td>
-                  <td title={`Results folder: ${c.outputDir}`}>
+                  <td className="col-size" title={`Results folder: ${c.outputDir}`}>
                     {r.diskBytes !== undefined ? <span className={isActive(r.state) ? 'num' : 'muted num'}>{formatBytes(r.diskBytes)}</span> : <span className="faint">–</span>}
                   </td>
                   <td>
@@ -414,6 +415,7 @@ export function ScansPage({ workflowRun }: { workflowRun?: string }) {
             })}
           </tbody>
         </table>
+        </div>
       )}
       {removing && (
         <DeleteScanDialog

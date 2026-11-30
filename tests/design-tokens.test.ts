@@ -22,7 +22,7 @@ const solid = (name: string): RGB => {
 const on = (name: string, surface: string): RGB => composite(color(name), solid(surface))
 const ratio = (fg: RGB, bg: RGB) => contrastRatio(fg, bg)
 
-const SURFACES = ['bg', 'surface', 'raised', 'tint']
+const SURFACES = ['bg', 'frame', 'inset', 'surface', 'raised', 'tint']
 
 describe('design tokens: text contrast (WCAG AA 4.5:1)', () => {
   for (const t of ['text', 'text-2', 'text-3', 'accent', 'alert', 'warning', 'notice', 'success', 'mark']) {
@@ -41,7 +41,7 @@ describe('design tokens: text contrast (WCAG AA 4.5:1)', () => {
 })
 
 describe('design tokens: control and state indicators (3:1)', () => {
-  for (const s of ['bg', 'surface', 'raised']) {
+  for (const s of ['bg', 'frame', 'inset', 'surface', 'raised']) {
     it(`control boundary on --${s}`, () => expect(ratio(solid('control-line'), solid(s))).toBeGreaterThanOrEqual(3))
   }
   for (const s of ['bg', 'surface', 'tint']) {
@@ -63,13 +63,19 @@ describe('design tokens: a finding marked relevant', () => {
   }
 })
 
-describe('design tokens: brand starting values from the brief', () => {
-  it('keeps the sampled palette', () => {
-    expect(tokens.get('bg')).toBe('#080f14')
-    expect(tokens.get('surface')).toBe('#101d23')
-    expect(tokens.get('tint')).toBe('#0b262d')
-    expect(tokens.get('accent')).toBe('#13d1d6')
-    expect(tokens.get('text')).toBe('#f7fafa')
-    expect(tokens.get('text-2')).toBe('#b6c6ce')
+describe('design tokens: the greys and the accent of the desktop look', () => {
+  // One hue for every grey, each with one role (tokens.css); the accent keeps the hue of the brand's #13d1d6, calmer.
+  it('keeps the palette', () => {
+    expect(tokens.get('frame')).toBe('#25262b')
+    expect(tokens.get('bg')).toBe('#1b1c1f')
+    expect(tokens.get('inset')).toBe('#141517')
+    expect(tokens.get('accent')).toBe('#45c0c4')
+    expect(tokens.get('text')).toBe('#e4e5e9')
+    expect(tokens.get('text-2')).toBe('#b4b7bf')
+  })
+  it('the frame, the content and an inset are told apart, darkest inside', () => {
+    const l = (n: string) => contrastRatio(solid(n), [0, 0, 0])
+    expect(l('frame')).toBeGreaterThan(l('bg'))
+    expect(l('bg')).toBeGreaterThan(l('inset'))
   })
 })
