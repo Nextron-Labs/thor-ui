@@ -1,24 +1,44 @@
 /* ---------- Application shell ---------- */
+/* The window has a frame, as a desktop application has: a toolbar on top, a status bar at the bottom, and between them a sidebar
+   with the places of the app and the content. The frame has one grey, the content another, and a line separates them. Only the
+   content scrolls. */
 .shell {
   display: grid;
-  grid-template-rows: var(--h-header) minmax(0, 1fr);
+  grid-template-columns: var(--w-sidebar) minmax(0, 1fr);
+  grid-template-rows: var(--h-header) minmax(0, 1fr) var(--h-status);
+  grid-template-areas:
+    'toolbar toolbar'
+    'sidebar main'
+    'status status';
   height: 100%;
+  background: var(--bg);
+}
+.shell--notice {
+  grid-template-rows: var(--h-header) auto minmax(0, 1fr) var(--h-status);
+  grid-template-areas:
+    'toolbar toolbar'
+    'sidebar notice'
+    'sidebar main'
+    'status status';
 }
 .appbar {
+  grid-area: toolbar;
   display: flex;
   align-items: center;
-  gap: var(--s-6);
-  padding: 0 var(--s-6);
-  border-bottom: 1px solid var(--line-strong);
-  background: var(--surface);
+  gap: var(--s-3);
+  padding: 0 var(--s-2) 0 var(--s-4);
+  border-bottom: 1px solid var(--line);
+  background: var(--frame);
+  user-select: none;
 }
 .brand {
   display: inline-flex;
   align-items: baseline;
-  gap: var(--s-2);
-  font: 700 18px/24px var(--font-head);
+  gap: 6px;
+  font: 700 17px/24px var(--font-brand);
   letter-spacing: 0.01em;
   color: var(--text);
+  cursor: default;
 }
 .brand:hover {
   text-decoration: none;
@@ -27,36 +47,236 @@
   color: var(--accent);
   font-weight: 700;
 }
+.appbar__sep {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+}
+/* The name of the open place, as a window names its document. */
+.appbar__title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.appbar__spacer {
+  flex: 1;
+}
+.appbar .btn {
+  height: var(--h-control-sm);
+  padding: 0 var(--s-3);
+  font-size: 13px;
+}
+
+/* The places of the app, as the rows of a source list. */
 .appnav {
+  grid-area: sidebar;
   display: flex;
-  gap: var(--s-1);
-  align-self: stretch;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 8px;
+  border-right: 1px solid var(--line);
+  background: var(--frame);
+  user-select: none;
 }
 .appnav__link {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: var(--s-2);
-  padding: 0 var(--s-3);
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-  color: var(--text-2);
+  min-height: 30px;
+  padding: 3px 8px;
+  border-radius: var(--r-2);
+  color: var(--text);
+  font-size: 13px;
   font-weight: 500;
+  cursor: default;
+}
+.appnav__link > .icon {
+  color: var(--text-2);
 }
 .appnav__link:hover {
-  color: var(--text);
-  text-decoration: none;
   background: var(--hover);
+  text-decoration: none;
 }
 .appnav__link[aria-current='page'] {
-  color: var(--text);
-  border-bottom-color: var(--accent);
+  background: var(--tint);
+}
+.appnav__link[aria-current='page'] > .icon {
+  color: var(--accent);
+}
+.appnav__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* What a place holds or waits for, behind its name. */
+.appnav__trail {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .appnav__count {
   min-width: 20px;
   justify-content: center;
 }
-.appbar__spacer {
-  flex: 1;
+/* The sections of the open place (Settings), indented under it; the one in view has the fill of a selection. */
+.appnav__sub {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin: 1px 0 4px;
+  padding: 0;
+  list-style: none;
+}
+.appnav__sublink {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 8px 2px 32px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  text-align: left;
+}
+.appnav__sublink:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.appnav__sublink[aria-current='location'] {
+  background: var(--pressed);
+  color: var(--text);
+  font-weight: 500;
+}
+/* A narrow window keeps only the icons of the places; each names itself in its tooltip. From 1300 px the names fit beside a
+   content of 1120 px or more; below that the content needs the room more (the details of a finding open beside the list from
+   1160 px of content, FindingsTab). */
+@media (max-width: 1299px) {
+  .shell {
+    --w-sidebar: 52px;
+  }
+  .appnav {
+    padding: 10px 6px;
+  }
+  .appnav__link {
+    position: relative;
+    justify-content: center;
+    padding: 3px 0;
+    min-height: 34px;
+  }
+  .appnav__name,
+  .appnav__trail .badge--outline {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+  .appnav__trail {
+    position: absolute;
+    top: 1px;
+    right: 1px;
+  }
+  .appnav__trail .num:not(.badge) {
+    display: none;
+  }
+  .appnav__sub {
+    display: none;
+  }
+}
+
+/* The line at the bottom of the window: what THOR UI and its scans do right now, whichever page is open. */
+.statusbar {
+  grid-area: status;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding: 0 var(--s-3);
+  overflow: hidden;
+  border-top: 1px solid var(--line);
+  background: var(--frame);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  user-select: none;
+}
+.statusbar__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+}
+.statusbar__item:first-child {
+  padding-left: 2px;
+}
+.statusbar__item + .statusbar__item {
+  border-left: 1px solid var(--line);
+}
+a.statusbar__item {
+  cursor: default;
+}
+a.statusbar__item:hover,
+a.statusbar__item:focus-visible {
+  background: var(--line);
+  color: var(--text);
+  text-decoration: none;
+}
+.statusbar__text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.statusbar__end {
+  margin-left: auto;
+  padding-left: 10px;
+  color: var(--text-3);
+}
+/* A state: a dot in its colour, its name beside it. */
+.dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dot, var(--text-3));
+}
+.dot--off {
+  border: 1.5px solid var(--text-2);
+  background: transparent;
+}
+.dot--ok {
+  --dot: var(--success);
+}
+.dot--busy {
+  --dot: var(--accent);
+}
+.dot--warn {
+  --dot: var(--warning);
+}
+.dot--err {
+  --dot: var(--alert);
 }
 .skip {
   position: absolute;
@@ -73,9 +293,6 @@
 .skip:focus {
   top: var(--s-2);
 }
-.shell--notice {
-  grid-template-rows: var(--h-header) auto minmax(0, 1fr);
-}
 .restoring {
   display: flex;
   flex-wrap: wrap;
@@ -86,14 +303,22 @@
   flex-basis: 100%;
   padding-left: calc(20px + var(--s-3));
 }
+/* The band below the toolbar that reports a problem of the whole app. */
 .appnotice {
-  padding: var(--s-3) var(--s-6) 0;
+  grid-area: notice;
+  padding: var(--s-3) var(--s-6);
+  border-bottom: 1px solid var(--line);
+  background: var(--frame);
 }
 .appnotice--stack {
   display: grid;
   gap: var(--s-2);
 }
+/* The content is the containing block of what is positioned in it, so that it scrolls with the content: otherwise such an element
+   is laid out against the document, makes the document taller than the window, and a scroll into view moves the whole frame. */
 .main {
+  grid-area: main;
+  position: relative;
   min-height: 0;
   overflow: auto;
   outline: none;
@@ -106,10 +331,12 @@
 .page {
   padding: var(--s-6);
 }
-.page--form {
-  max-width: 960px;
-  margin: 0 auto;
+/* A form is a pane of the window: it starts at the left edge of the content, as a window's settings do, and does not grow wider than
+   a line can be read. */
+.page--form > :not(.savebar):not(.formactions) {
+  max-width: 872px;
 }
+/* The bar with Save or Start spans the content, as the bottom bar of a window does, with its buttons at the right. */
 .page-head {
   display: flex;
   align-items: center;
@@ -216,19 +443,30 @@
 .scans .scanmeta__id {
   display: block;
 }
-/* The resources column is the first thing to go when the window is narrow; the same figures are on the scan page. */
-@media (max-width: 1199px) {
+/* The breakpoints below are measured on the table, not on the window, which also holds the sidebar. The table holds nothing that
+   is positioned fixed (a container would become its containing block). */
+.scans__table {
+  container: scans / inline-size;
+}
+/* The resources column is the first thing to go when the table is narrow; the same figures are on the scan page. */
+@container scans (max-width: 1151px) {
   .scans .col-res {
     display: none;
   }
 }
+/* Then the size of the results folder, which the scan page shows too (Open results folder). */
+@container scans (max-width: 980px) {
+  .scans .col-size {
+    display: none;
+  }
+}
 /* Room to spare: the three counts sit in one row, then the date and the id share a line. */
-@media (min-width: 1280px) {
+@container scans (min-width: 1232px) {
   .scans .col-findings {
     width: 204px;
   }
 }
-@media (min-width: 1360px) {
+@container scans (min-width: 1312px) {
   .scans .col-scan {
     width: 176px;
   }
@@ -458,8 +696,6 @@
   background: var(--bg);
   border-bottom: 1px solid var(--line-strong);
   font: 500 12px/16px var(--font-body);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--text-2);
 }
 .sorthead {
@@ -473,7 +709,7 @@
   letter-spacing: inherit;
   text-transform: inherit;
   color: inherit;
-  cursor: pointer;
+  cursor: default;
 }
 .sorthead:hover,
 .sorthead[data-active='true'] {
@@ -500,14 +736,13 @@
   padding: 0 var(--s-6);
   border-bottom: 1px solid var(--line);
   box-shadow: var(--ring), var(--bar-sel), var(--bar-rel);
-  cursor: pointer;
+  cursor: default;
 }
 .frow:hover {
   background: var(--hover);
 }
 .frow[aria-selected='true'] {
   background: var(--tint);
-  --bar-sel: inset 3px 0 0 var(--accent);
 }
 /* A finding the reader marked relevant: a violet tint and bar, a star, and a line under the last of them. */
 .frow[data-relevant='true'] {
@@ -587,7 +822,7 @@
   color: var(--accent);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
+  cursor: default;
 }
 .reasoncount:hover {
   background: var(--accent-bg);
@@ -667,8 +902,8 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--surface);
-  border-left: 1px solid var(--line-strong);
+  background: var(--bg);
+  border-left: 1px solid var(--line);
 }
 .dpanel--drawer {
   position: fixed;
@@ -677,13 +912,16 @@
   bottom: 0;
   z-index: 41;
   width: min(680px, 94vw) !important;
+  background: var(--frame);
+  border-left-color: var(--line-strong);
   box-shadow: -12px 0 32px rgba(0, 0, 0, 0.5);
 }
 .scrim {
   position: fixed;
   inset: 0;
   z-index: 40;
-  background: rgba(3, 8, 11, 0.62);
+  /* Dims the window without blurring it. */
+  background: rgba(0, 0, 0, 0.45);
 }
 .dpanel__head {
   flex: none;
@@ -700,7 +938,7 @@
   flex-wrap: wrap;
 }
 .dpanel__title {
-  font: 600 18px/24px var(--font-head);
+  font: 600 15px/22px var(--font-head);
   overflow-wrap: anywhere;
   user-select: text;
 }
@@ -749,8 +987,6 @@
   margin-bottom: var(--s-2);
   font: 500 12px/16px var(--font-body);
   color: var(--text-2);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
 }
 .hashes {
   display: flex;
@@ -797,7 +1033,7 @@
   display: block;
   padding: 2px 6px;
   border-radius: var(--r-1);
-  background: var(--bg);
+  background: var(--inset);
   font: 12px/16px var(--font-mono);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -820,7 +1056,7 @@
   margin: 0;
   padding: var(--s-3);
   border-radius: var(--r-2);
-  background: var(--bg);
+  background: var(--inset);
   font: 12px/16px var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -857,7 +1093,7 @@
   margin: 0 0 var(--s-3) 36px;
   padding: var(--s-3);
   border-radius: var(--r-2);
-  background: var(--surface);
+  background: var(--bg);
   display: flex;
   flex-direction: column;
   gap: var(--s-3);
@@ -888,7 +1124,7 @@
   padding: var(--s-3);
   padding-right: 44px;
   border-radius: var(--r-2);
-  background: var(--surface);
+  background: var(--inset);
   border: 1px solid var(--line);
   font: 12px/18px var(--font-mono);
   white-space: pre-wrap;
@@ -936,7 +1172,7 @@
   gap: var(--s-3);
   padding: var(--s-3) var(--s-6);
   margin: var(--s-4) calc(-1 * var(--s-6)) calc(-1 * var(--s-6));
-  background: var(--surface);
+  background: var(--frame);
   border-top: 1px solid var(--line-strong);
 }
 .formactions__msg {
@@ -978,7 +1214,7 @@
   padding: var(--s-2) var(--s-3);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-2);
-  cursor: pointer;
+  cursor: default;
 }
 .skipscope__opt:has(input:checked) {
   border-color: var(--accent-line);
@@ -1016,7 +1252,7 @@
   border-radius: var(--r-1);
   background: none;
   color: var(--text-3);
-  cursor: pointer;
+  cursor: default;
   opacity: 0;
   transition: opacity 0.12s;
 }
@@ -1132,7 +1368,7 @@
   padding: var(--s-3) var(--s-4);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-3); /* a panel on the page, like the CPU budget and the chart cards */
-  background: var(--surface);
+  background: var(--bg);
 }
 .xpanel__head {
   display: flex;
@@ -1141,7 +1377,7 @@
   gap: var(--s-1) var(--s-4);
 }
 .xpanel__title {
-  font: 600 16px/24px var(--font-head);
+  font: 600 14px/20px var(--font-head);
   letter-spacing: 0.005em;
 }
 .xpanel__sub {
@@ -1216,7 +1452,7 @@
   border-radius: var(--r-1);
   background: none;
   color: var(--text-2);
-  cursor: pointer;
+  cursor: default;
 }
 .xchip__x:hover {
   background: var(--hover);
@@ -1263,7 +1499,7 @@
   padding: 4px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-2);
-  background: var(--raised);
+  background: var(--frame);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 .selmenu__sep {
@@ -1397,8 +1633,6 @@
 /* The kind of a step, said in words beside the person's own title: "COMMAND  Mount image read-only". */
 .wf-type {
   font: 500 11px/16px var(--font-body);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
   color: var(--text-3);
 }
 .workflows .cell-name,
@@ -1482,7 +1716,7 @@
   padding: var(--s-4);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-3);
-  background: var(--surface);
+  background: var(--bg);
 }
 .wf-example .btn {
   align-self: flex-start;
@@ -1541,7 +1775,7 @@
   overflow: auto;
   padding: var(--s-2) var(--s-3);
   border-radius: var(--r-1);
-  background: var(--bg);
+  background: var(--inset);
   font: 12px/18px var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -1653,7 +1887,7 @@
   min-height: 0;
   overflow: auto;
   padding: var(--s-4) var(--s-6) var(--s-8);
-  background: var(--surface);
+  background: var(--bg);
 }
 .wfedit__foot {
   flex: none;
@@ -1667,8 +1901,6 @@
 }
 .wf-seq-section__title {
   font: 500 12px/16px var(--font-body);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--text-2);
   margin-bottom: var(--s-2);
 }
@@ -1688,7 +1920,7 @@
   align-items: stretch;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-2);
-  background: var(--surface);
+  background: var(--bg);
 }
 .wf-step[aria-current='true'] {
   border-color: var(--accent-line);
@@ -1705,7 +1937,7 @@
   background: none;
   color: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 .wf-step__main:hover {
   background: var(--hover);
@@ -1742,7 +1974,7 @@
   width: 100%;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-2);
-  background: var(--surface);
+  background: var(--bg);
 }
 .wf-settings[aria-current='true'] {
   border-color: var(--accent-line);
@@ -1754,7 +1986,7 @@
   border: 1px solid var(--line-strong);
   border-left: 3px solid var(--accent-line);
   border-radius: var(--r-3);
-  background: rgba(19, 209, 214, 0.03);
+  background: rgba(69, 192, 196, 0.04);
 }
 .wf-loop__head {
   display: flex;
@@ -1783,7 +2015,7 @@
   padding: var(--s-1) 0;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-2);
-  background: var(--raised);
+  background: var(--frame);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
 }
 .wf-value__tools .wf-menu {
@@ -1793,8 +2025,6 @@
 .wf-menu__group {
   padding: var(--s-2) var(--s-3) 2px;
   font: 500 11px/16px var(--font-body);
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--text-3);
 }
 .wf-menu__item {
@@ -1807,7 +2037,7 @@
   background: none;
   color: var(--text);
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 .wf-menu__item:hover,
 .wf-menu__item:focus-visible {
@@ -1997,7 +2227,7 @@
 .wf-item {
   border: 1px solid var(--line-strong);
   border-radius: var(--r-2);
-  background: var(--surface);
+  background: var(--bg);
 }
 .wf-exec__head,
 .wf-item__head {
@@ -2010,7 +2240,7 @@
   background: none;
   color: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
 }
 .wf-exec__head:hover,
 .wf-item__head:hover {
@@ -2050,7 +2280,7 @@
   padding: 0 var(--s-3) var(--s-3) 52px;
 }
 .wf-item[data-open] .wf-exec {
-  background: var(--bg);
+  background: var(--inset);
 }
 .wf-attempt {
   display: flex;
@@ -2080,7 +2310,7 @@
   margin-top: var(--s-2);
 }
 .wf-details > summary {
-  cursor: pointer;
+  cursor: default;
   color: var(--text-2);
   font-weight: 500;
 }

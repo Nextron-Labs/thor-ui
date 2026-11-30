@@ -55,6 +55,7 @@ try {
       width: Math.round(r.width),
       opacity: getComputedStyle(splash).opacity,
       background: getComputedStyle(splash).backgroundColor,
+      page: getComputedStyle(document.body).backgroundColor,
       covers: top === img || top === splash,
       hidden: splash.getAttribute('aria-hidden'),
       fade: getComputedStyle(splash).transitionProperty + ' ' + getComputedStyle(splash).transitionDuration,
@@ -66,7 +67,7 @@ try {
   check(first.loaded && first.naturalWidth === 928, `it is the logo video (${first.naturalWidth} px wide) and it has loaded`)
   check(first.offX < 2 && first.offY < 2, `it is in the middle of the window (off by ${first.offX.toFixed(1)} and ${first.offY.toFixed(1)} px, ${first.width} px wide)`)
   check(first.opacity === '1' && first.covers, 'it is fully visible and covers the application')
-  check(first.background === 'rgb(8, 15, 20)', 'on the background of the application, so the picture has no frame around it')
+  check(first.background === first.page && first.background !== 'rgba(0, 0, 0, 0)', `on the background of the application (${first.background}), so the picture has no frame around it`)
   check(first.app, 'the application is already loaded behind it')
   check(first.hidden === 'true', 'it is hidden from assistive technology (it only decorates)')
   check(first.fade === 'opacity 0.45s', `it fades out with the opacity (${first.fade})`)

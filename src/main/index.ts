@@ -352,7 +352,7 @@ async function createWindow() {
     minWidth: WINDOW_MIN.width,
     minHeight: WINDOW_MIN.height,
     show: !(devHooks && process.env.THORLAB_E2E_HIDDEN) && !smoke,
-    backgroundColor: '#080F14',
+    backgroundColor: '#1B1C1F',
     title: 'THOR UI',
     icon: windowIcon(),
     webPreferences: {

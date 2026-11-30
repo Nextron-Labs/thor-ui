@@ -44,12 +44,12 @@ const STATE: Record<RunState, { tone: string; icon: LucideIcon; spin?: boolean }
   Interrupted: { tone: 'warning', icon: Unplug }
 }
 
-/** Execution state of a scan (separate from findings and from scan issues). */
+/** Execution state of a scan (separate from findings and from scan issues): its icon in the state's colour and its name, without a box. */
 export function StateBadge({ state }: { state: RunState }) {
   // A state this version does not know (a record of a newer version) is shown as it is, not as a crash of the whole page.
   const s = STATE[state] ?? { tone: '', icon: CircleHelp }
   return (
-    <span className={`badge ${s.tone ? `badge--${s.tone}` : ''}`}>
+    <span className={`label ${s.tone ? `label--${s.tone}` : 'label--quiet'}`}>
       <Ic as={s.icon} size={14} className={s.spin ? 'spinner' : ''} />
       {state}
     </span>

@@ -140,11 +140,17 @@ function SignatureUpdate() {
   )
 }
 
-function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
+/** The sections of Settings, in their order on the page; the window's sidebar lists them under Settings (App.tsx). */
+export const SETTINGS_SECTIONS = ['Scanner', 'Results', 'Audit trail', 'Notifications', 'Performance', 'License', 'Advanced', 'About'] as const
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
+/** The id of a section's heading, which the sidebar scrolls to. */
+export const settingsSectionId = (title: string) => `s-${title}`
+
+function Section({ title, hint, children }: { title: SettingsSection; hint?: string; children: React.ReactNode }) {
   return (
-    <section className="section" aria-labelledby={`s-${title}`}>
+    <section className="section" aria-labelledby={settingsSectionId(title)} data-settings-section={title}>
       <div className="section__head">
-        <h2 className="h2" id={`s-${title}`}>
+        <h2 className="h2" id={settingsSectionId(title)}>
           {title}
         </h2>
         {hint && <p className="meta">{hint}</p>}

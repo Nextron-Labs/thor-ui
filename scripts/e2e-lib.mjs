@@ -181,7 +181,7 @@ export async function audit(page) {
     const bgOf = (el) => {
       const chain = []
       for (let e = el; e; e = e.parentElement) chain.unshift(e)
-      let bg = [8, 15, 20]
+      let bg = [27, 28, 31] // --bg, the content's grey
       for (const e of chain) {
         const c = parse(getComputedStyle(e).backgroundColor)
         if (c && c[3] > 0) bg = over(c, bg)
@@ -228,14 +228,18 @@ export async function audit(page) {
       const bc = parse(s.borderTopColor)
       if (!bc || bc[3] === 0 || parseFloat(s.borderTopWidth) === 0) continue
       const parentBg = bgOf(el.parentElement)
-      controls.push({ cls: el.className.toString().slice(0, 30), ratio: Math.round(ratio(over(bc, parentBg), parentBg) * 100) / 100 })
+      // A button with a fill of its own and a visible text label is identified by its label, as a chip is: its edge need not reach 3:1
+      // (WCAG 1.4.11). A field or a check box says where to type or tick only by its edge, and is held to 3:1.
+      const fill = parse(s.backgroundColor)
+      const labelled = el.classList.contains('btn') && fill !== null && fill[3] > 0 && el.textContent.trim() !== ''
+      controls.push({ cls: el.className.toString().slice(0, 30), ratio: Math.round(ratio(over(bc, parentBg), parentBg) * 100) / 100, labelled })
     }
     return { text, controls }
   })
 }
 export function summarizeAudit(name, a) {
   const failText = a.text.filter((x) => x.ratio < x.need)
-  const failCtl = a.controls.filter((x) => x.ratio < 3 && !/chip/.test(x.cls)) // unselected chips are grouped, labelled controls with a visible text label
+  const failCtl = a.controls.filter((x) => x.ratio < 3 && !/chip/.test(x.cls) && !x.labelled) // chips and filled buttons are labelled controls with a visible text label
   const min = Math.min(...a.text.map((x) => x.ratio))
   console.log(`[contrast] ${name}: ${a.text.length} text items, min ${min}; text failures ${failText.length}; control-border failures ${failCtl.length}`)
   for (const f of failText.slice(0, 8)) console.log('   text', JSON.stringify(f))

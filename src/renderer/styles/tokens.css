@@ -5,31 +5,43 @@
 :root {
   color-scheme: dark;
 
-  /* Surfaces */
-  --bg: #080f14;
-  --surface: #101d23;
-  --raised: #16282f;
-  --tint: #0b262d; /* selected / tinted */
-  --hover: rgba(247, 250, 250, 0.05);
-  --pressed: rgba(247, 250, 250, 0.09);
+  /*
+   * The greys have one hue and one role each, as in a desktop application (after THOR Lens #367):
+   *   --frame    the window's frame: toolbar, sidebar, status bar, and what floats above the window (dialogs, menus, drawers)
+   *   --bg       the content, where the work is
+   *   --inset    what is set into a surface: fields, code, the head of a list
+   *   --line     the line between two regions; a region is told from its neighbour by a line, not by a box of another grey
+   * --surface and --raised are the fill of a control (a button), lighter than every surface it sits on.
+   */
+  --frame: #25262b;
+  --bg: #1b1c1f;
+  --inset: #141517;
+  --surface: #25262b;
+  --raised: #2e3036;
+  --raised-hover: #383a41;
+  --tint: #223a3e; /* selected: the accent at 18 % over the content */
+  --hover: rgba(228, 229, 233, 0.05);
+  --pressed: rgba(228, 229, 233, 0.09);
 
-  /* Lines. --line is a quiet separator; --control-line is a component boundary (>= 3:1 on surfaces). */
-  --line: #1d313a;
-  --line-strong: #2b434e;
-  --control-line: #5a7581;
+  /* Lines. --line is the line between regions; --line-strong the edge of a button or a menu; --control-line the boundary of a
+     field or a check box, which says where to type or tick (>= 3:1 on every surface). */
+  --line: #33353b;
+  --line-strong: #454850;
+  --control-line: #7c7f88;
 
   /* Text */
-  --text: #f7fafa;
-  --text-2: #b6c6ce;
-  --text-3: #93a7b1;
+  --text: #e4e5e9;
+  --text-2: #b4b7bf;
+  --text-3: #9ea1aa;
 
-  /* Brand accent: primary actions, active navigation, selection, progress */
-  --accent: #13d1d6;
-  --accent-hover: #4be3e7;
-  --accent-press: #0fb5ba;
-  --accent-ink: #031519; /* text on filled accent */
-  --accent-bg: rgba(19, 209, 214, 0.14);
-  --accent-line: rgba(19, 209, 214, 0.45);
+  /* Accent: the main action of a view or a dialog, the active place in the navigation, selection, progress. A calmer cyan than
+     the brand's #13d1d6, of the same hue, so that it does not outshine the severity colours. */
+  --accent: #45c0c4;
+  --accent-hover: #5ed0d4;
+  --accent-press: #38a5a8;
+  --accent-ink: #041a1b; /* text on filled accent */
+  --accent-bg: rgba(69, 192, 196, 0.14);
+  --accent-line: rgba(69, 192, 196, 0.45);
 
   /* Keyboard focus is white so it never reads as the (cyan) active/selected state. */
   --focus: #ffffff;
@@ -47,8 +59,8 @@
   --success: #5fd38d;
   --success-bg: rgba(95, 211, 141, 0.14);
   --success-line: rgba(95, 211, 141, 0.45);
-  --neutral-bg: rgba(182, 198, 206, 0.1);
-  --neutral-line: rgba(182, 198, 206, 0.3);
+  --neutral-bg: rgba(180, 183, 191, 0.1);
+  --neutral-line: rgba(180, 183, 191, 0.3);
 
   /* A finding the reader marked relevant: a hue of its own, apart from the severity colours and the cyan of selection. */
   --mark: #c9a8ff;
@@ -72,9 +84,13 @@
 
   --h-control: 36px;
   --h-control-sm: 28px;
-  --h-header: 48px;
+  --h-header: 44px;
+  --h-status: 24px;
+  --w-sidebar: 180px;
 
   --font-body: 'Roboto', system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-head: 'Roboto Condensed', 'Roboto', system-ui, sans-serif;
+  /* Headings have the sizes and the face of a window's titles; the condensed face is kept for the brand. */
+  --font-head: 'Roboto', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-brand: 'Roboto Condensed', 'Roboto', system-ui, sans-serif;
   --font-mono: 'Roboto Mono', ui-monospace, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace;
 }
