@@ -1,0 +1,206 @@
+# Working with findings
+
+How to hide the noise, mark what matters, write notes, hand findings over, search across scans, and get notified.
+
+- [The findings table](#the-findings-table)
+- [Hiding noise and marking what matters](#hiding-noise-and-marking-what-matters)
+- [Analyst notes](#analyst-notes)
+- [Export handover](#export-handover)
+- [Search across scans](#search-across-scans)
+- [Desktop notifications](#desktop-notifications)
+
+## The findings table
+
+- Alerts, warnings and notices appear as THOR logs them, while the scan runs. No waiting for the HTML report, no `jq` on a JSONL file.
+- Filter by level and module, search, and sort by score.
+- The details of a finding show its reasons, its context and the raw JSON record.
+- A circled **!** after the message means THOR reported an issue for that finding, for example a log line it had to cut off. The tooltip and the top of the details say what it was.
+- Errors and warnings about the scan itself are not findings. They are on the **Scan issues** tab ([details](scanning.md#skipping-an-element-a-thread-is-stuck-on)).
+
+## Hiding noise and marking what matters
+
+A scan of a whole system reports findings nobody needs to look at twice (an administration tool that matches a rule, the same file in a dozen folders) among the ones that matter. Two decisions on the **Findings** tab take the first kind out of the way and keep the second in sight. Both are saved with the scan. Neither changes THOR's log or its reports.
+
+| | |
+| --- | --- |
+| ![Selected text offers Copy and Filter out](screenshots/35-triage-filter-out.png) | ![The message after Filter out](screenshots/36-triage-message.png) |
+| Select text in the list or in the details: Copy, or Filter out (a real scan of a Windows image) | The message says what was hidden, by level, and offers Undo and Review; it stays until it is closed |
+| ![Filters that hide findings, and a relevant finding](screenshots/37-triage-hidden-and-relevant.png) | ![The details of a relevant finding](screenshots/38-triage-details.png) |
+| Two filters hide 5,190 findings; the one finding marked relevant stays, first | THOR's level and score are tags, without an outline; the reasons, Relevant, Copy and Close are buttons |
+
+### Filter out
+
+Select text anywhere in the findings, in the list or in the details of one. A small menu appears beside it with **Copy** and **Filter out**. Filter out hides every finding of the scan that contains that text, now and as new ones arrive while the scan runs.
+
+**What counts as a match:**
+
+- Plain text, not case sensitive, at least three characters. A shorter one is found in far too many findings.
+- It is looked for where the search box looks: the path, name and folder of the object, THOR's message, the module, the rule names and the texts of the reasons, the first strings THOR matched, the line of a log finding, and the hashes of the file.
+- In hashes only from 8 characters on: a few characters of a hash are found in half of all hashes by chance.
+- Not THOR's score or level. Selecting the score, the level or the number of reasons offers nothing.
+- A selection over several lines of a row, or on both sides of the "…" of a shortened path, becomes several parts. A finding is hidden when it contains all of them.
+- Only the text of a finding offers Filter out. The labels and headings of the details do not.
+- In a finished scan, a text that no finding contains is not kept (it would hide nothing). While a scan runs it is, for the findings still to come.
+
+**A filter can hide more than you expect.** A finding is hidden when the text is in *any* of its reasons, also when another rule is its main reason. In the scan above, hiding the rule "WinSxS Executable File Creation By Non-System Process" also took 8 Warnings of a malware persistence rule with it. That is why:
+
+- the message gives the levels;
+- every filter can show what it hides (the eye in the list of filters). The list then holds exactly the findings that contain its text, sorted and searchable like any other, and marking one of them relevant brings it back.
+
+**The message after Filter out:**
+
+- It says what happened, by level ("Hid 4,126 findings (14 Warnings, 4,112 Notices) that contain …"), with **Undo**, **Review** and, while the list of filters is closed, **Show filters**.
+- A message with buttons stays until it is closed or the next message takes its place, so Undo can be reached however long the reading takes, also with the keyboard.
+- A message without buttons goes by itself: after four seconds, a warning after ten.
+- When it is closed with its X, the **Hidden** button lights up and rings for a moment: that is where the filters are. Undo and Review do not ring, because nothing is left to point at.
+- While a scan runs, an Alert or a Warning that arrives and that a filter hides at once is said in a banner above the list (*A filter hid 1 Alert that arrived since it was set*), with **Review**. It stays until it is looked at or put away.
+
+### The Hidden button
+
+The **Hidden** button in the filter bar says how many findings the text filters hide, as the chips beside it count findings.
+
+- With a filter set it is amber, and the count beside the list reads "4,644 of 9,834 shown".
+- It opens the list of filters. Each filter shows what it hides by level in words ("7 Warnings, 7 Notices"), the eye, and an X that removes it.
+- A field in that list takes a typed or pasted text. That is also how to set a filter without the pointer.
+- **Remove all** (it asks first) and **Undo** are there too.
+- Removing a filter lists its findings again, unless another filter hides them.
+
+### Relevant
+
+**Marking.** The star at the start of a row (it shows where the pointer is; **M** does the same on the active row) and the **Mark relevant** button in the details mark a finding as relevant, and take the mark off again. The button then reads **Relevant** and is filled violet.
+
+**How relevant findings are shown:**
+
+- They are listed first whatever the sort, with a violet bar and tint, and a line under the last of them. Among themselves they follow the sort, and so do the others.
+- The **Relevant** chip in the filter bar lists only these.
+- The mark is your own information and is shown as such: THOR's score and level stay as THOR gave them, and the details say so.
+- In the header of the details, THOR's level and score are tags (filled, no outline, nothing to click). What you can do (the reasons, **Mark relevant**, Copy, Close) are buttons with an outline.
+
+**A mark does not move its row at once.** The row stays where it is, with its star, until the list is sorted, filtered, searched or refreshed. Then the relevant findings come first. So the row under the cursor is still the one that was marked, and **M** again takes the mark off it. A key held down, or a double click on a star, counts once.
+
+**Reset view** in the filter bar clears the search, the level, the module and the chips. The text filters stay.
+
+### How the decisions work together
+
+- **A filter never hides a relevant finding.** Marking is a decision about that finding, a filter one about a text, and the finding you singled out should not disappear behind a broad text.
+  - A relevant finding that a filter would otherwise hide carries a small crossed eye, and the list of filters says how many there are.
+  - Take the mark off and the filter hides it once the list is sorted, filtered or refreshed.
+- **The search, the level and the module filters still apply to relevant findings:** they are what you are looking through right now.
+- **A running scan keeps its findings in place while you read.** New ones are offered. **Show new findings** keeps the row you were looking at where it was, wherever the new ones sort in. The filters and the marks apply to the new findings and to those already there.
+- **Coming back finds the list as you left it** (after another scan, Settings, another tab), while THOR UI runs: the level, module, search, chips, sort, the open finding, and where the list was scrolled to.
+
+**Keyboard:**
+
+- The arrow keys move, **Enter** opens the details, **M** marks relevant, **Esc** closes the details (a line under the list says so).
+- Beside the list, the keyboard stays in the list. Which finding is open is said to a screen reader.
+- **Esc** in a field of the details (Search reasons, the note) leaves the field first.
+
+### Text from the evidence is shown as it is stored
+
+Characters that are invisible or that change the reading direction are shown as marks:
+
+- A file named `invoice` + RLO + `fdp.exe`, which other programs show as "invoiceexe.pdf", is listed as **invoice⟨RLO⟩fdp.exe**, with a ¶ before its name and a note in its details.
+- Control characters are ⟨NUL⟩, ⟨ESC⟩ and so on, zero-width ones ⟨ZWSP⟩, and others ⟨U+XXXX⟩. Each mark says what it is in its tooltip.
+- The search, Filter out and the handover use the same marks, so what is shown can be searched for.
+- The raw record shows JSON escapes (`\u202e`). Copy copies the text as it is stored.
+
+### Saved with the scan
+
+The decisions are in `triage.json` in the scan's folder, next to `run.json`:
+
+- the texts of the filters;
+- for every relevant finding: its identity, the time it was marked, and a line about it (name, path, level, score, module), so the file can be read without the log.
+
+```json
+{
+  "version": 1,
+  "scan": "31fa5039",
+  "updatedAt": "2026-10-16T08:40:12.000Z",
+  "filters": [{ "id": "f4d1c9a07b", "text": "WinSCP - Potential Exfiltration Tool IOC", "createdAt": "2026-10-16T08:31:02.000Z" }],
+  "relevant": [
+    {
+      "key": "qk2T0b7e9ZyH1XcV3Lw8mA",
+      "at": "2026-10-16T08:39:55.000Z",
+      "ref": { "time": "2026-10-14T00:41:07.512+02:00", "severity": "Warning", "score": 77, "module": "Filescan", "message": "Suspicious file found", "name": "WerFault.exe", "path": "C:\\Windows\\WinSxS\\amd64_..." }
+    }
+  ]
+}
+```
+
+**Identity.** A finding's identity is a hash of its record in THOR's log, not its place in the list. It does not change with sorting, filtering or what has been loaded, nor when the log is read in another order. A mark whose finding is not in the log is kept and counted, never moved to another finding.
+
+**Safe writing:**
+
+- The file is written whole and replaced in one step.
+- If it cannot be used (damaged, too large, or written by a newer version), it is kept as `triage.json.unreadable`, and the list of filters says so.
+- If it is there and cannot even be read (no permission, locked for a moment by another program), nothing is written over it. What you decide holds until the app is closed, and the list of filters says that it is not saved.
+- When the decisions cannot be saved (a read-only folder or share, a full disk), a banner above the list says so for as long as it is so, with **Try again**. The marks and filters hold until the app is closed.
+
+Copy the scan's folder and the decisions come with it.
+
+**Speed.** Everything is done in the main process, over every finding of the scan, not over the rows on screen. A filter looks at each finding once when it is set (a million synthetic findings: 0.4 s) and once more for every finding that arrives. Marking or removing something does not sort the scan again.
+
+## Analyst notes
+
+A finding's **Analyst note** tab saves a plain-text note with the scan, apart from THOR's assessment, in `analyst-notes.json`.
+
+- Notes save after typing stops, on leaving the field, with **Save note**, when the finding is closed, and when the window closes.
+- Whenever the text differs from the saved note, the editor says **Not saved**, with **Try again**. The text is kept while the app runs, also after the finding is closed, and a banner above the list says when a note could not be saved, with a way to open it.
+- The record identity is checked before saving, so a changed log cannot attach a note to a different finding.
+- A notes file that cannot be read is never written over. A damaged one is kept as `analyst-notes.json.unreadable`. An entry that cannot be used is left in the file as it is.
+- A row with a note carries a note mark, and the **With notes** chip lists only those.
+
+## Export handover
+
+**Export handover** exports every finding marked relevant, whatever the current search or filters, as a standalone HTML report or as JSON data.
+
+**What is in it:**
+
+- the complete THOR records (all reasons and hashes), the notes, the configuration, the versions and the scan issues;
+- optionally, the findings that have a note but are not marked relevant (the dialog says how many).
+
+It is a snapshot of selected findings, not the full report or a complete inventory of unread files. Exports are limited to 5,000 selected findings and 64 MB of source records.
+
+**When marks or notes were not saved, or not read,** the export still works. The dialog says so before, and the report says so in a section of its own.
+
+**Safety:**
+
+- The save dialog chooses the destination. Evidence directories and the scan's own files are protected from being overwritten by accident. An export into an evidence directory is refused, also when the destination is reached through a link or spelled in another case.
+- After the export, *Show in folder* opens the folder with the file selected.
+- The HTML treats all evidence and analyst content as text, and loads no scripts or external resources.
+
+## Search across scans
+
+**Search** looks across the findings already loaded in THOR UI.
+
+**What it searches:** paths, rule names (including later reasons), messages and file hashes.
+
+- Words are combined with AND and ignore case. Matching inside hashes needs at least eight characters.
+- Limit the search by severity or to selected scans, and optionally include archived scans.
+- Findings hidden by triage filters are included by default and labelled. Findings marked relevant stay visible when hidden findings are left out.
+
+**Results:**
+
+- Each result names its scan, even when several scans have the same host name. A result found only in a file hash names that hash.
+- Each link opens the original finding and checks its record identity. The scan's list opens scrolled to that finding, with the cursor on it.
+- The first 5,000 matches are shown with pagination, newest scans first, and a notice when more match.
+- Results are a snapshot: search again for new findings or changed triage decisions. Returning to Search keeps the query and results while the app runs.
+
+**Also:** the scans to choose from say when each was made, and with many of them a filter narrows the list. A scan deleted after it was chosen leaves the choice. Searches use the in-memory index of findings, not clean files in audit trails or a separate database.
+
+## Desktop notifications
+
+Turn them on in **Settings → Notifications**, then save the settings.
+
+**What can notify you:** a scan completed or failed, an evidence source problem, low space on the result disk, a number of findings at or above a level, and workflow runs that need a decision, fail or end.
+
+- Notifications are silent, name the scan (or the workflow), and open it when clicked.
+- Host names are opt-in. Evidence paths, note text and finding content are never included.
+- Restoring old scans does not replay notifications.
+- A source problem alerts once per incident. Low disk space alerts once until space recovers. Disk checks run every 30 seconds while scans are active.
+
+**Test notification** asks the operating system to show a test, even before the settings are saved.
+
+- The application must stay open. OS permissions and Do Not Disturb still apply.
+- Windows ZIP builds may need a Start menu shortcut registered with the application's AppUserModelID. The application does not install one, and does not claim delivery when the OS does not confirm it.
+- The last notification the system refused is named under Notifications.
