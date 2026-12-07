@@ -51,19 +51,23 @@ THOR scans folders, so mount the disk image first. Mount it **read-only**: nothi
 **macOS** (raw images: `.raw`, `.dd`, `.img`), as in the video:
 
 ```bash
-shasum -a 256 windows-disk0.raw          # optional: compare with the hash of the acquisition
+# optional: compare with the hash of the acquisition
+shasum -a 256 windows-disk0.raw
+# lists the partitions of the image
 diskutil image attach --readOnly --noMount windows-disk0.raw
 mkdir -p /Users/Shared/WINWKS1-C
 diskutil mount readOnly -mountPoint /Users/Shared/WINWKS1-C /dev/disk5s3
 ```
 
-`attach` lists the partitions of the image. Use the one you need in the `mount` line: on a Windows disk, C: is usually the large *Microsoft Basic Data* partition. On a macOS version without `diskutil image`, `hdiutil attach -readonly -nobrowse -imagekey diskimage-class=CRawDiskImage windows-disk0.raw` mounts every volume of the image read-only under `/Volumes`.
+Use the partition you need in the `mount` line: on a Windows disk, C: is usually the large *Microsoft Basic Data* partition. On a macOS version without `diskutil image`, `hdiutil attach -readonly -nobrowse -imagekey diskimage-class=CRawDiskImage windows-disk0.raw` mounts every volume of the image read-only under `/Volumes`.
 
 **Linux** (raw images; needs root):
 
 ```bash
-sudo losetup --find --show --read-only --partscan windows-disk0.raw   # prints the device, e.g. /dev/loop0
-lsblk -o NAME,SIZE,FSTYPE,LABEL /dev/loop0                           # find the partition, e.g. loop0p3
+# prints the device, for example /dev/loop0
+sudo losetup --find --show --read-only --partscan windows-disk0.raw
+# lists its partitions: on a Windows disk, C: is usually the largest NTFS one
+lsblk -o NAME,SIZE,FSTYPE,LABEL /dev/loop0
 sudo mkdir -p /mnt/WINWKS1-C
 sudo mount -o ro,noexec,nodev,nosuid /dev/loop0p3 /mnt/WINWKS1-C
 ```
@@ -91,19 +95,30 @@ Open **New scan** and fill in:
 | --- | --- | --- |
 | Source host name or evidence label | `WINWKS1` | the host name in THOR's results |
 | Evidence directory | `/Users/Shared/WINWKS1-C` (Windows: `E:\`) | the mount point, the folder THOR scans |
-| Original location: click *Add original location*, keep the mount point, enter `C:\` | `C:\` | findings show `C:\Windows\…` instead of the mount path |
+| Original location | `C:\` | click *Add original location*, keep or choose the mount point, and enter `C:\`. Findings then show `C:\Windows\…` instead of the mount path |
 
 Click **Start scan**. Findings, progress and the Activity tab fill in while it runs. To scan only part of the drive, add several evidence directories inside the mount point (`…/Users`, `…/Windows/Temp`). The original location stays on the mount point.
 
 ### 3. Release the image
 
+When the scan has finished:
+
+**macOS**
+
 ```bash
-diskutil eject /dev/disk5                                    # macOS
-sudo umount /mnt/WINWKS1-C && sudo losetup -d /dev/loop0     # Linux
+diskutil eject /dev/disk5
 ```
 
+**Linux**
+
+```bash
+sudo umount /mnt/WINWKS1-C && sudo losetup -d /dev/loop0
+```
+
+**Windows**
+
 ```powershell
-Dismount-DiskImage -ImagePath 'D:\Cases\WINWKS1.vhdx'        # Windows
+Dismount-DiskImage -ImagePath 'D:\Cases\WINWKS1.vhdx'
 ```
 
 > [!TIP]
