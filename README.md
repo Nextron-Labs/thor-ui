@@ -46,20 +46,9 @@ A five-minute tour (no sound): a Windows 11 disk image is mounted read-only and 
 
 THOR scans folders, so mount the disk image first. Mount it **read-only**: nothing should write to the evidence.
 
+Before you mount it, you can compare the image with the hash of the acquisition: `sha256sum` (Linux), `Get-FileHash` (Windows), `shasum -a 256` (macOS).
+
 ### 1. Mount the image read-only
-
-**macOS** (raw images: `.raw`, `.dd`, `.img`), as in the video:
-
-```bash
-# optional: compare with the hash of the acquisition
-shasum -a 256 windows-disk0.raw
-# lists the partitions of the image
-diskutil image attach --readOnly --noMount windows-disk0.raw
-mkdir -p /Users/Shared/WINWKS1-C
-diskutil mount readOnly -mountPoint /Users/Shared/WINWKS1-C /dev/disk5s3
-```
-
-Use the partition you need in the `mount` line: on a Windows disk, C: is usually the large *Microsoft Basic Data* partition. On a macOS version without `diskutil image`, `hdiutil attach -readonly -nobrowse -imagekey diskimage-class=CRawDiskImage windows-disk0.raw` mounts every volume of the image read-only under `/Volumes`.
 
 **Linux** (raw images; needs root):
 
@@ -87,6 +76,19 @@ Get-Partition -DiskNumber $disk.Number | Format-Table PartitionNumber, DriveLett
 - A partition without a drive letter gets one with `Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber <n> -AssignDriveLetter`.
 - Raw images, E01 and VMDK need a tool such as Arsenal Image Mounter. Mount them read-only.
 
+**macOS** (raw images: `.raw`, `.dd`, `.img`), as in the video:
+
+```bash
+# optional: compare with the hash of the acquisition
+shasum -a 256 windows-disk0.raw
+# lists the partitions of the image
+diskutil image attach --readOnly --noMount windows-disk0.raw
+mkdir -p /Users/Shared/WINWKS1-C
+diskutil mount readOnly -mountPoint /Users/Shared/WINWKS1-C /dev/disk5s3
+```
+
+Use the partition you need in the `mount` line: on a Windows disk, C: is usually the large *Microsoft Basic Data* partition. On a macOS version without `diskutil image`, `hdiutil attach -readonly -nobrowse -imagekey diskimage-class=CRawDiskImage windows-disk0.raw` mounts every volume of the image read-only under `/Volumes`.
+
 ### 2. Start the scan
 
 Open **New scan** and fill in:
@@ -94,7 +96,7 @@ Open **New scan** and fill in:
 | Field | Example | What it does |
 | --- | --- | --- |
 | Source host name or evidence label | `WINWKS1` | the host name in THOR's results |
-| Evidence directory | `/Users/Shared/WINWKS1-C` (Windows: `E:\`) | the mount point, the folder THOR scans |
+| Evidence directory | `/mnt/WINWKS1-C` (Windows: `E:\`, macOS: `/Users/Shared/WINWKS1-C`) | the mount point, the folder THOR scans |
 | Original location | `C:\` | click *Add original location*, keep or choose the mount point, and enter `C:\`. Findings then show `C:\Windows\…` instead of the mount path |
 
 Click **Start scan**. Findings, progress and the Activity tab fill in while it runs. To scan only part of the drive, add several evidence directories inside the mount point (`…/Users`, `…/Windows/Temp`). The original location stays on the mount point.
@@ -102,12 +104,6 @@ Click **Start scan**. Findings, progress and the Activity tab fill in while it r
 ### 3. Release the image
 
 When the scan has finished:
-
-**macOS**
-
-```bash
-diskutil eject /dev/disk5
-```
 
 **Linux**
 
@@ -119,6 +115,12 @@ sudo umount /mnt/WINWKS1-C && sudo losetup -d /dev/loop0
 
 ```powershell
 Dismount-DiskImage -ImagePath 'D:\Cases\WINWKS1.vhdx'
+```
+
+**macOS**
+
+```bash
+diskutil eject /dev/disk5
 ```
 
 > [!TIP]
