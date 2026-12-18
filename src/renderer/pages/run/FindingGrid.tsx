@@ -120,9 +120,12 @@ const Row = memo(function Row({ row, index, selected, active, lastRelevant, onCl
               <Ic as={StickyNote} size={14} aria-label="Has an analyst note" />
             </span>
           )}
-          {!!relevant?.excludedBy && (
-            <span className="flag flag--kept" title={`It contains the text of ${hidingFilters(relevant.excludedBy)}. It stays visible because it is relevant.`}>
-              <Ic as={EyeOff} size={14} aria-label="A filter would hide it, but it is relevant" />
+          {(!!relevant?.excludedBy || relevant?.rulesOff) && (
+            <span
+              className="flag flag--kept"
+              title={`${relevant.excludedBy ? `It contains the text of ${hidingFilters(relevant.excludedBy)}. ` : ''}${relevant.rulesOff ? 'The matches of every rule that matched it are hidden. ' : ''}It stays visible because it is relevant.`}
+            >
+              <Ic as={EyeOff} size={14} aria-label={relevant.excludedBy ? 'A filter would hide it, but it is relevant' : 'The matches of its rules are hidden, but it is relevant'} />
             </span>
           )}
         </div>

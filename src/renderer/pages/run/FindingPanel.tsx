@@ -203,10 +203,12 @@ interface Props {
   onClose(): void
   /** Marks the finding relevant (true) or takes the mark off (false). The key is the finding's identity as the panel read it. */
   onRelevant(on: boolean, key?: string): void
+  /** The rule behind a reason (its key): list its findings, deactivate it, or activate it again. */
+  onRule?(key: string, action: 'show' | 'off' | 'on'): void
   style?: React.CSSProperties
 }
 
-export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRelevant, style }: Props) {
+export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRelevant, onRule, style }: Props) {
   const d = useAsync(() => window.lab.finding(runId, seq), [runId, seq, rev])
   const detail = d.data && d.data.row.seq === seq ? d.data : undefined
   const ref = useRef<HTMLElement>(null)
@@ -345,6 +347,7 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
                 {row.severity}
                 {row.score !== undefined ? `, score ${row.score}` : ''}) is unchanged.
                 {!!row.relevant.excludedBy && ` It contains the text of ${hidingFilters(row.relevant.excludedBy)} and stays visible because it is relevant.`}
+                {row.relevant.rulesOff && ' The matches of every rule that matched it are hidden; it stays visible because it is relevant.'}
               </span>
             </p>
           )}
@@ -354,6 +357,12 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
               <span>
                 {detail.hiddenBy === 1 ? 'A filter hides' : `${detail.hiddenBy} filters hide`} this finding in the normal list (you can still read it here). Mark it relevant to keep it in the list.
               </span>
+            </p>
+          )}
+          {detail?.hiddenByRules && (
+            <p className="dpanel__note dpanel__note--hidden">
+              <Ic as={EyeOff} size={14} />
+              <span>The matches of every rule that matched this finding are hidden, so it is not in the normal list (you can still read it here). Show the matches of one of them under Reasons, or mark it relevant to keep it in the list.</span>
             </p>
           )}
           {d.error && <p className="status status--err">{d.error}</p>}
@@ -385,7 +394,7 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
           ) : tab === 'object' ? (
             <ObjectTab d={detail} />
           ) : tab === 'reasons' ? (
-            <ReasonsList runId={runId} seq={seq} total={detail.row.reasonCount} />
+            <ReasonsList runId={runId} seq={seq} total={detail.row.reasonCount} rev={rev} onRule={onRule} />
           ) : tab === 'notes' ? (
             <NoteEditor key={`${runId}:${seq}`} runId={runId} seq={seq} />
           ) : tab === 'context' ? (

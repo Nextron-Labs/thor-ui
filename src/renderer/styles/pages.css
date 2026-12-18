@@ -1385,7 +1385,9 @@ a.statusbar__item:focus-visible {
   flex: 1 1 100%;
   margin: 0;
 }
-.xpanel__head > .btn {
+.xpanel__tools {
+  display: flex;
+  gap: var(--s-2);
   margin-left: auto;
 }
 .xpanel__empty,
@@ -1597,6 +1599,92 @@ a.statusbar__item:focus-visible {
 .source-health .break-anywhere { overflow-wrap: anywhere; min-width: 0; }
 .analyst-note { width: 100%; resize: vertical; min-height: 160px; }
 .note-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-3); margin-top: var(--s-3); }
+/* Filter sets: export and the preview of an import. Everything from a file is text. */
+.dialog--filterset {
+  width: min(620px, 94vw);
+  max-height: 90vh;
+  overflow-y: auto;
+}
+.fset-form {
+  display: grid;
+  gap: var(--s-3);
+}
+.fset-form p {
+  margin: 0;
+}
+.fset-source {
+  display: grid;
+  gap: var(--s-1);
+}
+.fset-file {
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.fset-desc {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.fset-effect strong {
+  color: var(--text);
+}
+.fset-list {
+  display: grid;
+  gap: var(--s-1);
+}
+.fset-list__head {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.fset-list ul,
+.fset-existing ul {
+  display: grid;
+  gap: 2px;
+  max-height: 220px;
+  margin: 0;
+  padding: var(--s-1);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  list-style: none;
+}
+.fset-list li,
+.fset-existing li {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 26px;
+  padding: 0 var(--s-2);
+  border-radius: var(--r-1);
+}
+.fset-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fset-text code {
+  font: 13px/20px var(--font-mono);
+  color: var(--text);
+}
+/* A filter that would take Warnings or Alerts with it: to be looked at before it is imported. */
+.fset-list li[data-serious] {
+  background: var(--warning-bg);
+}
+.fset-list li[data-serious] .xchip__n {
+  background: none;
+  color: var(--warning);
+  font-weight: 600;
+}
+.fset-existing summary {
+  cursor: default;
+  color: var(--text-2);
+}
+.fset-existing ul {
+  margin-top: var(--s-1);
+}
 .handover-form { display: grid; gap: var(--s-3); }
 .handover-form p { margin: 0; }
 .handover-format { display: grid; gap: var(--s-1); }
@@ -2520,4 +2608,244 @@ a.statusbar__item:focus-visible {
   border: 1px solid var(--line);
   border-radius: var(--r-2);
   padding: 0 var(--s-2);
+}
+
+/* ---------- Matching rules ---------- */
+.rules {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--s-6);
+}
+.rules__intro {
+  flex: none;
+  margin: 0 0 var(--s-2);
+}
+.rules__scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+.rtable th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+  border-bottom-color: var(--line-strong);
+}
+.rtable th:first-child,
+.rtable td:first-child {
+  padding-left: var(--s-6);
+}
+.rtable th:last-child,
+.rtable td:last-child {
+  padding-right: var(--s-6);
+}
+.rtable td {
+  padding-top: var(--s-2);
+  padding-bottom: var(--s-2);
+}
+.rtable .right {
+  text-align: right;
+}
+.rtable th.right .sorthead {
+  width: 100%;
+}
+.rtable__num {
+  width: 76px;
+}
+.rtable__sev {
+  width: 84px;
+}
+.rtable__alone {
+  width: 88px;
+}
+/* Room for "Show matches", the wider of the two words, with the padding of the last cell. */
+.rtable__act {
+  width: 176px;
+}
+.rtable tbody tr {
+  cursor: default;
+}
+/* Measured on the list, not the window: the details of a rule beside it take 480 px. Narrow, the score goes first (the details show it),
+   then the words on the row buttons (their names stay for screen readers), and the counts move closer, so the rule name keeps its room. */
+.rules__scroll {
+  container: rules / inline-size;
+}
+@container rules (max-width: 1000px) {
+  .rtable .rtable__score {
+    display: none;
+  }
+  .rtable__actlabel {
+    display: none;
+  }
+  .rtable__act {
+    width: 56px;
+  }
+  .rtable__num,
+  .rtable__sev {
+    width: 72px;
+  }
+  .rtable__alone {
+    width: 80px;
+  }
+}
+.rtable tbody tr[aria-selected='true'] {
+  background: var(--tint);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.rtable tbody tr[data-off] td:not(:last-child) {
+  color: var(--text-3);
+}
+.rtable tbody tr[data-off] .sevcount {
+  opacity: 0.55;
+}
+.rname {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+/* A long name wraps to a second line rather than losing its end, which is often the part that tells two rules apart (_Jun21_1, _Jun21_2). */
+.rname__name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.rname__kind {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+.rname__off,
+.reason__off {
+  gap: 4px;
+  color: var(--warning);
+}
+.rpanel {
+  width: 480px;
+}
+.rpanel .dpanel__title {
+  font: 600 14px/20px var(--font-mono);
+}
+.rpanel__text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.rpanel__effect,
+.rpanel__fp {
+  margin: var(--s-2) 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rpanel__effect strong {
+  color: var(--text);
+}
+.rpanel__label {
+  margin: var(--s-3) 0 0;
+}
+.rpanel__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+.rpanel__list li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line);
+}
+.rpanel__place {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.rpanel__rule {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  overflow-wrap: anywhere;
+}
+.rpanel__rule .mono {
+  font-size: 12px;
+}
+.rpanel__n {
+  flex: none;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.rpanel .dsection > .h2 {
+  margin-top: 0;
+}
+/* The rule whose findings the list shows: a chip with its name and an X, beside the level chips. */
+.chip--rule {
+  background: var(--tint);
+  border-color: var(--accent-line);
+  color: var(--text);
+  max-width: 340px;
+  padding-right: 2px;
+}
+.chip--rule__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.chip__x {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-1);
+  background: none;
+  color: var(--text-2);
+}
+.chip__x:hover {
+  background: var(--raised-hover);
+  color: var(--text);
+}
+.xpanel__subtitle {
+  margin: var(--s-3) 0 var(--s-2);
+  font: 500 12px/16px var(--font-body);
+  color: var(--text-2);
+}
+.xchip__kind {
+  margin-left: var(--s-2);
+  color: var(--text-3);
+  font-size: 12px;
+}
+.reason__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+  margin: var(--s-1) 0 0 calc(-1 * var(--s-2));
 }

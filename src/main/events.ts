@@ -1,4 +1,5 @@
 import { issueNotes } from '../shared/findingIssues'
+import { ruleOf } from '../shared/rules'
 import { foldText } from '../shared/triage'
 import type { FindingRow, IssueRow, Severity } from '../shared/types'
 
@@ -11,7 +12,7 @@ export interface RunVersions {
 
 export type ClassifiedEvent =
   /** `unknownLevel`: the level THOR gave is not one this version knows; the finding is listed as an Alert so it is not overlooked. */
-  | { kind: 'finding'; row: Omit<FindingRow, 'seq'>; searchText: string; hashText: string; unknownLevel?: string }
+  | { kind: 'finding'; row: Omit<FindingRow, 'seq'>; searchText: string; hashText: string; unknownLevel?: string; rules: FindingRules }
   | { kind: 'issue'; row: Omit<IssueRow, 'seq'> }
   | { kind: 'infoAssessment' }
   | { kind: 'info'; message: string; module: string; fields?: Record<string, unknown>; versions?: RunVersions }
@@ -91,6 +92,38 @@ function matchedOf(reason: any, budget: number): string {
   return found.length > 0 ? `\n${found.join('\n')}`.slice(0, Math.max(0, budget)) : ''
 }
 
+/** A rule that matched a finding, as one of its reasons names it (see shared/rules.ts). `reason` is read only for a rule the scan has not had yet. */
+export interface RuleHit {
+  name: string
+  kind: string
+  score?: number
+  reason: unknown
+}
+
+/**
+ * The rules of a finding. `whole` says that THOR logged every reason it counted and that each names a rule: only then can the rules decide
+ * that a finding is hidden (a reason that is not known may be one of a rule that is on).
+ */
+export interface FindingRules {
+  hits: RuleHit[]
+  whole: boolean
+}
+
+function rulesOf(reasons: any[], count: number): FindingRules {
+  const hits: RuleHit[] = []
+  let whole = reasons.length >= count
+  for (const r of reasons) {
+    const id = ruleOf(r)
+    if (!id) {
+      whole = false
+      continue
+    }
+    const score = r?.signature?.score
+    hits.push({ ...id, ...(typeof score === 'number' && Number.isFinite(score) ? { score } : {}), reason: r })
+  }
+  return { hits, whole }
+}
+
 /** The reason with the highest score is the most useful single hint; THOR's order is otherwise kept. */
 function topReason(reasons: any[]): { rule?: string; summary?: string } {
   let best: any
@@ -141,10 +174,12 @@ export function classify(obj: any): ClassifiedEvent {
       .join('\n')
       .toLowerCase()
     const hashText = hashesOf(obj.subject).map(foldText).join('\n').toLowerCase()
+    const reasonCount = typeof obj.reason_count === 'number' ? obj.reason_count : reasons.length
     return {
       kind: 'finding',
       searchText,
       hashText,
+      rules: rulesOf(reasons, reasonCount),
       ...(unknownLevel ? { unknownLevel } : {}),
       row: {
         severity: (unknownLevel ? 'Alert' : level) as Severity,
@@ -153,7 +188,7 @@ export function classify(obj: any): ClassifiedEvent {
         message,
         time,
         ...subject,
-        reasonCount: typeof obj.reason_count === 'number' ? obj.reason_count : reasons.length,
+        reasonCount,
         topRule: top.rule,
         topSummary: top.summary,
         hasIssues: Array.isArray(obj.issues) && obj.issues.length > 0,

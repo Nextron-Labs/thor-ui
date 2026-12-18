@@ -244,7 +244,7 @@ function Shell({ covered }: { covered: boolean }) {
           {route.name === 'new' && <NewScanPage />}
           {route.name === 'search' && <SearchPage />}
           {route.name === 'settings' && <SettingsPage />}
-          {route.name === 'run' && <RunPage key={route.id} id={route.id} tab={route.tab} finding={route.finding} findingKey={route.findingKey} />}
+          {route.name === 'run' && <RunPage key={route.id} id={route.id} tab={route.tab} finding={route.finding} findingKey={route.findingKey} rule={route.rule} />}
         </ErrorBoundary>
         )}
       </main>
