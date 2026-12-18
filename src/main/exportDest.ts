@@ -4,13 +4,23 @@ import path from 'node:path'
 import type { RunConfig } from '../shared/types'
 import { isInside } from './pathmap'
 
-/** The path as the volume has it (links followed, its own spelling of the names); the path itself when it is not there. */
+/**
+ * The path as the volume has it: links followed, and its own spelling of the names (native: also the case the volume uses and, on
+ * Windows, the long names of short 8.3 ones such as RUNNER~1). A part that is not there yet is added to the real path of the deepest
+ * folder that is, so that a new folder behind a link, or under a short name, is still compared as the place it will be.
+ */
 export const realPath = (p: string): string => {
-  try {
-    // native: also the spelling the volume has, so that a path typed in another case is the same path.
-    return fs.realpathSync.native(p)
-  } catch {
-    return p
+  const missing: string[] = []
+  let at = p
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(at), ...missing)
+    } catch {
+      const up = path.dirname(at)
+      if (up === at) return p
+      missing.unshift(path.basename(at))
+      at = up
+    }
   }
 }
 

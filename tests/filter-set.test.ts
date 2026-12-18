@@ -394,6 +394,9 @@ describe('where an export may be written', () => {
     expect(exportDestinationProblem(path.join(evidence, 'x.thor-filters.json'), [scan], opts)).toBe('not in evidence')
     expect(exportDestinationProblem(path.join(evidence, 'deep', 'x.json'), [scan], opts)).toBe('not in evidence')
     expect(exportDestinationProblem(path.join(link, 'x.thor-filters.json'), [scan], opts)).toBe('not in evidence')
+    // A folder that is not there yet, behind a link (or, on Windows, under a short 8.3 name such as RUNNER~1): the part that is there
+    // is resolved, and the rest is added to it.
+    expect(exportDestinationProblem(path.join(link, 'deep', 'x.json'), [scan], opts)).toBe('not in evidence')
     if (process.platform === 'darwin') expect(exportDestinationProblem(path.join(evidence.toUpperCase(), 'x.json'), [scan], opts)).toBe('not in evidence')
   })
 
