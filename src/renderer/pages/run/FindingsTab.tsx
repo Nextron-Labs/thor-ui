@@ -1164,7 +1164,7 @@ export function FindingsTab({ run, initialFinding, initialKey, initialRule }: { 
         </ConfirmDialog>
       )}
       <p className="meta fkeys" id="fgrid-keys" data-noselmenu>
-        In the list: <kbd>↑</kbd> <kbd>↓</kbd> move (open details move along), <kbd>Enter</kbd> opens the details, <kbd>M</kbd> marks relevant (or takes the mark off), <kbd>Esc</kbd> closes the details. Select text to copy it or filter it out.
+        In the list: <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Enter</kbd> opens the details, <kbd>M</kbd> marks relevant (or takes the mark off), <kbd>Esc</kbd> closes the details. Select text to copy it or filter it out.
       </p>
       <SelectionMenu scope={sectionRef} onFilterOut={(text) => void filterOut(text)} />
       <span className="sr-only" role="status">
