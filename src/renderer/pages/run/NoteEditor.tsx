@@ -122,8 +122,10 @@ function Editor({ runId, seq, initial }: { runId: string; seq: number; initial: 
   )
 }
 
-export function NoteEditor({ runId, seq }: { runId: string; seq: number }) {
-  const state = useAsync(() => window.lab.note(runId, seq), [runId, seq])
-  if (state.error) return <p role="alert" className="status--err">{state.error}</p>
-  return state.data ? <Editor key={state.data.key} runId={runId} seq={seq} initial={state.data} /> : <p className="muted">Loading note…</p>
+/** `loaded`: the note, read already by the details together with the finding (see FindingPanel), so that the tab changes in one step. */
+export function NoteEditor({ runId, seq, loaded }: { runId: string; seq: number; loaded?: NoteState }) {
+  const state = useAsync(loaded ? null : () => window.lab.note(runId, seq), [runId, seq, !!loaded])
+  const data = loaded ?? state.data
+  if (!data && state.error) return <p role="alert" className="status--err">{state.error}</p>
+  return data ? <Editor key={data.key} runId={runId} seq={seq} initial={data} /> : <p className="muted">Loading note…</p>
 }

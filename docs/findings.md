@@ -91,7 +91,7 @@ The **Hidden** button in the filter bar says how many findings the text filters 
 
 **Keyboard:**
 
-- The arrow keys move, **Enter** opens the details, **M** marks relevant, **Esc** closes the details (a line under the list says so).
+- The arrow keys move, **Enter** opens the details, **M** marks relevant, **Esc** closes the details (a line under the list says so). While the details are open beside the list, they move along with the arrow keys (and Page Up, Page Down, Home, End): they show the finding you move to, in the same tab. A key held down shows the finding where you let go.
 - Beside the list, the keyboard stays in the list. Which finding is open is said to a screen reader.
 - **Esc** in a field of the details (Search reasons, the note) leaves the field first.
 
