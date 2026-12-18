@@ -68,6 +68,8 @@ const hide = async (page, text) => {
   await sleep(300)
 }
 const notice = (page) => page.locator('.fnotice__bar')
+/** The message of an import: the message before it (a filter set by hand) may still be on screen for a moment. */
+const importNotice = (page) => notice(page).filter({ hasText: 'Imported' })
 
 let { app, page } = await launch(sb, { env })
 try {
@@ -131,7 +133,7 @@ try {
   check(!fs.existsSync(triageB) && (await count(page)) === `${B_TOTAL} findings`, 'nothing is applied before Import')
   await snap(page, '02-preview')
   await dialog(page).getByRole('button', { name: 'Import 2 filters' }).click()
-  await notice(page).waitFor()
+  await importNotice(page).waitFor()
   const said = await notice(page).innerText()
   check(said.includes('Imported 2 filters from “Client image noise”. They hide 34 findings (7 Warnings, 27 Notices).'), 'the message says what the import did')
   check((await count(page)) === `3 of ${B_TOTAL} shown`, 'the list shows the three findings left')
@@ -152,7 +154,7 @@ try {
   check((await dialog(page).innerText()).includes('2 filters in the file: 1 new, 1 set in this scan already (skipped).'), 'a filter set already, in another case, is skipped')
   check((await dialog(page).innerText()).includes('The new filter would hide 14 findings: 7 Warnings, 7 Notices.'), 'and only the new one is counted')
   await dialog(page).getByRole('button', { name: 'Import 1 filter' }).click()
-  await notice(page).waitFor()
+  await importNotice(page).waitFor()
   check((await notice(page).innerText()).includes('1 filter was set already.'), 'the message says one was set already')
   check(JSON.stringify(filtersIn(triageB)) === JSON.stringify(['sUsP_oFfIcE_mAcRo', 'SUSP_Vendor_Updater']), 'the import is merged with the filter that was there, never replacing it')
   const before = sha(triageB)
@@ -213,7 +215,7 @@ try {
   await dialog(page).getByRole('heading', { name: 'Import filters' }).waitFor()
   check(/so far/.test(await dialog(page).locator('.fset-effect').innerText()), 'the preview counts the findings so far')
   await dialog(page).getByRole('button', { name: 'Import 2 filters' }).click()
-  await notice(page).waitFor()
+  await importNotice(page).waitFor()
   check((await notice(page).innerText()).includes('Findings that arrive and contain their text are hidden too.'), 'the message says that findings still to come are hidden too')
   check((await liveRun()).state === 'Running', 'the import was made while the scan ran')
   await waitFor(async () => (await liveRun()).state.startsWith('Completed'), { timeout: 90000, label: 'the scan to end' })

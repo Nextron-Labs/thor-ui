@@ -76,6 +76,8 @@ const cells = async (page, name) => (await ruleRow(page, name).locator('td').all
 /** The message of the Matching rules tab, and the one of the Findings tab. */
 const notice = (page) => page.locator('.rules .fnew .banner')
 const listNotice = (page) => page.locator('.fnotice__bar')
+/** A message with this text: the message before it may still be on screen for a moment. */
+const saying = (loc, text) => loc.filter({ hasText: text })
 const panel = (page) => page.locator('.rpanel')
 const dialog = (page) => page.locator('.dialog')
 const answerSave = (app, f) => app.evaluate(({ dialog }, f) => void (dialog.showSaveDialog = async () => ({ canceled: false, filePath: f })), f)
@@ -145,7 +147,7 @@ try {
 
   console.log('deactivating a rule')
   await page.getByRole('button', { name: `Hide the matches of ${MACRO}`, exact: true }).click()
-  await notice(page).waitFor()
+  await saying(notice(page), `Hid the matches of ${MACRO}`).waitFor()
   const said = (await notice(page).innerText()).replace(/\s+/g, ' ')
   check(said.includes(`Hid the matches of ${MACRO}. That hides 20 findings (20 Notices). 2 findings stay in the list: another rule matched them too, and its matches are not hidden. 1 finding stays in the list: THOR logged only some of its reasons.`), `the message says what it hides and what stays (${said.slice(0, 120)}…)`)
   check((await ruleRow(page, MACRO).getAttribute('data-off')) === 'true' && (await page.getByRole('button', { name: `Show the matches of ${MACRO}`, exact: true }).count()) === 1, 'the row says Matches hidden and offers Show matches')
@@ -154,7 +156,7 @@ try {
   await waitFor(async () => (await ruleRow(page, MACRO).getAttribute('data-off')) === null, { timeout: 5000, label: 'the rule on again' })
   check(rulesIn(a.dir).length === 0, 'Undo activates it again, and the file says so')
   await page.getByRole('button', { name: `Hide the matches of ${MACRO}`, exact: true }).click()
-  await notice(page).waitFor()
+  await saying(notice(page), `Hid the matches of ${MACRO}`).waitFor()
   await page.locator('.rules').getByRole('button', { name: /^Matches hidden/ }).click()
   await sleep(200)
   check((await page.locator('.rtable tbody tr').count()) === 1, 'the Matches hidden chip lists only that rule')
@@ -208,7 +210,7 @@ try {
   await page.getByRole('button', { name: 'Show the findings of all rules' }).click()
   await macroReason.getByRole('button', { name: 'Show matches' }).click()
   await waitFor(async () => rulesIn(a.dir).length === 0, { timeout: 5000, label: 'the rule on' })
-  await sleep(500)
+  await waitFor(async () => (await hiddenLabel(page)) === 'Hidden: 0 findings, by 0 filters', { timeout: 5000, label: 'the Hidden button' }).catch(() => undefined)
   check((await hiddenLabel(page)) === 'Hidden: 0 findings, by 0 filters', 'Show matches there brings its findings back')
   await macroReason.getByRole('button', { name: 'Hide matches' }).click()
   await waitFor(async () => rulesIn(a.dir).length === 1, { timeout: 5000, label: 'the rule off' })
@@ -225,6 +227,8 @@ try {
   await snap(page, '4-hidden-panel')
   await chip.getByRole('button', { name: `Show the matches of ${MACRO} again` }).click()
   await waitFor(async () => rulesIn(a.dir).length === 0, { timeout: 5000, label: 'the rule on' })
+  // The panel follows the saved state a moment later.
+  await waitFor(async () => (await xpanel.locator('.xlist[aria-label="Rules with hidden matches"]').count()) === 0, { timeout: 5000, label: 'the panel without the rule' }).catch(() => undefined)
   check((await xpanel.locator('.xlist[aria-label="Rules with hidden matches"]').count()) === 0, 'it can show the matches of the rule again')
   await page.evaluate(([id, key]) => window.lab.deactivateRules(id, [{ key }]), [a.id, `YARA Rule|${MACRO}`])
 
@@ -257,7 +261,7 @@ try {
   check(preview.includes('The new rule would hide 20 findings: 20 Notices.'), 'and counts it')
   await snap(page, '5-import-preview')
   await dialog(page).getByRole('button', { name: 'Import 1 rule' }).click()
-  await listNotice(page).waitFor()
+  await saying(listNotice(page), 'Imported').waitFor()
   check((await listNotice(page).innerText()).includes('Imported 1 rule with hidden matches from “Macro documents”'), 'the message says what was imported')
   check((await count(page)) === `14 of ${B_TOTAL} shown` && rulesIn(b.dir).length === 1, "the rule hides the 20 documents of B and is saved in B's triage.json")
   await listNotice(page).getByRole('button', { name: 'Undo' }).click()
@@ -266,7 +270,8 @@ try {
   await answerOpen(app, setFile)
   await xpanel.getByRole('button', { name: 'Import…', exact: true }).click()
   await dialog(page).getByRole('button', { name: 'Import 1 rule' }).click()
-  await listNotice(page).waitFor()
+  // The message of the import before (undone) said "Imported" too: wait for this import to be saved.
+  await waitFor(async () => rulesIn(b.dir).length === 1, { timeout: 5000, label: 'the import saved' })
   await answerOpen(app, setFile)
   await xpanel.getByRole('button', { name: 'Import…', exact: true }).click()
   await dialog(page).getByRole('heading', { name: 'Nothing to import' }).waitFor()
@@ -293,7 +298,7 @@ try {
   const early = Number((await cells(page, 'SUSP_Dropper'))[2])
   check((await liveRun()).state === 'Running', `the rules of a running scan are listed as they arrive (SUSP_Dropper: ${early} so far)`)
   await page.getByRole('button', { name: 'Hide the matches of SUSP_Dropper', exact: true }).click()
-  await notice(page).waitFor()
+  await saying(notice(page), 'Hid the matches of SUSP_Dropper').waitFor()
   check((await notice(page).innerText()).includes('Its matches that arrive are hidden too.'), 'the message says that its findings still to come are hidden too')
   await waitFor(async () => (await liveRun()).state.startsWith('Completed'), { timeout: 90000, label: 'the scan to end' })
   await sleep(1500)
