@@ -29,7 +29,12 @@ export class Director {
 
   async setup() {
     const { w, h } = this.viewport
-    await this.app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [w, h])
+    await this.app.evaluate(({ BrowserWindow }, [w, h]) => {
+      // A shown window starts maximized: it takes a size of its own only when it is restored first.
+      const win = BrowserWindow.getAllWindows()[0]
+      if (win.isMaximized()) win.unmaximize()
+      win.setContentSize(w, h)
+    }, [w, h])
     // One CSS pixel = frame.w / w device pixels, so the frames are drawn at their final size and never resampled.
     const cdp = await this.page.context().newCDPSession(this.page)
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: this.frame.w / w, mobile: false })

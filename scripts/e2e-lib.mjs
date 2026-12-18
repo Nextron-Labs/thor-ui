@@ -123,7 +123,12 @@ export async function showOnVirtualDisplay(app, page) {
   console.log(`  (window shown on the virtual display; page before: ${before}; now: ${await pageState(page)})`)
 }
 
-export const setSize = (app, w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [w, h]).then(() => new Promise((r) => setTimeout(r, 400)))
+export const setSize = (app, w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => {
+  // A shown window starts maximized: it takes a size of its own only when it is restored first.
+  const win = BrowserWindow.getAllWindows()[0]
+  if (win.isMaximized()) win.unmaximize()
+  win.setContentSize(w, h)
+}, [w, h]).then(() => new Promise((r) => setTimeout(r, 400)))
 export const go = async (page, hash) => {
   await page.evaluate((h) => (window.location.hash = h), hash)
   await new Promise((r) => setTimeout(r, 500))

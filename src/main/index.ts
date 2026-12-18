@@ -347,11 +347,14 @@ function windowIcon() {
 }
 
 async function createWindow() {
+  // The window opens maximized: it fills the screen but keeps its title bar, and the taskbar or Dock stays visible (it is not full screen).
+  // The size below is the one it returns to when it is restored. A window that a script drives stays hidden and keeps that size.
+  const visible = !(devHooks && process.env.THORLAB_E2E_HIDDEN) && !smoke
   win = new BrowserWindow({
     ...defaultWindowSize(screen.getPrimaryDisplay().workAreaSize),
     minWidth: WINDOW_MIN.width,
     minHeight: WINDOW_MIN.height,
-    show: !(devHooks && process.env.THORLAB_E2E_HIDDEN) && !smoke,
+    show: false,
     backgroundColor: '#1B1C1F',
     title: 'THOR UI',
     icon: windowIcon(),
@@ -397,6 +400,11 @@ async function createWindow() {
   win.on('closed', () => {
     win = null
   })
+  // Maximized before it is shown, so that it does not appear at the smaller size first. maximize() shows the window as well.
+  if (visible) {
+    win.maximize()
+    win.show()
+  }
   // The page of the window crashed or was killed: say so and offer to load it again, instead of leaving an empty window.
   win.webContents.on('render-process-gone', async (_e, d) => {
     log('error', `The window's page stopped: ${d.reason}, exit code ${d.exitCode}`)
