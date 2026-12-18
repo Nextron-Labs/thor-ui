@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, Search } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Eye, EyeOff, ListFilter, Search } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { formatCount } from '../../../shared/format'
 import { useAsync } from '../../lib/useAsync'
@@ -13,7 +13,20 @@ const PAGE = 20
  * Every reason of a finding, searchable and paged. A finding with thousands of reasons is read in windows of
  * 20, so the panel stays responsive while nothing is dropped.
  */
-export function ReasonsList({ runId, seq, total }: { runId: string; seq: number; total: number }) {
+export function ReasonsList({
+  runId,
+  seq,
+  total,
+  rev,
+  onRule
+}: {
+  runId: string
+  seq: number
+  total: number
+  /** The revision of the decisions: a rule deactivated or activated changes what the reasons say about it. */
+  rev?: number
+  onRule?(key: string, action: 'show' | 'off' | 'on'): void
+}) {
   const [input, setInput] = useState('')
   const [search, setSearch] = useState('')
   const [page, setPage] = useState(0)
@@ -32,7 +45,7 @@ export function ReasonsList({ runId, seq, total }: { runId: string; seq: number;
     return () => window.clearTimeout(t)
   }, [input])
 
-  const r = useAsync(() => window.lab.reasons(runId, seq, { search, offset: page * PAGE, limit: PAGE }), [runId, seq, search, page])
+  const r = useAsync(() => window.lab.reasons(runId, seq, { search, offset: page * PAGE, limit: PAGE }), [runId, seq, search, page, rev])
   const filtered = r.data?.filtered ?? total
   const pages = Math.max(1, Math.ceil(filtered / PAGE))
   const from = filtered === 0 ? 0 : page * PAGE + 1
@@ -80,7 +93,29 @@ export function ReasonsList({ runId, seq, total }: { runId: string; seq: number;
               )}
               {x.kind && <span className="badge badge--outline">{x.kind}</span>}
               {x.score !== undefined && <span className="badge num">Score {x.score}</span>}
+              {x.ruleOff && (
+                <span className="badge badge--outline reason__off" title="You hid the matches of this rule in this scan">
+                  <Ic as={EyeOff} size={12} />
+                  Matches hidden
+                </span>
+              )}
             </div>
+            {x.ruleKey && onRule && (
+              <div className="reason__actions" data-noselmenu>
+                <Button size="sm" variant="ghost" icon={ListFilter} onClick={() => onRule(x.ruleKey!, 'show')} title="List only the findings of this rule">
+                  Findings of this rule
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon={x.ruleOff ? Eye : EyeOff}
+                  onClick={() => onRule(x.ruleKey!, x.ruleOff ? 'on' : 'off')}
+                  title={x.ruleOff ? 'Show the matches of this rule again in this scan' : 'Hide the matches of this rule in this scan: a finding leaves the list when the matches of every rule that matched it are hidden'}
+                >
+                  {x.ruleOff ? 'Show matches' : 'Hide matches'}
+                </Button>
+              </div>
+            )}
             {x.summary && (
               <div className="reason__summary">
                 <EvidenceText value={x.summary} />

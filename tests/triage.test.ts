@@ -492,7 +492,7 @@ describe('the saved file', () => {
     expect(() => writeTriage(path.join(d, 'no-such-folder', 'triage.json'), 'abc', [], marks('k1'))).toThrow()
   })
   it('is nothing for a scan without decisions', () => {
-    expect(readTriage(path.join(dir(), 'triage.json'))).toEqual({ filters: [], marks: new Map() })
+    expect(readTriage(path.join(dir(), 'triage.json'))).toEqual({ filters: [], marks: new Map(), rules: [] })
   })
   it('is set aside, not overwritten, when it cannot be used', () => {
     for (const bad of ['{ not json', '[1,2]', JSON.stringify({ version: 2, filters: [], relevant: [] }), JSON.stringify({ filters: [] })]) {

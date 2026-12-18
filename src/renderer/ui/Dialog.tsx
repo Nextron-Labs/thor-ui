@@ -10,7 +10,8 @@ export function ConfirmDialog({
   onClose,
   tone = 'danger',
   confirmDisabled,
-  alt
+  alt,
+  className
 }: {
   title: string
   children: ReactNode
@@ -22,6 +23,8 @@ export function ConfirmDialog({
   confirmDisabled?: boolean
   /** A third answer between the two (Save / Discard / Keep editing): shown as a destructive one. */
   alt?: { label: string; onClick: () => void }
+  /** Another look for the dialog (a wider one for a list). */
+  className?: string
 }) {
   const safe = useRef<HTMLButtonElement>(null)
   useEffect(() => {
@@ -51,7 +54,7 @@ export function ConfirmDialog({
   return (
     <>
       <div className="scrim scrim--dialog" onClick={onClose} />
-      <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlg-title" aria-describedby="dlg-body" onKeyDown={onKey}>
+      <div className={className ? `dialog ${className}` : 'dialog'} role="alertdialog" aria-modal="true" aria-labelledby="dlg-title" aria-describedby="dlg-body" onKeyDown={onKey}>
         <h2 className="dialog__title" id="dlg-title">
           {title}
         </h2>

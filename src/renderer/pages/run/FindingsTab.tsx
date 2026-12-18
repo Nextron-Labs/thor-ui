@@ -1,8 +1,9 @@
-import { CircleAlert, CircleCheck, Eye, ListFilter, Radar, Search, Star, StickyNote, X } from 'lucide-react'
+import { CircleAlert, CircleCheck, Eye, ListFilter, Radar, ScrollText, Search, Star, StickyNote, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { visibleText } from '../../../shared/evidenceText'
 import { formatCount, plural } from '../../../shared/format'
-import type { ExclusionFilterInfo, FindingRow, FindingSort, RunSummary, Severity } from '../../../shared/types'
+import { parseRuleKey } from '../../../shared/rules'
+import type { DeactivatedRuleInfo, ExclusionFilterInfo, FilterImportPreview, FindingRow, FindingSort, RunSummary, Severity } from '../../../shared/types'
 import { useFindingPages } from '../../lib/useFindingPages'
 import { useFailedNotes } from '../../lib/noteDrafts'
 import { useTriage } from '../../lib/useTriage'
@@ -16,6 +17,7 @@ import { FilterChips } from '../../ui/Chips'
 import { EmptyState } from '../../ui/EmptyState'
 import { Ic } from '../../ui/Ic'
 import { bySeverityText, ExclusionPanel, HiddenButton } from './ExclusionFilters'
+import { ExportFiltersDialog, ImportPreviewDialog, ImportRefusedDialog } from './FilterSetDialogs'
 import { FindingGrid, type GridPlace, type PanelTab } from './FindingGrid'
 import { FindingPanel } from './FindingPanel'
 import { SelectionMenu } from './SelectionMenu'
@@ -36,6 +38,8 @@ interface Notice {
   filters?: boolean
   /** A filter whose findings can be looked at from here (what it hides). */
   review?: string
+  /** A deactivated rule whose findings can be looked at from here (what it hides). */
+  reviewRule?: string
 }
 
 /** How long a message without buttons stays: it is a note in passing, and a warning is read more slowly. */
@@ -46,6 +50,10 @@ const NOTICE_LINGER_MS = 1500
 const RING_MS = 1900
 /** The message folds in and out over this long (see .fnotice), and is taken out when it has folded. */
 const FOLD_MS = 200
+
+/** The name of a rule (by its key) in a message. */
+const ruleName = (key: string) => parseRuleKey(key)?.name ?? key
+const quoteRule = (key: string) => <code className="xquote">{ruleName(key)}</code>
 
 /** The text of a filter in a message. A filter of several parts needs all of them: "A and B". */
 const quote = (text: string) => (
@@ -88,6 +96,10 @@ interface ViewState {
   onlyRelevant: boolean
   withNotes: boolean
   reviewing: string | null
+  /** Only the findings of this rule (its key). */
+  rule: string | null
+  /** The list shows what this deactivated rule hides. */
+  reviewingRule: string | null
   sort: FindingSort
   dir: 'asc' | 'desc'
   snapshot: number
@@ -138,7 +150,7 @@ function Resizer({ width, min, max, onChange, onCommit }: { width: number; min: 
   )
 }
 
-export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSummary; initialFinding?: number; initialKey?: string }) {
+export function FindingsTab({ run, initialFinding, initialKey, initialRule }: { run: RunSummary; initialFinding?: number; initialKey?: string; initialRule?: string }) {
   const id = run.config.id
   const total = totalFindings(run)
   const totalRef = useRef(total)
@@ -156,6 +168,10 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
   const [withNotes, setWithNotes] = useState(saved?.withNotes ?? false)
   /** The list shows the findings that one filter hides (to check them, or to mark one relevant), not the findings that are left. */
   const [reviewing, setReviewing] = useState<string | null>(saved?.reviewing ?? null)
+  /** Only the findings of one rule: a lens like the module, set from the Matching rules tab or from a reason. */
+  const [rule, setRule] = useState<string | null>(initialRule ?? saved?.rule ?? null)
+  /** The list shows the findings that one deactivated rule hides. */
+  const [reviewingRule, setReviewingRule] = useState<string | null>(saved?.reviewingRule ?? null)
   const [sort, setSort] = useState<FindingSort>(saved?.sort ?? 'level')
   const [dir, setDir] = useState<'asc' | 'desc'>(saved?.dir ?? 'asc')
   /** Frozen view of the run: findings arriving later are offered, not inserted under the reader. */
@@ -188,10 +204,19 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
     }).catch(() => { if (!cancelled) setLinkError('This finding is no longer available. Search again.') })
     return () => { cancelled = true }
   }, [id, initialFinding, initialKey])
+  // "Show findings" of a rule (the Matching rules tab): the list of that rule's findings, from the top.
+  useEffect(() => {
+    if (!initialRule) return
+    setRule(initialRule)
+    setReviewingRule(null)
+    setReviewing(null)
+    setOnlyRelevant(false)
+    setSnapshot(totalRef.current)
+  }, [initialRule])
 
   // What the reader decided about this scan's findings (what to hide, what is relevant). The main process applies it to every finding.
   const triage = useTriage(id, total)
-  const { addFilter, removeFilter, clearFilters, setRelevant } = triage
+  const { addFilter, removeFilter, clearFilters, removeFilters, applyImport, undoImport, deactivateRules, activateRules, setRelevant } = triage
   const failedNotes = useFailedNotes(id)
   const rev = triage.state?.rev ?? 0
   const [filtersOpen, setFiltersOpen] = useState(saved?.filtersOpen ?? false)
@@ -225,11 +250,15 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
     setOnlyRelevant(false)
     setWithNotes(false)
     setReviewing(null)
+    setRule(null)
+    setReviewingRule(null)
     setFiltersOpen(false)
+    setExportOpen(false)
+    setImporting(null)
   }, [id])
   // Kept for when this scan's findings are looked at again.
   useEffect(() => {
-    viewStates.set(id, { severity, search: searchInput, module, onlyRelevant, withNotes, reviewing, sort, dir, snapshot, selected, panelTab, filtersOpen, place: place.current })
+    viewStates.set(id, { severity, search: searchInput, module, onlyRelevant, withNotes, reviewing, rule, reviewingRule, sort, dir, snapshot, selected, panelTab, filtersOpen, place: place.current })
   })
   /** The Hidden button lights up for a moment: that is where the filters can be looked at, now that the message is gone. */
   const ring = useCallback(() => {
@@ -284,7 +313,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
    * The revision of the decisions the list was opened at. A mark set since does not move its row (nor does taking it off) until the list
    * is sorted, filtered, searched or refreshed: the row under the cursor stays the one that was marked, and M again takes the mark off it.
    */
-  const listId = [severity, module, search, sort, dir, onlyRelevant, withNotes, reviewing, snapshot].join('\u0001')
+  const listId = [severity, module, search, sort, dir, onlyRelevant, withNotes, reviewing, rule, reviewingRule, snapshot].join('\u0001')
   const opened = useRef<{ list: string; rev?: number }>({ list: '' })
   if (opened.current.list !== listId || opened.current.rev === undefined) opened.current = { list: listId, rev: triage.state?.rev }
   /** A filter set or removed changes the list as much as a search does: the list is opened again with what is decided now. */
@@ -293,8 +322,20 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
   }, [])
   const firstAsOf = opened.current.rev
   const base = useMemo(
-    () => ({ severity, module: module || undefined, search: search || undefined, sort, dir, relevantOnly: onlyRelevant || undefined, withNotes: withNotes || undefined, hiddenBy: reviewing ?? undefined, firstAsOf }),
-    [severity, module, search, sort, dir, onlyRelevant, withNotes, reviewing, firstAsOf]
+    () => ({
+      severity,
+      module: module || undefined,
+      search: search || undefined,
+      sort,
+      dir,
+      relevantOnly: onlyRelevant || undefined,
+      withNotes: withNotes || undefined,
+      hiddenBy: reviewing ?? undefined,
+      rule: rule ?? undefined,
+      hiddenByRule: reviewingRule ?? undefined,
+      firstAsOf
+    }),
+    [severity, module, search, sort, dir, onlyRelevant, withNotes, reviewing, rule, reviewingRule, firstAsOf]
   )
   const pages = useFindingPages(id, base, snapshot, rev)
   /** Where a finding is in the list as it is shown (the grid keeps the reader's place and the cursor on their findings with it). */
@@ -363,43 +404,51 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
     }
   }
 
-  const filtersActive = severity !== 'all' || !!search || !!module || onlyRelevant || withNotes || !!reviewing
+  const filtersActive = severity !== 'all' || !!search || !!module || onlyRelevant || withNotes || !!reviewing || !!rule || !!reviewingRule
   const hiddenByText = triage.state?.hidden ?? 0
   const reviewed = triage.state?.filters.find((f) => f.id === reviewing)
+  const reviewedRule = triage.state?.rules.find((r) => r.key === reviewingRule)
+  /** The rule whose findings are listed, when it is deactivated: the list then has only those that another rule matched too whose matches are not hidden. */
+  const ruleOff = rule ? triage.state?.rules.find((r) => r.key === rule) : undefined
   /**
    * Alerts and Warnings that arrived while the scan runs and that a filter hid at once: the list never showed them, so it is said, and it
    * stays said until it is looked at or put away. Counted from the filters' numbers by level as the scan reports more.
    */
   const levelsSeen = useRef(new Map<string, { Alert: number; Warning: number }>())
-  const [arrivedHidden, setArrivedHidden] = useState<{ Alert: number; Warning: number; filter: string } | null>(null)
+  const [arrivedHidden, setArrivedHidden] = useState<{ Alert: number; Warning: number; filter?: string; rule?: string } | null>(null)
   useEffect(() => {
     const s = triage.state
     if (!s) return
     let alerts = 0
     let warnings = 0
-    let which: string | undefined
+    let which: { filter?: string; rule?: string } | undefined
     const next = new Map<string, { Alert: number; Warning: number }>()
-    for (const f of s.filters) {
-      const now = { Alert: f.bySeverity.Alert, Warning: f.bySeverity.Warning }
-      const before = levelsSeen.current.get(f.id)
+    // The filters by id and the deactivated rules by key (each a decision that hides findings as they arrive).
+    const deciders = [...s.filters.map((f) => ({ id: `f:${f.id}`, of: { filter: f.id }, by: f.bySeverity })), ...s.rules.map((r) => ({ id: `r:${r.key}`, of: { rule: r.key }, by: r.bySeverity }))]
+    for (const d of deciders) {
+      const now = { Alert: d.by.Alert, Warning: d.by.Warning }
+      const before = levelsSeen.current.get(d.id)
       if (before && isActive(run.state)) {
         const a = Math.max(0, now.Alert - before.Alert)
         const w = Math.max(0, now.Warning - before.Warning)
         if (a + w > 0) {
           alerts += a
           warnings += w
-          which ??= f.id
+          which ??= d.of
         }
       }
-      next.set(f.id, now)
+      next.set(d.id, now)
     }
     levelsSeen.current = next
-    if (alerts + warnings > 0) setArrivedHidden((prev) => ({ Alert: (prev?.Alert ?? 0) + alerts, Warning: (prev?.Warning ?? 0) + warnings, filter: prev?.filter ?? which! }))
+    if (alerts + warnings > 0) setArrivedHidden((prev) => ({ Alert: (prev?.Alert ?? 0) + alerts, Warning: (prev?.Warning ?? 0) + warnings, ...(prev ? { filter: prev.filter, rule: prev.rule } : which) }))
   }, [triage.state, run.state])
-  // The filter whose findings are listed is gone (removed here, or undone): back to the list.
+  // The filter or rule whose findings are listed is gone (removed here, activated, or undone): back to the list.
   useEffect(() => {
     if (reviewing && triage.state && !reviewed) setReviewing(null)
   }, [reviewing, reviewed, triage.state])
+  useEffect(() => {
+    if (reviewingRule && triage.state && !reviewedRule) setReviewingRule(null)
+  }, [reviewingRule, reviewedRule, triage.state])
   const clear = () => {
     setSeverity('all')
     setSearchInput('')
@@ -408,12 +457,79 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
     setOnlyRelevant(false)
     setWithNotes(false)
     setReviewing(null)
+    setRule(null)
+    setReviewingRule(null)
     refresh()
   }
   const review = useCallback((f: ExclusionFilterInfo) => {
     setOnlyRelevant(false)
+    setReviewingRule(null)
     setReviewing((now) => (now === f.id ? null : f.id))
   }, [])
+  const reviewRule = useCallback((key: string) => {
+    setOnlyRelevant(false)
+    setReviewing(null)
+    setReviewingRule((now) => (now === key ? null : key))
+  }, [])
+  /** Only the findings of one rule (from a reason in the details), or all of them again. */
+  const showRule = useCallback(
+    (key: string | null) => {
+      setRule(key)
+      setReviewingRule(null)
+      setReviewing(null)
+      setOnlyRelevant(false)
+      refresh()
+    },
+    [refresh]
+  )
+
+  /**
+   * Deactivates a rule, or activates it again, and says what that did, with a way back. A finding leaves the list when every rule that
+   * matched it is deactivated; the message says how many stay because another rule matched them too whose matches are not hidden.
+   */
+  const setRuleOff = useCallback(
+    async (key: string, off: boolean, createdAt?: string) => {
+      const r = off ? await deactivateRules([{ key, ...(createdAt ? { createdAt } : {}) }]) : await activateRules([key])
+      reopen(r.state?.rev)
+      if (!r.ok) return say({ tone: 'warning', text: r.error ?? 'The rule could not be changed.' })
+      if ((r.changed ?? []).length === 0) return say({ tone: 'info', text: <>The matches of {quoteRule(key)} are {off ? 'hidden' : 'shown'} already.</>, filters: off })
+      const n = r.findings ?? 0
+      const levels = r.bySeverity ? bySeverityText(r.bySeverity) : ''
+      if (!off) {
+        const was = createdAt
+        say({
+          tone: 'info',
+          text: (
+            <>
+              Showing the matches of {quoteRule(key)} again. {n > 0 ? `${plural(n, 'finding')} ${n === 1 ? 'is' : 'are'} listed again${levels ? ` (${levels})` : ''}.` : 'No finding came back: a filter hides them, or they were listed all along.'}
+            </>
+          ),
+          undo: async () => reopen((await deactivateRules([{ key, ...(was ? { createdAt: was } : {}) }])).state?.rev)
+        })
+        return
+      }
+      const shared = r.shared ?? 0
+      const partial = r.partial ?? 0
+      const kept = r.kept ?? 0
+      say({
+        tone: (r.bySeverity?.Alert ?? 0) > 0 ? 'warning' : 'info',
+        text: (
+          <>
+            Hid the matches of {quoteRule(key)}. {n > 0 ? `That hides ${plural(n, 'finding')}${levels ? ` (${levels})` : ''}.` : 'That hides no finding now.'}
+            {shared > 0 && ` ${plural(shared, 'finding')} ${shared === 1 ? 'stays' : 'stay'} in the list: another rule matched ${shared === 1 ? 'it' : 'them'} too, and its matches are not hidden.`}
+            {partial > 0 && ` ${plural(partial, 'finding')} ${partial === 1 ? 'stays' : 'stay'} in the list: THOR logged only some of ${partial === 1 ? 'its' : 'their'} reasons.`}
+            {kept > 0 && ` ${plural(kept, 'relevant finding')} ${kept === 1 ? 'stays' : 'stay'} in the list.`}
+            {isActive(run.state) ? ' Its matches that arrive are hidden too.' : ''}
+          </>
+        ),
+        undo: async () => reopen((await activateRules([key])).state?.rev),
+        ...(n > 0 ? { reviewRule: key } : {}),
+        filters: true
+      })
+    },
+    [deactivateRules, activateRules, reopen, say, run.state]
+  )
+  const activateOne = useCallback((r: DeactivatedRuleInfo) => void setRuleOff(r.key, false, r.createdAt), [setRuleOff])
 
   /**
    * "Filter out": hide every finding that contains the text, and say what that did, with a way back. The text comes from a selection or
@@ -486,6 +602,61 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
       }
     })
   }, [triage.state, clearFilters, addFilter, say, reopen])
+  /**
+   * Filter sets. Export writes this scan's filters to a file; Import reads one, checks all of it and shows what it would do before
+   * anything is applied, then adds its new filters in one step, with one Undo for the whole import.
+   */
+  const [exportOpen, setExportOpen] = useState(false)
+  const [importing, setImporting] = useState<{ preview: FilterImportPreview; busy?: boolean; error?: string } | { refused: string; file?: string } | null>(null)
+  const startImport = useCallback(async () => {
+    const r = await window.lab.importFilters(id)
+    if ('cancelled' in r) return
+    if ('error' in r) setImporting({ refused: r.error, file: r.file })
+    else setImporting({ preview: r.preview })
+  }, [id])
+  const closeImport = useCallback(() => {
+    if (importing && 'preview' in importing) void window.lab.cancelFilterImport(importing.preview.token)
+    setImporting(null)
+  }, [importing])
+  const runImport = useCallback(async () => {
+    if (!importing || !('preview' in importing)) return
+    const { preview } = importing
+    setImporting({ preview, busy: true })
+    const r = await applyImport(preview.token)
+    reopen(r.state?.rev)
+    if (!r.ok) return setImporting({ preview, error: r.error ?? 'The filters could not be imported.' })
+    setImporting(null)
+    const added = r.added ?? []
+    const addedRules = r.addedRules ?? []
+    const from = preview.name ? `“${preview.name}”` : preview.file
+    const what = [added.length > 0 ? plural(added.length, 'filter') : '', addedRules.length > 0 ? plural(addedRules.length, 'rule with hidden matches', 'rules with hidden matches') : ''].filter(Boolean).join(' and ')
+    const withRules = preview.totalRules > 0
+    const nSkipped = r.skipped ?? 0
+    const skipped = nSkipped > 0 ? ` ${withRules ? plural(nSkipped, 'filter or rule', 'filters and rules') : plural(nSkipped, 'filter')} ${nSkipped === 1 ? 'was' : 'were'} set already.` : ''
+    const kept = r.kept ?? 0
+    const keptText =
+      kept === 0
+        ? ''
+        : withRules
+          ? ` ${plural(kept, 'relevant finding')} ${kept === 1 ? 'stays' : 'stay'} in the list.`
+          : ` ${plural(kept, 'relevant finding')} contain${kept === 1 ? 's' : ''} their text and ${kept === 1 ? 'stays' : 'stay'} in the list.`
+    const hid = r.newlyHidden ?? 0
+    const levels = r.newlyHiddenBySeverity ? bySeverityText(r.newlyHiddenBySeverity) : ''
+    say({
+      tone: (r.newlyHiddenBySeverity?.Alert ?? 0) > 0 ? 'warning' : 'info',
+      text: (
+        <>
+          Imported {what || 'nothing new'} from {from}.{' '}
+          {hid > 0 ? `They hide ${plural(hid, 'finding')}${levels ? ` (${levels})` : ''}.` : 'They hide no finding yet.'}
+          {keptText}
+          {isActive(run.state) ? (withRules ? ' Findings that arrive are hidden by them too.' : ' Findings that arrive and contain their text are hidden too.') : ''}
+          {skipped}
+        </>
+      ),
+      undo: async () => reopen((await undoImport(added, addedRules))?.rev),
+      filters: true
+    })
+  }, [importing, applyImport, undoImport, say, reopen, run.state])
   /** Marks a finding relevant or takes the mark off, by its number and its key. A refusal (it is not that finding any more) is said. */
   const mark = useCallback(
     async (seq: number, on: boolean, key?: string) => {
@@ -510,6 +681,15 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
     },
     [mark]
   )
+  /** What the reasons of a finding offer for the rule behind each: its findings, deactivating it, activating it again. */
+  const onRule = useCallback(
+    (key: string, action: 'show' | 'off' | 'on') => {
+      if (action === 'show') return showRule(key)
+      const was = triage.state?.rules.find((r) => r.key === key)?.createdAt
+      void setRuleOff(key, action === 'off', was)
+    },
+    [showRule, setRuleOff, triage.state]
+  )
   const onSort = (k: FindingSort) => {
     if (k === sort) setDir(dir === 'asc' ? 'desc' : 'asc')
     else {
@@ -530,6 +710,8 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
   const finished = !isActive(run.state) && run.state !== 'Queued'
   const clean = run.state === 'Completed' && run.issueCount === 0
   const nFilters = triage.state?.filters.length ?? 0
+  const nRules = triage.state?.rules.length ?? 0
+  const hiders = [nFilters > 0 ? plural(nFilters, 'filter') : '', nRules > 0 ? plural(nRules, 'rule') : ''].filter(Boolean).join(' and ') || 'filters'
   let empty
   if (total === 0) {
     empty = !finished ? (
@@ -564,12 +746,13 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
           <>
             {filtersActive && <Button onClick={clear}>Reset view</Button>}
             {hiddenByText > 0 && <Button onClick={() => setFiltersOpen(true)}>Show the hiding filters</Button>}
+            {ruleOff && hiddenByText > 0 && <Button onClick={() => reviewRule(ruleOff.key)}>Show what the rule hides</Button>}
           </>
         }
       >
         {filtersActive
-          ? `Nothing in this scan matches the search, the level, the module or the chips above.${hiddenByText > 0 ? ` ${plural(hiddenByText, 'finding')} ${hiddenByText === 1 ? 'is' : 'are'} hidden by text filters.` : ''}`
-          : `${total === 1 ? 'The finding' : `All ${plural(total, 'finding')}`} in this scan ${total === 1 ? 'is' : 'are'} hidden by ${plural(nFilters, 'filter')}. Remove a filter to list ${total === 1 ? 'it' : 'them'} again.`}
+          ? `Nothing in this scan matches the search, the level, the module, the rule or the chips above.${hiddenByText > 0 ? ` ${plural(hiddenByText, 'finding')} ${hiddenByText === 1 ? 'is' : 'are'} hidden by filters or hidden rule matches.` : ''}`
+          : `${total === 1 ? 'The finding' : `All ${plural(total, 'finding')}`} in this scan ${total === 1 ? 'is' : 'are'} hidden by ${hiders}. Remove a filter or show the matches of a rule to list ${total === 1 ? 'it' : 'them'} again.`}
       </EmptyState>
     )
   }
@@ -685,6 +868,17 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
             <span className="n">{formatCount(triage.state?.noted ?? 0)}</span>
           </button>
         )}
+        {rule && (
+          <span className="chip chip--rule" aria-label={`Only the findings of the rule ${ruleName(rule)}`}>
+            <Ic as={ScrollText} size={14} />
+            <span className="chip--rule__name mono" title={`Only the findings of the rule ${ruleName(rule)}`}>
+              {ruleName(rule)}
+            </span>
+            <button type="button" className="chip__x" aria-label="Show the findings of all rules" title="Show the findings of all rules" onClick={() => showRule(null)}>
+              <Ic as={X} size={12} />
+            </button>
+          </span>
+        )}
         <div className="searchbox fbar__search">
           <Ic as={Search} size={16} />
           <input className="input input--sm" type="search" aria-label="Search findings" placeholder="Search path, message, module, rule or hash" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} style={{ height: 28 }} />
@@ -710,7 +904,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
         )}
         <HiddenButton state={triage.state} open={filtersOpen} onToggle={() => setFiltersOpen((o) => !o)} controls="exclusion-filters" ringing={ringing} />
         {filtersActive && (
-          <Button variant="ghost" size="sm" icon={X} onClick={clear} title="Clear the search, the level, the module and the Relevant and With notes chips. The filters that hide findings stay (see Hidden).">
+          <Button variant="ghost" size="sm" icon={X} onClick={clear} title="Clear the search, the level, the module, the rule and the Relevant and With notes chips. The filters and hidden rule matches that hide findings stay (see Hidden).">
             Reset view
           </Button>
         )}
@@ -727,8 +921,18 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
           onReview={review}
           onRemove={removeOne}
           onClear={() => setConfirmAll(true)}
+          onImport={() => void startImport()}
+          onExport={() => setExportOpen(true)}
+          reviewingRule={reviewingRule}
+          onReviewRule={(r) => reviewRule(r.key)}
+          onActivateRule={activateOne}
         />
       )}
+      {exportOpen && <ExportFiltersDialog runId={id} count={triage.state?.filters.length ?? 0} rules={triage.state?.rules.length ?? 0} onClose={() => setExportOpen(false)} />}
+      {importing && 'preview' in importing && (
+        <ImportPreviewDialog preview={importing.preview} running={isActive(run.state)} busy={!!importing.busy} error={importing.error} onImport={() => void runImport()} onClose={closeImport} />
+      )}
+      {importing && 'refused' in importing && <ImportRefusedDialog file={importing.file} error={importing.refused} onClose={() => setImporting(null)} />}
       {/* A message about what was just done, between the filter bar and the list. It stays for a moment and folds away. */}
       <div className="fnotice" data-open={noticeOpen || undefined} data-noselmenu>
         <div className="fnotice__clip">
@@ -758,6 +962,20 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
                         onClick={() => {
                           setOnlyRelevant(false)
                           setReviewing(notice.review ?? null)
+                          dismiss()
+                          scrollerRef.current?.focus()
+                        }}
+                      >
+                        Review
+                      </Button>
+                    )}
+                    {notice.reviewRule && (
+                      <Button
+                        size="sm"
+                        icon={Eye}
+                        title="Show the findings this rule hides"
+                        onClick={() => {
+                          reviewRule(notice.reviewRule!)
                           dismiss()
                           scrollerRef.current?.focus()
                         }}
@@ -804,20 +1022,56 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
           </Banner>
         </div>
       )}
+      {reviewedRule && (
+        <div className="fnew" data-noselmenu>
+          <Banner
+            tone="info"
+            actions={
+              <>
+                <Button size="sm" onClick={() => setReviewingRule(null)}>
+                  Back to the list
+                </Button>
+              </>
+            }
+          >
+            The list shows the hidden matches of {quoteRule(reviewedRule.key)}: its findings that no other rule matched whose matches are not hidden. Mark a finding relevant to keep it in the normal list, or show the rule’s matches again.
+          </Banner>
+        </div>
+      )}
+      {ruleOff && !reviewedRule && (
+        <div className="fnew" data-noselmenu>
+          <Banner
+            tone="info"
+            actions={
+              ruleOff.hides > 0 ? (
+                <Button size="sm" icon={Eye} onClick={() => reviewRule(ruleOff.key)}>
+                  Look at hidden matches
+                </Button>
+              ) : undefined
+            }
+          >
+            The matches of {quoteRule(ruleOff.key)} are hidden. The list shows only those of its findings that another rule matched too whose matches are not hidden, and the relevant ones.
+          </Banner>
+        </div>
+      )}
       {arrivedHidden && (
         <div className="fnew" data-noselmenu>
           <Banner
             tone="warning"
-            title={`A filter hid ${bySeverityText({ Alert: arrivedHidden.Alert, Warning: arrivedHidden.Warning, Notice: 0 })} that arrived since it was set`}
+            title={`${arrivedHidden.rule ? 'Hiding the matches of a rule' : 'A filter'} hid ${bySeverityText({ Alert: arrivedHidden.Alert, Warning: arrivedHidden.Warning, Notice: 0 })} that arrived since it was set`}
             actions={
               <>
-                {triage.state?.filters.some((f) => f.id === arrivedHidden.filter) && (
+                {(triage.state?.filters.some((f) => f.id === arrivedHidden.filter) || triage.state?.rules.some((r) => r.key === arrivedHidden.rule)) && (
                   <Button
                     size="sm"
                     icon={Eye}
                     onClick={() => {
-                      setOnlyRelevant(false)
-                      setReviewing(arrivedHidden.filter)
+                      if (arrivedHidden.rule) reviewRule(arrivedHidden.rule)
+                      else if (arrivedHidden.filter) {
+                        setOnlyRelevant(false)
+                        setReviewingRule(null)
+                        setReviewing(arrivedHidden.filter)
+                      }
                       setArrivedHidden(null)
                     }}
                   >
@@ -828,7 +1082,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
               </>
             }
           >
-            They are not in the list. Review shows what the filter hides; mark a finding relevant to keep it in the list.
+            They are not in the list. Review shows what {arrivedHidden.rule ? 'the rule' : 'the filter'} hides; mark a finding relevant to keep it in the list.
           </Banner>
         </div>
       )}
@@ -842,7 +1096,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
               </Button>
             }
           >
-            {plural(pending, 'new finding')} arrived{nFilters > 0 ? ' (the filters may hide some of them)' : ''}. Your list stays in place until you refresh it.
+            {plural(pending, 'new finding')} arrived{nFilters + nRules > 0 ? ' (the filters and hidden rule matches may hide some of them)' : ''}. Your list stays in place until you refresh it.
           </Banner>
         </div>
       )}
@@ -860,7 +1114,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
           onRelevant={toggleRelevant}
           relevantCount={pages.relevant}
           onEscape={() => selected !== null && close()}
-          resetKey={`${id}|${severity}|${module}|${search}|${sort}|${dir}|${onlyRelevant}|${withNotes}|${reviewing}`}
+          resetKey={`${id}|${severity}|${module}|${search}|${sort}|${dir}|${onlyRelevant}|${withNotes}|${reviewing}|${rule}|${reviewingRule}`}
           version={pages.version}
           locate={locate}
           initialPlace={place.current}
@@ -884,14 +1138,14 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
                 </div>
               </aside>
             )}>
-              <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="side" onClose={close} onRelevant={(on, key) => void mark(selected, on, key)} style={{ width }} />
+              <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="side" onClose={close} onRelevant={(on, key) => void mark(selected, on, key)} onRule={onRule} style={{ width }} />
             </ErrorBoundary>
           </>
         )}
       </div>
       {selected !== null && mode === 'drawer' && (
         <ErrorBoundary resetKey={`${selected}|${panelTab}`} label="The details panel">
-          <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="drawer" onClose={close} onRelevant={(on, key) => void mark(selected, on, key)} />
+          <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="drawer" onClose={close} onRelevant={(on, key) => void mark(selected, on, key)} onRule={onRule} />
         </ErrorBoundary>
       )}
       {confirmAll && (

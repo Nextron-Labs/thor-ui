@@ -35,7 +35,7 @@ const EMPTY: Data = { list: '', key: '', pages: NONE, stale: NONE, filtered: 0, 
 export function useFindingPages(runId: string, base: BaseQuery, upTo: number, rev: number) {
   // The list is the query; the snapshot and the decisions are versions of it. "Show new findings" and a decision read the same list
   // again, keeping its rows on screen (and its length) until the new pages are there, so the reader is not thrown back to the top.
-  const list = [runId, base.severity, base.module, base.search, base.sort, base.dir, base.relevantOnly ? 1 : 0, base.withNotes ? 1 : 0, base.hiddenBy ?? ''].join('\u0001')
+  const list = [runId, base.severity, base.module, base.search, base.sort, base.dir, base.relevantOnly ? 1 : 0, base.withNotes ? 1 : 0, base.hiddenBy ?? '', base.rule ?? '', base.hiddenByRule ?? ''].join('\u0001')
   const key = `${list}\u0002${rev}\u0002${upTo}\u0002${base.firstAsOf ?? ''}`
   const [data, setData] = useState<Data>(EMPTY)
   const keyRef = useRef(key)
