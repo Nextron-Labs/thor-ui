@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { defaultWindowSize, WINDOW_MIN } from '../src/main/windowSize'
 
-describe('the size of the window when the application starts', () => {
+describe('the size of the window when it is restored (it opens maximized)', () => {
   it('is 1620 x 900 when the display has room for it: 1440 for the content and 180 for the sidebar', () => {
     expect(defaultWindowSize({ width: 2560, height: 1415 })).toEqual({ width: 1620, height: 900 })
     expect(defaultWindowSize({ width: 1620, height: 900 })).toEqual({ width: 1620, height: 900 })
