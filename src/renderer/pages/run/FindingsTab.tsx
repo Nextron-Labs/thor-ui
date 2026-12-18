@@ -518,8 +518,14 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
     }
     refresh()
   }
-  const open = useCallback((row: { seq: number }, tab?: PanelTab) => {
+  /**
+   * The details follow the cursor (arrow keys): they keep the finding before on screen while the next one is read, so that moving does not
+   * flicker. Opened by a click or Enter they do not: what is read right after it is never the finding before.
+   */
+  const [following, setFollowing] = useState(false)
+  const open = useCallback((row: { seq: number }, tab?: PanelTab, follow = false) => {
     setSelected(row.seq)
+    setFollowing(follow)
     if (tab) setPanelTab(tab)
   }, [])
   const close = useCallback(() => {
@@ -884,14 +890,14 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
                 </div>
               </aside>
             )}>
-              <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="side" onClose={close} onRelevant={(on, key) => void mark(selected, on, key)} style={{ width }} />
+              <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="side" keepPrevious={following} onClose={close} onRelevant={(on, key) => void mark(selected, on, key)} style={{ width }} />
             </ErrorBoundary>
           </>
         )}
       </div>
       {selected !== null && mode === 'drawer' && (
         <ErrorBoundary resetKey={`${selected}|${panelTab}`} label="The details panel">
-          <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="drawer" onClose={close} onRelevant={(on, key) => void mark(selected, on, key)} />
+          <FindingPanel runId={id} seq={selected} rev={rev} tab={panelTab} onTab={setPanelTab} mode="drawer" keepPrevious={following} onClose={close} onRelevant={(on, key) => void mark(selected, on, key)} />
         </ErrorBoundary>
       )}
       {confirmAll && (
@@ -910,7 +916,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
         </ConfirmDialog>
       )}
       <p className="meta fkeys" id="fgrid-keys" data-noselmenu>
-        In the list: <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Enter</kbd> opens the details, <kbd>M</kbd> marks relevant (or takes the mark off), <kbd>Esc</kbd> closes the details. Select text to copy it or filter it out.
+        In the list: <kbd>↑</kbd> <kbd>↓</kbd> move (open details move along), <kbd>Enter</kbd> opens the details, <kbd>M</kbd> marks relevant (or takes the mark off), <kbd>Esc</kbd> closes the details. Select text to copy it or filter it out.
       </p>
       <SelectionMenu scope={sectionRef} onFilterOut={(text) => void filterOut(text)} />
       <span className="sr-only" role="status">

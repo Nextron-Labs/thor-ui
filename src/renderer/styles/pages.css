@@ -738,7 +738,9 @@ a.statusbar__item:focus-visible {
   box-shadow: var(--ring), var(--bar-sel), var(--bar-rel);
   cursor: default;
 }
-.frow:hover {
+/* Not while the reader moves with the keys (data-keys, set by FindingGrid until the pointer moves): the row under a resting pointer would
+   look like a second place beside the cursor. */
+.fgrid__scroll:not([data-keys]) .frow:hover {
   background: var(--hover);
 }
 .frow[aria-selected='true'] {
@@ -749,7 +751,7 @@ a.statusbar__item:focus-visible {
   background: var(--mark-bg);
   --bar-rel: inset 3px 0 0 var(--mark);
 }
-.frow[data-relevant='true']:hover {
+.fgrid__scroll:not([data-keys]) .frow[data-relevant='true']:hover {
   background: linear-gradient(var(--hover), var(--hover)), var(--mark-bg);
 }
 .frow[data-relevant='true'][aria-selected='true'] {
@@ -960,6 +962,12 @@ a.statusbar__item:focus-visible {
   display: flex;
   flex-direction: column;
   gap: var(--s-5);
+}
+/* The finding before, kept while the next one is read (see FindingPanel): dimmed only when that takes a moment, so that moving through the
+   list with the arrow keys does not flicker. */
+.dpanel__body--stale {
+  opacity: 0.6;
+  transition: opacity 0s linear 120ms;
 }
 .dpanel__tags {
   display: inline-flex;
@@ -1257,7 +1265,7 @@ a.statusbar__item:focus-visible {
   transition: opacity 0.12s;
 }
 /* The star shows where the reader is looking: the row under the pointer, the open one, the one with keyboard focus; always on a relevant one. */
-.frow:hover .markbtn,
+.fgrid__scroll:not([data-keys]) .frow:hover .markbtn,
 .frow[aria-selected='true'] .markbtn,
 .fgrid__scroll:focus-visible .frow[data-active='true'] .markbtn,
 .markbtn:focus-visible,

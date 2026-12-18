@@ -14,6 +14,8 @@ const HEAD_H = 32
 const OVERSCAN = 6
 /** Marks set this soon after the last one are taken as the same action (a double click, a key pressed twice). */
 const REPEAT_MS = 400
+/** With an arrow key held down, the open details show the finding the cursor stops on, this long after the last repeat. */
+const FOLLOW_HELD_MS = 150
 
 export type PanelTab = 'object' | 'reasons' | 'context' | 'notes' | 'raw'
 
@@ -178,7 +180,8 @@ interface Props {
   dir: 'asc' | 'desc'
   onSort(k: FindingSort): void
   selectedSeq: number | null
-  onOpen(row: FindingRow, tab?: PanelTab): void
+  /** Opens a finding in the details; `follow` when they follow the cursor (the arrow keys while they are open). */
+  onOpen(row: FindingRow, tab?: PanelTab, follow?: boolean): void
   /** Marks the finding relevant, or takes the mark off (the star, or M on the active row). */
   onRelevant(row: FindingRow): void
   /** How many rows at the start of the list are relevant. */
@@ -338,22 +341,75 @@ export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort,
     [scrollerRef, bodyH]
   )
 
-  const move = (i: number) => {
+  /**
+   * The details are open and the reader moved with the keys: the details follow the active row, as a reading pane follows the cursor in a
+   * mail program. Once the row's page of the list is there (Page Down and End can land on one that is still being read).
+   */
+  const follow = useRef(false)
+  /** A key held down: the details wait until it is let go, so that not every finding passed on the way is read. */
+  const followHeld = useRef(false)
+  const followTimer = useRef(0)
+  const [followTick, setFollowTick] = useState(0)
+  useEffect(() => () => window.clearTimeout(followTimer.current), [])
+  useEffect(() => {
+    if (!follow.current || followHeld.current) return
+    if (selectedSeq === null) {
+      follow.current = false // the details were closed meanwhile
+      return
+    }
+    const row = getRow(activeIndex)
+    if (!row) return
+    follow.current = false
+    if (row.seq !== selectedSeq) onOpen(row, undefined, true)
+  }, [activeIndex, getRow, selectedSeq, onOpen, followTick])
+  useEffect(() => {
+    follow.current = false
+    window.clearTimeout(followTimer.current)
+  }, [resetKey])
+
+  /**
+   * Moving with the keys: the row under a pointer that stays where it is would still look pointed at (grey, with its star), a second
+   * place beside the cursor. Until the pointer moves again, rows show no hover (data-keys on the grid, see pages.css). Set on the element
+   * itself, not in a render: it changes with every key and every move of the pointer.
+   */
+  const pointerAt = useRef<{ x: number; y: number } | null>(null)
+  const keysOn = (on: boolean) => scrollerRef.current?.toggleAttribute('data-keys', on)
+  const onPointerMove = (e: React.PointerEvent) => {
+    onActivity()
+    // The same place again is not a move (a list that scrolls under the pointer can report one).
+    const at = pointerAt.current
+    pointerAt.current = { x: e.clientX, y: e.clientY }
+    if (at && at.x === e.clientX && at.y === e.clientY) return
+    keysOn(false)
+  }
+
+  const move = (i: number, held: boolean) => {
+    keysOn(true)
     const n = Math.max(0, Math.min(total - 1, i))
     setActiveIndex(n)
     reveal(n)
+    if (selectedSeq === null) return
+    follow.current = true
+    followHeld.current = held
+    window.clearTimeout(followTimer.current)
+    // Key repeat comes every 30 to 90 ms: a pause longer than that is the key let go.
+    if (held)
+      followTimer.current = window.setTimeout(() => {
+        followHeld.current = false
+        setFollowTick((t) => t + 1)
+      }, FOLLOW_HELD_MS)
   }
   const onKeyDown = (e: KeyboardEvent) => {
     onActivity()
     if (e.target !== e.currentTarget) return // keys on the header's sort buttons belong to those buttons
     const page = Math.max(1, Math.floor(bodyH / ROW_H) - 1)
     switch (e.key) {
-      case 'ArrowDown': e.preventDefault(); return move(activeIndex + 1)
-      case 'ArrowUp': e.preventDefault(); return move(activeIndex - 1)
-      case 'PageDown': e.preventDefault(); return move(activeIndex + page)
-      case 'PageUp': e.preventDefault(); return move(activeIndex - page)
-      case 'Home': e.preventDefault(); return move(0)
-      case 'End': e.preventDefault(); return move(total - 1)
+      case 'ArrowDown': e.preventDefault(); return move(activeIndex + 1, e.repeat)
+      case 'ArrowUp': e.preventDefault(); return move(activeIndex - 1, e.repeat)
+      case 'PageDown': e.preventDefault(); return move(activeIndex + page, e.repeat)
+      case 'PageUp': e.preventDefault(); return move(activeIndex - page, e.repeat)
+      case 'Home': e.preventDefault(); return move(0, false)
+      case 'End': e.preventDefault(); return move(total - 1, false)
       case 'Enter':
       case ' ': {
         const row = getRow(activeIndex)
@@ -452,7 +508,7 @@ export function FindingGrid({ total, loading, getRow, ensure, sort, dir, onSort,
         onScroll={onScroll}
         onMouseDown={onMouseDown}
         onKeyDown={onKeyDown}
-        onPointerMove={onActivity}
+        onPointerMove={onPointerMove}
         onWheel={onActivity}
       >
         <div className="fgrid__head" role="row" aria-rowindex={1} data-noselmenu>

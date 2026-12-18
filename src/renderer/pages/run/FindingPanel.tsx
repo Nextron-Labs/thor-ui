@@ -1,10 +1,10 @@
 import { ArrowLeft, CircleAlert, EyeOff, Pilcrow, Star, X } from 'lucide-react'
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { hasHidden, visibleJson, visibleText } from '../../../shared/evidenceText'
 import { formatBytes, formatCount, formatDateTimeZone } from '../../../shared/format'
 import { describeIssue } from '../../../shared/findingIssues'
 import { hidingFilters } from '../../../shared/triage'
-import type { FindingDetail } from '../../../shared/types'
+import type { FindingDetail, NoteState } from '../../../shared/types'
 import { useAsync } from '../../lib/useAsync'
 import { SeverityBadge } from '../../ui/Badges'
 import { Button } from '../../ui/Button'
@@ -17,6 +17,8 @@ import { ReasonsList } from './ReasonsList'
 import { hiddenObjectText, type PanelTab } from './FindingGrid'
 
 const RAW_LIMIT = 150_000
+/** How long the finding before stays on screen while the next one is read; after that the details say they are loading. */
+const KEEP_MS = 300
 
 const KV = ({ label, children }: { label: string; children: ReactNode }) => (
   <>
@@ -200,15 +202,42 @@ interface Props {
   tab: PanelTab
   onTab(t: PanelTab): void
   mode: 'side' | 'drawer'
+  /** The details follow the cursor in the list: the finding before stays on screen while this one is read (see below). */
+  keepPrevious?: boolean
   onClose(): void
   /** Marks the finding relevant (true) or takes the mark off (false). The key is the finding's identity as the panel read it. */
   onRelevant(on: boolean, key?: string): void
   style?: React.CSSProperties
 }
 
-export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRelevant, style }: Props) {
+export function FindingPanel({ runId, seq, rev, tab, onTab, mode, keepPrevious = false, onClose, onRelevant, style }: Props) {
   const d = useAsync(() => window.lab.finding(runId, seq), [runId, seq, rev])
-  const detail = d.data && d.data.row.seq === seq ? d.data : undefined
+  // With the note open, the note of the next finding is read with it, so that the note changes in one step too (not after a "Loading note…").
+  const note = useAsync(tab === 'notes' ? () => window.lab.note(runId, seq).then((n) => ({ seq, n })) : null, [runId, seq, tab])
+  const noteReady = tab !== 'notes' || !!note.error || !note.data || note.data.seq === seq
+  const current = d.data && d.data.row.seq === seq && noteReady ? d.data : undefined
+  /**
+   * While the next finding is read (a few milliseconds) as the details follow the arrow keys in the list, the one before stays on screen
+   * instead of a flash of "Loading…", and everything in the details belongs to it until the next one is there. Only for KEEP_MS: a finding
+   * that takes longer to read says it is loading. Not after a click or Enter (keepPrevious false): what is read right after one, by a
+   * person or a test, is then never the finding before.
+   */
+  const visit = useRef({ runId, seq, n: 0 })
+  // Each finding asked for is a visit of its own: back on a finding within KEEP_MS (Down, then Up) is not one that took long.
+  if (visit.current.runId !== runId || visit.current.seq !== seq) visit.current = { runId, seq, n: visit.current.n + 1 }
+  const n = visit.current.n
+  const [late, setLate] = useState(-1)
+  useEffect(() => {
+    const t = window.setTimeout(() => setLate(n), KEEP_MS)
+    return () => window.clearTimeout(t)
+  }, [n])
+  const currentNote = current && note.data?.seq === seq ? note.data.n : undefined
+  const shown = useRef<{ runId: string; detail: NonNullable<typeof current>; note?: NoteState }>(undefined)
+  if (current) shown.current = { runId, detail: current, note: currentNote }
+  const stale = keepPrevious && !current && !d.error && late !== n && shown.current?.runId === runId ? shown.current.detail : undefined
+  const detail = current ?? stale
+  const shownNote = current ? currentNote : stale ? shown.current?.note : undefined
+  const shownSeq = detail?.row.seq ?? seq
   const ref = useRef<HTMLElement>(null)
 
   useEffect(() => {
@@ -282,7 +311,7 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
                   className={`relbtn${row.relevant ? ' relbtn--on' : ''}`}
                   aria-label={row.relevant ? 'Relevant. Take the mark off' : undefined}
                   title={row.relevant ? 'Relevant: listed first, and no filter hides it. Click to take the mark off (M in the list).' : 'Mark this finding as relevant: it is then listed first, and no filter hides it (M in the list).'}
-                  onClick={() => onRelevant(!row.relevant, detail?.recordKey)}
+                  onClick={() => !stale && onRelevant(!row.relevant, detail?.recordKey)} // the mark is for the finding being opened, not this one
                 >
                   {row.relevant ? 'Relevant' : 'Mark relevant'}
                 </Button>
@@ -379,19 +408,19 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
             ]}
           />
         </div>
-        <div className="dpanel__body" role="tabpanel" id={`fp-panel-${tab}`} aria-labelledby={`fp-tab-${tab}`} tabIndex={0}>
+        <div className={`dpanel__body${stale ? ' dpanel__body--stale' : ''}`} role="tabpanel" id={`fp-panel-${tab}`} aria-labelledby={`fp-tab-${tab}`} aria-busy={!!stale || undefined} tabIndex={0}>
           {!detail ? (
             d.error ? null : <p className="muted">Loading…</p>
           ) : tab === 'object' ? (
             <ObjectTab d={detail} />
           ) : tab === 'reasons' ? (
-            <ReasonsList runId={runId} seq={seq} total={detail.row.reasonCount} />
+            <ReasonsList runId={runId} seq={shownSeq} total={detail.row.reasonCount} />
           ) : tab === 'notes' ? (
-            <NoteEditor key={`${runId}:${seq}`} runId={runId} seq={seq} />
+            <NoteEditor key={`${runId}:${shownSeq}`} runId={runId} seq={shownSeq} loaded={shownNote} />
           ) : tab === 'context' ? (
             <ContextTab d={detail} />
           ) : (
-            <RawTab runId={runId} seq={seq} />
+            <RawTab runId={runId} seq={shownSeq} />
           )}
         </div>
       </aside>
