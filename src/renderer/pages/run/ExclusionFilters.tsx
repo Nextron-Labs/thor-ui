@@ -2,7 +2,7 @@ import { Download, Eye, EyeOff, Plus, Upload, X } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { formatCount, plural } from '../../../shared/format'
 import { filterLabel, parseFilterText } from '../../../shared/triage'
-import type { ExclusionFilterInfo, Severity, TriageState } from '../../../shared/types'
+import type { DeactivatedRuleInfo, ExclusionFilterInfo, Severity, TriageState } from '../../../shared/types'
 import { Banner } from '../../ui/Banner'
 import { Button } from '../../ui/Button'
 import { Ic } from '../../ui/Ic'
@@ -14,20 +14,22 @@ import { Ic } from '../../ui/Ic'
  */
 export function HiddenButton({ state, open, onToggle, controls, ringing }: { state: TriageState | null; open: boolean; onToggle(): void; controls: string; ringing?: boolean }) {
   const filters = state?.filters.length ?? 0
+  const rules = state?.rules.length ?? 0
   const hidden = state?.hidden ?? 0
+  const by = [filters > 0 ? plural(filters, 'filter') : '', rules > 0 ? plural(rules, 'rule') : ''].filter(Boolean).join(' and ')
   const title =
-    filters === 0
-      ? 'Hide findings by text. Select text in a finding and choose Filter out.'
-      : `${plural(filters, 'filter')} hide${filters === 1 ? 's' : ''} ${plural(hidden, 'finding')}. Show the filters, to look at them or remove one.`
+    filters + rules === 0
+      ? 'Hide findings by text. Select text in a finding and choose Filter out, or hide the matches of a noisy rule in Matching rules.'
+      : `${by} hide ${plural(hidden, 'finding')}. Show them, to look at them or remove one.`
   return (
     <button
       type="button"
       className="btn btn--sm xbtn"
-      data-active={filters > 0 || undefined}
+      data-active={filters + rules > 0 || undefined}
       data-ringing={ringing || undefined}
       aria-expanded={open}
       aria-controls={controls}
-      aria-label={state ? `Hidden: ${plural(hidden, 'finding')}, by ${plural(filters, 'filter')}` : 'Hidden by filters'}
+      aria-label={state ? `Hidden: ${plural(hidden, 'finding')}, by ${by || plural(0, 'filter')}` : 'Hidden by filters'}
       title={title}
       onClick={onToggle}
     >
@@ -82,6 +84,35 @@ function FilterChip({ filter, reviewing, onReview, onRemove }: { filter: Exclusi
   )
 }
 
+/** One rule whose matches are hidden: its name and type, how many findings that hides, a way to look at them, and a way to show its matches again. */
+function RuleChip({ rule, reviewing, onReview, onActivate }: { rule: DeactivatedRuleInfo; reviewing: boolean; onReview(r: DeactivatedRuleInfo): void; onActivate(r: DeactivatedRuleInfo): void }) {
+  return (
+    <li className="xchip" data-reviewing={reviewing || undefined}>
+      <span className="xchip__text" title={`${rule.kind}. Its matches are hidden: its findings leave the list, except those another rule matched too whose matches are not hidden.`}>
+        <code>{rule.name}</code>
+        <span className="xchip__kind">{rule.kind}</span>
+      </span>
+      <span className="xchip__n" title={`${plural(rule.findings, 'finding')} matched this rule; ${formatCount(rule.hides)} of them no other rule matched whose matches are not hidden`}>
+        {rule.findings === 0 ? 'no findings' : rule.hides > 0 ? bySeverityText(rule.bySeverity) : `none of ${formatCount(rule.findings)}: other rules matched them too`}
+      </span>
+      <button
+        type="button"
+        className="xchip__x"
+        aria-pressed={reviewing}
+        aria-label={`Look at the hidden matches of ${rule.name}`}
+        title={reviewing ? 'Back to the list' : 'Look at the findings hidden with this rule, to check them or to mark one relevant'}
+        disabled={rule.hides === 0}
+        onClick={() => onReview(rule)}
+      >
+        <Ic as={Eye} size={14} />
+      </button>
+      <button type="button" className="xchip__x" aria-label={`Show the matches of ${rule.name} again`} title="Show its matches again: the findings hidden with it are listed again" onClick={() => onActivate(rule)}>
+        <Ic as={X} size={14} />
+      </button>
+    </li>
+  )
+}
+
 /**
  * The filters in force, one under the other as chips, each with the number of findings it hides and an X; a field to add one by typing
  * (the keyboard way to do what Filter out does with a selection); how many findings are hidden; and what the saved file says if it
@@ -96,7 +127,10 @@ export function ExclusionPanel({
   onRemove,
   onClear,
   onImport,
-  onExport
+  onExport,
+  reviewingRule,
+  onReviewRule,
+  onActivateRule
 }: {
   id: string
   state: TriageState
@@ -110,6 +144,10 @@ export function ExclusionPanel({
   onImport(): void
   /** Writes this scan's filters to a filter set file. */
   onExport(): void
+  /** The deactivated rule whose findings the list shows now. */
+  reviewingRule: string | null
+  onReviewRule(r: DeactivatedRuleInfo): void
+  onActivateRule(r: DeactivatedRuleInfo): void
 }) {
   const [text, setText] = useState('')
   const [error, setError] = useState<string | undefined>()
@@ -124,27 +162,28 @@ export function ExclusionPanel({
     setError(problem)
     if (!problem) setText('')
   }
-  const { filters, hidden, keptVisible } = state
+  const { filters, rules, hidden, keptVisible } = state
+  const by = [filters.length > 0 ? plural(filters.length, 'filter') : '', rules.length > 0 ? plural(rules.length, 'rule') : ''].filter(Boolean).join(' and ')
   return (
     <section id={id} className="xpanel" aria-label="Filters that hide findings" data-noselmenu>
       <div className="xpanel__head">
-        <h2 className="xpanel__title">Hidden by filters</h2>
+        <h2 className="xpanel__title">{rules.length > 0 ? 'Hidden by filters and rules' : 'Hidden by filters'}</h2>
         <p className="meta xpanel__sub">
-          <span role="status">{filters.length === 0 ? 'No filters.' : `${plural(hidden, 'finding')} hidden by ${plural(filters.length, 'filter')}.`}</span> A finding that contains the text of a filter is left out of the list.
-          Findings you marked relevant are never left out.
+          <span role="status">{by ? `${plural(hidden, 'finding')} hidden by ${by}.` : 'No filters.'}</span> A finding that contains the text of a filter is left out of the list
+          {rules.length > 0 ? ', and so is one whose rules all have their matches hidden' : ''}. Findings you marked relevant are never left out.
         </p>
         <div className="xpanel__tools">
           {/* Filter sets: the filters of one case, used again in the scans of the next ones. */}
-          <Button size="sm" icon={Upload} onClick={onImport} title="Add the filters of a filter set file (.thor-filters.json) to this scan. You see what they would hide first.">
+          <Button size="sm" icon={Upload} onClick={onImport} title="Add the filters and hidden rule matches of a filter set file (.thor-filters.json) to this scan. You see what they would hide first.">
             Import…
           </Button>
           <Button
             size="sm"
             icon={Download}
             onClick={onExport}
-            disabled={filters.length === 0}
-            reason="There is no filter to export yet. Set one first."
-            title="Write the filters of this scan to a file, to import into the scans of other cases"
+            disabled={filters.length === 0 && rules.length === 0}
+            reason="There is nothing to export yet: add a filter, or hide the matches of a rule, first."
+            title="Write the filters and hidden rule matches of this scan to a file, to import into the scans of other cases"
           >
             Export…
           </Button>
@@ -163,6 +202,16 @@ export function ExclusionPanel({
             <FilterChip key={f.id} filter={f} reviewing={reviewing === f.id} onReview={onReview} onRemove={onRemove} />
           ))}
         </ul>
+      )}
+      {rules.length > 0 && (
+        <>
+          <h3 className="xpanel__subtitle">Rules with hidden matches</h3>
+          <ul className="xlist" aria-label="Rules with hidden matches">
+            {rules.map((r) => (
+              <RuleChip key={r.key} rule={r} reviewing={reviewingRule === r.key} onReview={onReviewRule} onActivate={onActivateRule} />
+            ))}
+          </ul>
+        </>
       )}
       <form className="xadd" onSubmit={submit}>
         <input
@@ -192,7 +241,8 @@ export function ExclusionPanel({
       </p>
       {keptVisible > 0 && (
         <p className="meta xpanel__note">
-          {plural(keptVisible, 'relevant finding')} contain{keptVisible === 1 ? 's' : ''} the text of a filter and stay{keptVisible === 1 ? 's' : ''} in the list. They are marked with <Ic as={EyeOff} size={12} />.
+          {plural(keptVisible, 'relevant finding')}{' '}
+          {rules.length > 0 ? 'would be hidden by a filter or by hidden rule matches and' : `contain${keptVisible === 1 ? 's' : ''} the text of a filter and`} stay{keptVisible === 1 ? 's' : ''} in the list. They are marked with <Ic as={EyeOff} size={12} />.
         </p>
       )}
       {state.unmatched > 0 && (

@@ -24,6 +24,7 @@ import { ConfigTab } from './run/ConfigTab'
 import { DiagnosticsTab } from './run/DiagnosticsTab'
 import { FindingsTab } from './run/FindingsTab'
 import { IssuesTab } from './run/IssuesTab'
+import { RulesTab } from './run/RulesTab'
 import { HandoverButton } from './run/HandoverButton'
 import { ActivityTab } from './run/ActivityTab'
 
@@ -59,7 +60,7 @@ function stateNote(run: RunSummary): { icon: LucideIcon; tone: string; text: Rea
   }
 }
 
-export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: RunTab; finding?: number; findingKey?: string }) {
+export function RunPage({ id, tab, finding, findingKey, rule }: { id: string; tab: RunTab; finding?: number; findingKey?: string; rule?: string }) {
   const { runs, reloadRuns } = useLab()
   const run = runs.find((r) => r.config.id === id)
   const now = useNow(!!run && isActive(run.state))
@@ -291,6 +292,7 @@ export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: Run
           current={tab}
           items={[
             { key: 'findings', label: 'Findings', count: totalFindings(run), href: href('findings') },
+            { key: 'rules', label: 'Matching rules', href: href('rules') },
             { key: 'issues', label: 'Scan issues', count: run.issueCount, tone: issueTone, href: href('issues') },
             { key: 'activity', label: 'Activity', href: href('activity') },
             { key: 'config', label: 'Configuration', href: href('config') },
@@ -300,8 +302,13 @@ export function RunPage({ id, tab, finding, findingKey }: { id: string; tab: Run
       </div>
       {/* Findings stays mounted so filters, scroll position and the open finding survive tab changes. */}
       <div className="runbody" hidden={tab !== 'findings'}>
-        <FindingsTab run={run} initialFinding={finding} initialKey={findingKey} />
+        <FindingsTab run={run} initialFinding={finding} initialKey={findingKey} initialRule={rule} />
       </div>
+      {tab === 'rules' && (
+        <div className="runbody">
+          <RulesTab run={run} />
+        </div>
+      )}
       {tab === 'issues' && (
         <div className="runbody">
           <IssuesTab run={run} />

@@ -1,13 +1,15 @@
+import { checkRule, MAX_RULES_OFF, ruleKey } from './rules'
 import { filterKey, filterPieces, foldText, MAX_FILTER_CHARS, MAX_FILTER_PARTS, MAX_FILTERS, MIN_PART_CHARS, parseFilterText } from './triage'
-import type { ExclusionFilter } from './types'
+import type { DeactivatedRule, ExclusionFilter } from './types'
 
 /**
- * A filter set: the text filters of one scan written to a file of their own, `<name>.thor-filters.json`, to be read into the scans of
- * other cases. Only the texts go into it. Relevant marks and analyst notes belong to one case and name findings by the hash of their
- * record, so they mean nothing in another scan and stay out.
+ * A filter set: the text filters and the deactivated rules of one scan written to a file of their own, `<name>.thor-filters.json`, to be
+ * read into the scans of other cases. Only the texts and the rule names go into it. Relevant marks and analyst notes belong to one case
+ * and name findings by the hash of their record, so they mean nothing in another scan and stay out.
  *
  * The file is meant to be read and kept by people (by e-mail, in a Git repository): JSON with two spaces, one filter per entry, a
- * filter of several parts (a finding must contain all of them) as a list of its parts.
+ * filter of several parts (a finding must contain all of them) as a list of its parts, a rule by its name and THOR's kind of rule.
+ * "rules" is left out when there are none, and "filters" may be empty when there are rules.
  *
  *   {
  *     "format": "thor-ui-filters",
@@ -19,6 +21,9 @@ import type { ExclusionFilter } from './types'
  *     "filters": [
  *       { "text": "WinSxS Executable File Creation By Non-System Process", "createdAt": "2026-10-16T08:31:02.000Z" },
  *       { "text": ["\\Windows\\WinSxS\\", "WerFault.exe"], "createdAt": "2026-10-16T08:35:40.000Z" }
+ *     ],
+ *     "rules": [
+ *       { "name": "WinSCP - Potential Exfiltration Tool IOC", "kind": "Filename IOC", "createdAt": "2026-10-16T08:40:11.000Z" }
  *     ]
  *   }
  *
@@ -39,6 +44,13 @@ export interface FilterSetEntry {
   createdAt?: string
 }
 
+/** One deactivated rule of a set: its name and kind, and when it was first deactivated, if the file says. */
+export interface FilterSetRule {
+  name: string
+  kind: string
+  createdAt?: string
+}
+
 export interface FilterSet {
   name?: string
   description?: string
@@ -47,7 +59,9 @@ export interface FilterSet {
   exportedAt?: string
   /** Each filter once, in the order of the file. */
   filters: FilterSetEntry[]
-  /** Filters that the file holds more than once (the same parts, whatever their case or order): read once. */
+  /** Each deactivated rule once, in the order of the file. */
+  rules: FilterSetRule[]
+  /** Filters (the same parts, whatever their case or order) and rules that the file holds more than once: read once. */
   repeated: number
 }
 
@@ -96,8 +110,12 @@ export function checkSetDescription(v: unknown): string | undefined {
   return text || undefined
 }
 
-/** The file an export writes, for the filters of a scan. */
-export function filterSetJson(filters: ExclusionFilter[], meta: { appVersion: string; exportedAt: string; name?: string; description?: string }): string {
+/** The file an export writes, for the filters and the deactivated rules of a scan. */
+export function filterSetJson(
+  filters: ExclusionFilter[],
+  meta: { appVersion: string; exportedAt: string; name?: string; description?: string },
+  rules: DeactivatedRule[] = []
+): string {
   const data = {
     format: FILTER_SET_FORMAT,
     version: FILTER_SET_VERSION,
@@ -105,7 +123,8 @@ export function filterSetJson(filters: ExclusionFilter[], meta: { appVersion: st
     ...(meta.description ? { description: meta.description } : {}),
     appVersion: meta.appVersion,
     exportedAt: meta.exportedAt,
-    filters: filters.map((f) => ({ text: fileText(f.text), createdAt: f.createdAt }))
+    filters: filters.map((f) => ({ text: fileText(f.text), createdAt: f.createdAt })),
+    ...(rules.length > 0 ? { rules: rules.map((r) => ({ name: r.name, kind: r.kind, createdAt: r.createdAt })) } : {})
   }
   return JSON.stringify(data, null, 2) + '\n'
 }
@@ -133,6 +152,16 @@ function readEntry(v: unknown): { text: string; createdAt?: string } | { error: 
   if (!parsed.ok) return { error: parsed.error.startsWith('That is too much') ? `is too long (at most ${MAX_FILTER_PARTS} parts and ${MAX_FILTER_CHARS.toLocaleString('en-US')} characters)` : parsed.error.replace(/\.$/, '').toLowerCase() }
   if (o.createdAt !== undefined && !isTime(o.createdAt)) return { error: 'has a "createdAt" that is not a date and time' }
   return { text: parsed.text, ...(isTime(o.createdAt) ? { createdAt: new Date(o.createdAt).toISOString() } : {}) }
+}
+
+/** What is wrong with one rule of a file, or the rule. */
+function readRule(v: unknown): FilterSetRule | { error: string } {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return { error: 'is not an entry with a "name" and a "kind"' }
+  const o = v as Record<string, unknown>
+  const checked = checkRule(o.name, o.kind)
+  if (!checked.ok) return { error: checked.error }
+  if (o.createdAt !== undefined && !isTime(o.createdAt)) return { error: 'has a "createdAt" that is not a date and time' }
+  return { name: checked.name, kind: checked.kind, ...(isTime(o.createdAt) ? { createdAt: new Date(o.createdAt).toISOString() } : {}) }
 }
 
 /** What a file that is not a filter set looks like, for a message that says what it is instead. */
@@ -176,8 +205,11 @@ export function parseFilterSet(text: string): FilterSetRead {
   const appVersion = typeof o.appVersion === 'string' ? foldText(o.appVersion).trim() || undefined : undefined
   const exportedAt = isTime(o.exportedAt) ? new Date(o.exportedAt).toISOString() : undefined
   if (!Array.isArray(o.filters)) return { ok: false, error: 'This filter set has no list of "filters". It may be damaged.' }
-  if (o.filters.length === 0) return { ok: false, error: 'This filter set holds no filters.' }
+  if (o.rules !== undefined && !Array.isArray(o.rules)) return { ok: false, error: 'This filter set has "rules" that are not a list. It may be damaged.' }
+  const ruleList: unknown[] = Array.isArray(o.rules) ? o.rules : []
+  if (o.filters.length === 0 && ruleList.length === 0) return { ok: false, error: 'This filter set holds no filters and no rules.' }
   if (o.filters.length > MAX_FILTERS) return { ok: false, error: `This filter set holds ${o.filters.length.toLocaleString('en-US')} filters. A scan holds at most ${MAX_FILTERS}.` }
+  if (ruleList.length > MAX_RULES_OFF) return { ok: false, error: `This filter set holds ${ruleList.length.toLocaleString('en-US')} rules. A scan hides the matches of at most ${MAX_RULES_OFF.toLocaleString('en-US')} rules.` }
   const problems: string[] = []
   const filters: FilterSetEntry[] = []
   const seen = new Set<string>()
@@ -190,11 +222,24 @@ export function parseFilterSet(text: string): FilterSetRead {
     seen.add(key)
     filters.push(r)
   })
+  const rules: FilterSetRule[] = []
+  const seenRules = new Set<string>()
+  ruleList.forEach((v, i) => {
+    const r = readRule(v)
+    if ('error' in r) return void problems.push(`Rule ${i + 1} ${r.error}.`)
+    const key = ruleKey(r.kind, r.name)
+    if (seenRules.has(key)) return void repeated++
+    seenRules.add(key)
+    rules.push(r)
+  })
   if (problems.length > 0) {
-    const more = problems.length > 3 ? ` ${problems.length - 3} more filters have problems too.` : ''
+    const more = problems.length > 3 ? ` ${problems.length - 3} more entries have problems too.` : ''
     return { ok: false, error: `This filter set was not imported. ${problems.slice(0, 3).join(' ')}${more}` }
   }
-  return { ok: true, set: { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(appVersion ? { appVersion } : {}), ...(exportedAt ? { exportedAt } : {}), filters, repeated } }
+  return {
+    ok: true,
+    set: { ...(name ? { name } : {}), ...(description ? { description } : {}), ...(appVersion ? { appVersion } : {}), ...(exportedAt ? { exportedAt } : {}), filters, rules, repeated }
+  }
 }
 
 /** The name an export suggests for its file: the set's name, or the host's, made safe for any file system. */

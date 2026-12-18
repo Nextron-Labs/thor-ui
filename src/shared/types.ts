@@ -151,6 +151,8 @@ export interface RelevantMark {
   at: string
   /** The finding contains the text of this many exclusion filters. It stays visible because it is relevant. */
   excludedBy?: number
+  /** Every rule that matched it is deactivated. It stays visible because it is relevant. */
+  rulesOff?: boolean
 }
 
 export type FindingSort = 'level' | 'score' | 'object' | 'reasons' | 'module'
@@ -173,6 +175,13 @@ export interface FindingQuery {
   locate?: number
   /** Only the findings that contain the text of this exclusion filter, which are the ones it hides (and the relevant ones it leaves). */
   hiddenBy?: string
+  /** Only the findings this rule matched (its key, see shared/rules.ts): a lens like the module. */
+  rule?: string
+  /**
+   * Only the findings of this deactivated rule that the deactivated rules hide (every rule that matched them is deactivated), relevant
+   * ones included: what Review shows for a rule.
+   */
+  hiddenByRule?: string
   sort?: FindingSort
   dir?: 'asc' | 'desc'
   /** Snapshot: only findings with seq < upTo take part. Keeps the list stable while new ones arrive. */
@@ -218,16 +227,40 @@ export interface ExclusionFilterInfo extends ExclusionFilter {
   bySeverity: Record<Severity, number>
 }
 
+/**
+ * A rule the reader deactivated in a scan. A finding is hidden when every rule that matched it is deactivated: one that another rule
+ * matched too stays in the list. Saved with the scan, like the filters.
+ */
+export interface DeactivatedRule {
+  name: string
+  /** THOR's kind of rule ("YARA Rule", "Sigma Rule", "Filename IOC", ...). */
+  kind: string
+  /** ISO time. */
+  createdAt: string
+}
+
+export interface DeactivatedRuleInfo extends DeactivatedRule {
+  /** The rule's key (see shared/rules.ts). */
+  key: string
+  /** Findings of this scan it matched. */
+  findings: number
+  /** Of those, the ones that are hidden because every rule that matched them is deactivated, relevant ones included (they stay visible). */
+  hides: number
+  bySeverity: Record<Severity, number>
+}
+
 /** What the reader of a scan decided about its findings: what to hide and what is relevant. Saved with the scan, next to its results. */
 export interface TriageState {
   /** Changes with every decision. A list read at another revision has to be read again. */
   rev: number
   filters: ExclusionFilterInfo[]
+  /** Deactivated rules, also those that matched nothing in this scan (yet). */
+  rules: DeactivatedRuleInfo[]
   /** Findings marked relevant that are in this scan's log. */
   relevant: number
-  /** Findings hidden by the filters right now (a relevant finding is never hidden). */
+  /** Findings hidden by the filters and the deactivated rules right now (a relevant finding is never hidden). */
   hidden: number
-  /** Relevant findings that contain a filter's text and stay visible because they are relevant. */
+  /** Relevant findings that a filter or the deactivated rules would hide, and that stay visible because they are relevant. */
   keptVisible: number
   /** Marks whose findings are not in the scan's log (the log was replaced after they were set). They stay in the saved file. */
   unmatched: number
@@ -270,6 +303,13 @@ export interface FilterSetPreview {
   fresh: { text: string; hides: number; bySeverity: Record<Severity, number> }[]
   /** Texts of the set that are filters of this scan already: skipped. */
   existing: string[]
+  /**
+   * The rules of the set that are not deactivated in this scan yet: the findings of this scan each matched, and of those the ones that
+   * would be hidden (every rule that matched them deactivated, with the others of the set), relevant ones included.
+   */
+  freshRules: { name: string; kind: string; findings: number; hides: number; bySeverity: Record<Severity, number> }[]
+  /** Rules of the set that are deactivated in this scan already: skipped. */
+  existingRules: { name: string; kind: string }[]
   /** Findings in the list now that the new filters would take out of it, each counted once. */
   wouldHide: number
   wouldHideBySeverity: Record<Severity, number>
@@ -277,6 +317,8 @@ export interface FilterSetPreview {
   kept: number
   /** How many more filters the scan can hold. */
   room: number
+  /** How many more deactivated rules the scan can hold. */
+  ruleRoom: number
   /** The findings of the scan so far. */
   findings: number
 }
@@ -293,7 +335,9 @@ export interface FilterImportPreview extends FilterSetPreview {
   exportedAt?: string
   /** Filters in the file, each counted once. */
   total: number
-  /** Filters the file holds more than once. */
+  /** Deactivated rules in the file, each counted once. */
+  totalRules: number
+  /** Filters and rules the file holds more than once. */
   repeated: number
 }
 
@@ -304,7 +348,9 @@ export interface FilterImportResult {
   error?: string
   /** The ids of the filters the import added: Undo removes these. */
   added?: string[]
-  /** Texts of the set that were filters already. */
+  /** The keys of the rules the import deactivated: Undo activates these again. */
+  addedRules?: string[]
+  /** Texts and rules of the set that were filters or deactivated rules already. */
   skipped?: number
   newlyHidden?: number
   newlyHiddenBySeverity?: Record<Severity, number>
@@ -319,6 +365,8 @@ export interface FilterExportResult {
   error?: string
   path?: string
   count?: number
+  /** Deactivated rules written. */
+  rules?: number
 }
 
 /** What the saved metadata remembers about a relevant finding, so that the file can be read without the log. */
@@ -363,6 +411,8 @@ export interface FindingDetail {
   localPath?: string
   /** The finding is not in the list: this many exclusion filters hide it (it is open because it was opened before they were set). */
   hiddenBy?: number
+  /** The finding is not in the list: every rule that matched it is deactivated. */
+  hiddenByRules?: boolean
   subject: Record<string, unknown>
   meta: Record<string, unknown>
   related: RelatedObject[]
@@ -392,6 +442,9 @@ export interface ReasonItem {
   references: string[]
   matched: ReasonMatch[]
   matchedTotal: number
+  /** The rule behind the reason (see shared/rules.ts), and whether it is deactivated in this scan. */
+  ruleKey?: string
+  ruleOff?: boolean
 }
 
 export interface ReasonsPage {
@@ -904,4 +957,89 @@ export interface CrossScanResult {
   truncated: boolean
   searchedAt: string
   query: CrossScanQuery
+}
+
+/** A rule that matched findings of a scan, as the Matching rules tab lists it (see FindingStore.ruleList). */
+export interface RuleRow {
+  /** Its identity in THOR UI: the kind and the name (see shared/rules.ts). */
+  key: string
+  name: string
+  /** THOR's kind of rule: "YARA Rule", "Sigma Rule", "Filename IOC", ... */
+  kind: string
+  /** The rule's own score (THOR's signature score). The highest seen, when its findings differ (an IOC list has one per entry). */
+  score?: number
+  /** The lowest score seen, when it differs from the highest. */
+  scoreMin?: number
+  /** Findings it matched, relevant and hidden ones included. */
+  findings: number
+  bySeverity: Record<Severity, number>
+  /** Of those, the findings no other rule matched: what deactivating it hides on its own. */
+  alone: number
+  /** When it was deactivated (ISO time); absent for a rule that is on. */
+  off?: string
+  /** Its findings that are hidden now because every rule that matched them is deactivated, relevant ones included. */
+  hides: number
+}
+
+export interface RuleList {
+  rev: number
+  /** The findings of the scan so far. */
+  findings: number
+  rules: RuleRow[]
+}
+
+/** What deactivating a rule does to the list of findings now (for a rule that is on), or does (for one that is off). */
+export interface RuleEffect {
+  /** Findings that leave the list (or have left it): no other rule that is on matched them. */
+  hides: number
+  bySeverity: Record<Severity, number>
+  /** Findings another rule that is on matched too: they stay in the list. */
+  shared: number
+  /** Relevant findings that it would hide: they stay. */
+  kept: number
+  /** Findings a text filter hides already. */
+  filtered: number
+  /** Findings THOR logged only some of the reasons of (it counted more): never hidden by rules, as the others are not known. */
+  partial: number
+}
+
+/** One rule of a scan, with what it says about itself and where its findings are (see FindingStore.ruleDetail). */
+export interface RuleDetail {
+  row: RuleRow
+  description?: string
+  author?: string
+  date?: string
+  id?: string
+  tags: string[]
+  references: string[]
+  falsePositives: string[]
+  effect: RuleEffect
+  /** The folders (or containers) with the most of its findings. */
+  places: { place: string; n: number }[]
+  /** How many different folders its findings are in. */
+  placeCount: number
+  /** Its findings THOR logged no path for: log lines whose file it did not log, event log entries, registry values and the like. */
+  noPlace: number
+  /** The rules that matched the same findings, most first. */
+  also: { key: string; name: string; kind: string; n: number; off?: boolean }[]
+  /** The modules that reported its findings. */
+  modules: { name: string; n: number }[]
+}
+
+/** The answer to deactivating rules or activating them again. */
+export interface RuleChangeResult {
+  ok: boolean
+  error?: string
+  /** The keys of the rules that changed (ones that were so already are left out): Undo changes these back. */
+  changed?: string[]
+  /** Findings that left the list (deactivated) or came back to it (activated). */
+  findings?: number
+  bySeverity?: Record<Severity, number>
+  /** Of the rules' findings: the ones another rule that is on matched too, which stay in the list. */
+  shared?: number
+  /** Of the rules' findings: the ones whose reasons THOR did not all log, which the rules never hide. */
+  partial?: number
+  /** Relevant findings that the rules would hide: they stay. */
+  kept?: number
+  state?: TriageState
 }

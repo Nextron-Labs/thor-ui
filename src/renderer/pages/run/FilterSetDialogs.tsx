@@ -1,7 +1,7 @@
 import { FolderOpen } from 'lucide-react'
 import { useState } from 'react'
 import { checkSetDescription, checkSetName, MAX_SET_DESCRIPTION, MAX_SET_NAME } from '../../../shared/filterSet'
-import { formatShortDateTime, plural } from '../../../shared/format'
+import { formatCount, formatShortDateTime, plural } from '../../../shared/format'
 import type { FilterImportPreview, Severity } from '../../../shared/types'
 import { Banner } from '../../ui/Banner'
 import { Button } from '../../ui/Button'
@@ -20,10 +20,10 @@ const problemOf = (check: (v: unknown) => unknown, v: string): string | undefine
 }
 
 /**
- * Export: the text filters of this scan to a file of their own, to import into the scans of other cases. A name and a description are
+ * Export: the text filters and deactivated rules of this scan to a file of their own, to import into the scans of other cases. A name and a description are
  * optional; the save dialog chooses where the file goes (never into the evidence or over a file of a scan: the main process checks).
  */
-export function ExportFiltersDialog({ runId, count, onClose }: { runId: string; count: number; onClose(): void }) {
+export function ExportFiltersDialog({ runId, count, rules, onClose }: { runId: string; count: number; rules: number; onClose(): void }) {
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [busy, setBusy] = useState(false)
@@ -51,14 +51,15 @@ export function ExportFiltersDialog({ runId, count, onClose }: { runId: string; 
       tone="primary"
       confirmLabel={busy ? 'Exporting…' : 'Choose file and export'}
       cancelLabel="Close"
-      confirmDisabled={busy || count === 0 || !!nameProblem || !!descriptionProblem}
+      confirmDisabled={busy || count + rules === 0 || !!nameProblem || !!descriptionProblem}
       onConfirm={() => void run()}
       onClose={() => !busy && onClose()}
       className="dialog--filterset"
     >
       <div className="fset-form">
         <p>
-          Writes the {plural(count, 'text filter')} of this scan to a file, to import into the scans of other cases. Relevant marks and analyst notes stay with this scan.
+          Writes the {[count > 0 ? plural(count, 'text filter') : '', rules > 0 ? plural(rules, 'rule with hidden matches', 'rules with hidden matches') : ''].filter(Boolean).join(' and ')} of this scan to a file, to import into the scans of other
+          cases. Relevant marks and analyst notes stay with this scan.
         </p>
         <Field label="Name" optional error={nameProblem} help="Says what the filters are for, for example the image or the client they fit.">
           {(p) => <input {...p} className="input" value={name} maxLength={MAX_SET_NAME + 20} disabled={busy} onChange={(e) => setName(e.target.value)} placeholder="Windows client image noise" />}
@@ -125,18 +126,24 @@ export function ImportPreviewDialog({
   onClose(): void
 }) {
   const p = preview
-  const n = p.fresh.length
-  const tooMany = n > p.room
+  const nf = p.fresh.length
+  const nr = p.freshRules.length
+  const n = nf + nr
+  const tooMany = nf > p.room
+  const tooManyRules = nr > p.ruleRoom
   const levels = bySeverityText(p.wouldHideBySeverity)
   const hidesSerious = serious(p.wouldHideBySeverity)
-  const none = p.fresh.filter((f) => f.hides === 0).length
+  const none = p.fresh.filter((f) => f.hides === 0).length + p.freshRules.filter((r) => r.hides === 0).length
+  const what = [nf > 0 ? plural(nf, 'filter') : '', nr > 0 ? plural(nr, 'rule') : ''].filter(Boolean).join(' and ')
+  const inFile = [p.total > 0 ? plural(p.total, 'filter') : '', p.totalRules > 0 ? plural(p.totalRules, 'rule with hidden matches', 'rules with hidden matches') : ''].filter(Boolean).join(' and ')
+  const existing = p.existing.length + p.existingRules.length
   return (
     <ConfirmDialog
       title={n === 0 ? 'Nothing to import' : 'Import filters'}
       tone="primary"
-      confirmLabel={n === 0 ? undefined : busy ? 'Importing…' : `Import ${plural(n, 'filter')}`}
+      confirmLabel={n === 0 ? undefined : busy ? 'Importing…' : `Import ${what}`}
       cancelLabel={n === 0 ? 'Close' : 'Cancel'}
-      confirmDisabled={busy || tooMany}
+      confirmDisabled={busy || tooMany || tooManyRules}
       onConfirm={onImport}
       onClose={() => !busy && onClose()}
       className="dialog--filterset"
@@ -153,23 +160,27 @@ export function ImportPreviewDialog({
         </div>
         <p className="fset-summary" role="status">
           {n === 0
-            ? `All ${plural(p.total, 'filter')} of this file ${p.total === 1 ? 'is' : 'are'} set in this scan already. Nothing is added.`
-            : `${plural(p.total, 'filter')} in the file: ${n} new${p.existing.length > 0 ? `, ${p.existing.length} set in this scan already (skipped)` : ''}.`}
-          {p.repeated > 0 ? ` ${plural(p.repeated, 'filter')} ${p.repeated === 1 ? 'is' : 'are'} in the file more than once and ${p.repeated === 1 ? 'is' : 'are'} read once.` : ''}
+            ? `All ${inFile} of this file ${p.total + p.totalRules === 1 ? 'is' : 'are'} set in this scan already. Nothing is added.`
+            : `${inFile} in the file: ${n} new${existing > 0 ? `, ${existing} set in this scan already (skipped)` : ''}.`}
+          {p.repeated > 0 ? ` ${formatCount(p.repeated)} ${p.repeated === 1 ? 'entry is' : 'entries are'} in the file more than once and ${p.repeated === 1 ? 'is' : 'are'} read once.` : ''}
         </p>
         {n > 0 && (
           <p className="fset-effect">
             {p.wouldHide > 0 ? (
               <>
-                The new filters would hide <strong>{plural(p.wouldHide, 'finding')}</strong>
-                {running ? ' so far' : ''}: {levels}.{running ? ' Findings that arrive and contain their text are hidden too.' : ''}
+                The new {nf > 0 && nr > 0 ? 'filters and rules' : nf > 0 ? (nf === 1 ? 'filter' : 'filters') : nr === 1 ? 'rule' : 'rules'} would hide <strong>{plural(p.wouldHide, 'finding')}</strong>
+                {running ? ' so far' : ''}: {levels}.{running ? (nr > 0 ? ' Findings that arrive are hidden by them too.' : ' Findings that arrive and contain their text are hidden too.') : ''}
               </>
             ) : running ? (
-              'The new filters hide no finding of this scan so far. Findings that arrive and contain their text are hidden.'
+              `The new ${nr > 0 ? 'filters and rules' : 'filters'} hide no finding of this scan so far. Findings that arrive are hidden by them.`
             ) : (
-              'The new filters hide no finding of this scan.'
+              `The new ${nr > 0 ? 'filters and rules' : 'filters'} hide no finding of this scan.`
             )}
-            {p.kept > 0 ? ` ${plural(p.kept, 'relevant finding')} contain${p.kept === 1 ? 's' : ''} their text and stay${p.kept === 1 ? 's' : ''} in the list.` : ''}
+            {p.kept > 0
+              ? nr > 0
+                ? ` ${plural(p.kept, 'relevant finding')} ${p.kept === 1 ? 'stays' : 'stay'} in the list.`
+                : ` ${plural(p.kept, 'relevant finding')} contain${p.kept === 1 ? 's' : ''} their text and stay${p.kept === 1 ? 's' : ''} in the list.`
+              : ''}
           </p>
         )}
         {n > 0 && hidesSerious && (
@@ -177,7 +188,7 @@ export function ImportPreviewDialog({
             A broad text can hide real malware. Look at the filters marked below, and after the import use the eye of a filter to see what it hides.
           </Banner>
         )}
-        {n > 0 && (
+        {nf > 0 && (
           <div className="fset-list">
             <div className="fset-list__head">New filters</div>
             <ul aria-label="New filters">
@@ -190,27 +201,58 @@ export function ImportPreviewDialog({
             </ul>
           </div>
         )}
+        {nr > 0 && (
+          <div className="fset-list">
+            <div className="fset-list__head">Rules whose matches it hides</div>
+            <ul aria-label="Rules whose matches it hides">
+              {p.freshRules.map((r, i) => (
+                <li key={i} data-serious={serious(r.bySeverity) || undefined}>
+                  <span className="fset-text" title={r.kind}>
+                    <code>{r.name}</code>
+                    <span className="xchip__kind">{r.kind}</span>
+                  </span>
+                  <span className="xchip__n">{r.hides > 0 ? bySeverityText(r.bySeverity) : r.findings > 0 ? `none of ${formatCount(r.findings)}: other rules matched them too` : 'no findings'}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         {n > 0 && none > 0 && (
           <p className="meta">
-            {plural(none, 'new filter')} hide{none === 1 ? 's' : ''} nothing in this scan{running ? ' so far' : ''}. {none === 1 ? 'It is' : 'They are'} added all the same, so that the set stays whole when you export it again.
+            {plural(none, 'new filter or rule', 'new filters and rules')} hide{none === 1 ? 's' : ''} nothing in this scan{running ? ' so far' : ''}. {none === 1 ? 'It is' : 'They are'} added all the same, so that the set stays whole when
+            you export it again.
           </p>
         )}
-        {p.existing.length > 0 && (
+        {nr > 0 && <p className="meta">Hiding the matches of a rule hides a finding only when the matches of every rule that matched it are hidden: a finding that another rule matched too stays in the list.</p>}
+        {existing > 0 && (
           <details className="fset-existing">
-            <summary>{plural(p.existing.length, 'filter')} set already</summary>
+            <summary>{formatCount(existing)} set already</summary>
             <ul>
               {p.existing.map((t, i) => (
-                <li key={i}>
+                <li key={`f${i}`}>
                   <FilterText text={t} />
+                </li>
+              ))}
+              {p.existingRules.map((r, i) => (
+                <li key={`r${i}`}>
+                  <span className="fset-text" title={r.kind}>
+                    <code>{r.name}</code>
+                    <span className="xchip__kind">{r.kind}</span>
+                  </span>
                 </li>
               ))}
             </ul>
           </details>
         )}
-        {n > 0 && <p className="meta">The filters are added to the ones this scan has, and saved with it. One Undo takes the whole import back.</p>}
+        {n > 0 && <p className="meta">They are added to the filters and hidden rule matches this scan has, and saved with it. One Undo takes the whole import back.</p>}
         {tooMany && (
           <p role="alert" className="status--err">
-            This scan can take {plural(p.room, 'more filter')}, and the file has {n} new ones. Remove some filters first.
+            This scan can take {plural(p.room, 'more filter')}, and the file has {nf} new ones. Remove some filters first.
+          </p>
+        )}
+        {tooManyRules && (
+          <p role="alert" className="status--err">
+            This scan can hide the matches of {plural(p.ruleRoom, 'more rule')}, and the file has {nr} new ones. Show the matches of some rules first.
           </p>
         )}
         {error && (

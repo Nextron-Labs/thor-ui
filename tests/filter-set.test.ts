@@ -99,7 +99,7 @@ describe('the filter set file', () => {
 
   it('reads back exactly what it wrote', () => {
     const s = read(filterSetJson(filters, { appVersion: '0.8.0', exportedAt: NOW, name: 'N', description: 'D' }))
-    expect(s).toEqual({ name: 'N', description: 'D', appVersion: '0.8.0', exportedAt: NOW, repeated: 0, filters: filters.map(({ text, createdAt }) => ({ text, createdAt })) })
+    expect(s).toEqual({ name: 'N', description: 'D', appVersion: '0.8.0', exportedAt: NOW, repeated: 0, filters: filters.map(({ text, createdAt }) => ({ text, createdAt })), rules: [] })
   })
 
   it('reads a file saved with a byte order mark, and without creation times', () => {
@@ -177,7 +177,7 @@ describe('the filter set file', () => {
     expect(e).toContain('Filter 3 ')
     expect(e).toContain('Filter 4 ')
     expect(e).not.toContain('Filter 5 ')
-    expect(e).toContain('2 more filters have problems too.')
+    expect(e).toContain('2 more entries have problems too.')
   })
 
   it('checks the name and the description', () => {

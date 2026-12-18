@@ -1,3 +1,4 @@
+import { MAX_RULE_KIND, MAX_RULE_NAME } from '../shared/rules'
 import type { CrossScanQuery, FindingQuery, FindingSort, ScanDraft, Severity, TargetOs } from '../shared/types'
 
 /**
@@ -43,6 +44,9 @@ export function scanDraft(v: unknown): ScanDraft {
   }
 }
 
+/** The longest key of a rule: its kind, the separator and its name. */
+export const RULE_KEY_MAX = MAX_RULE_KIND + 1 + MAX_RULE_NAME
+
 const SEVERITIES: readonly (Severity | 'all')[] = ['all', 'Alert', 'Warning', 'Notice']
 const SORTS: readonly FindingSort[] = ['level', 'score', 'object', 'reasons', 'module']
 
@@ -57,6 +61,9 @@ export function findingQuery(v: unknown): FindingQuery {
     ...(v.firstAsOf === undefined || v.firstAsOf === null ? {} : { firstAsOf: int(v.firstAsOf, 0, Number.MAX_SAFE_INTEGER, 0) }),
     ...(v.locate === undefined || v.locate === null ? {} : { locate: int(v.locate, 0, Number.MAX_SAFE_INTEGER, 0) }),
     ...(v.hiddenBy === undefined ? {} : { hiddenBy: optionalText(v.hiddenBy, 80, 'a filter') }),
+    // A rule key is its kind and its name (see shared/rules.ts).
+    ...(v.rule === undefined ? {} : { rule: optionalText(v.rule, RULE_KEY_MAX, 'a rule') }),
+    ...(v.hiddenByRule === undefined ? {} : { hiddenByRule: optionalText(v.hiddenByRule, RULE_KEY_MAX, 'a rule') }),
     ...(v.sort === undefined ? {} : { sort: oneOf(v.sort, SORTS, 'level') }),
     ...(v.dir === undefined ? {} : { dir: v.dir === 'desc' ? 'desc' : 'asc' }),
     ...(v.upTo === undefined || v.upTo === null ? {} : { upTo: int(v.upTo, 0, Number.MAX_SAFE_INTEGER, 0) }),
@@ -65,6 +72,13 @@ export function findingQuery(v: unknown): FindingQuery {
     limit: int(v.limit, 0, 2000, 100)
   }
 }
+
+/** The texts of a list (ids, keys) that the page sends: at most `n`, each cut to `max`; what is not a text is left out. */
+export const textList = (v: unknown[], n: number, max: number): string[] =>
+  v
+    .slice(0, n)
+    .filter((x): x is string => typeof x === 'string')
+    .map((x) => x.slice(0, max))
 
 export function reasonsQuery(v: unknown): { search?: string; offset: number; limit: number } {
   const o = isObject(v) ? v : {}

@@ -9,13 +9,14 @@ import { thorPreflight } from './workflows/preflight'
 import { CUSTOM_FLAGS_MAX_CHARS, checkFlagsText } from '../shared/customFlags'
 import { checkSetDescription, checkSetName, filterSetFileName, filterSetJson, FILTER_SET_SUFFIX, MAX_FILTER_SET_BYTES, parseFilterSet } from '../shared/filterSet'
 import { plural } from '../shared/format'
+import { MAX_RULES_OFF } from '../shared/rules'
 import { MAX_FILTERS } from '../shared/triage'
 import { isOpenableLink } from '../shared/links'
-import type { Capabilities, FilterExportResult, FilterImportOpen, FindingQuery, FlagCheck, RunActionResult, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
+import type { Capabilities, FilterExportResult, FilterImportOpen, FindingQuery, RuleChangeResult, FlagCheck, RunActionResult, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { initLog, log, logFile, logTail } from './appLog'
 import { exportDestinationProblem, writeWhole } from './exportDest'
-import { crossScanQuery, findingQuery, Grants, int, reasonsQuery, scanDraft, text as checkedText } from './ipcInput'
+import { crossScanQuery, findingQuery, Grants, int, reasonsQuery, RULE_KEY_MAX, scanDraft, text as checkedText, textList } from './ipcInput'
 import { installAppMenu } from './appMenu'
 import { createQuitGuard } from './quitGuard'
 import { normaliseSettings, readSettings, SETTING_LABELS, SETTINGS_VERSION, type SettingsFileState, writeSettings } from './settingsFile'
@@ -839,15 +840,13 @@ app.whenReady().then(async () => {
     typeof id === 'string' && typeof seq === 'number' && typeof on === 'boolean' && (key === undefined || typeof key === 'string') ? runs.setRelevant(id, seq, on, key === undefined ? undefined : key.slice(0, 80)) : undefined
   )
   handle('run:triage:retry', (_e, id: unknown) => (typeof id === 'string' ? runs.retryTriage(id) : undefined))
-  handle('run:filter:removeMany', (_e, id: unknown, ids: unknown) =>
-    typeof id === 'string' && Array.isArray(ids) ? runs.removeFilters(id, ids.slice(0, MAX_FILTERS).filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 80))) : undefined
-  )
+  handle('run:filter:removeMany', (_e, id: unknown, ids: unknown) => (typeof id === 'string' && Array.isArray(ids) ? runs.removeFilters(id, textList(ids, MAX_FILTERS, 80)) : undefined))
   // Filter sets: the text filters of a scan written to a file, and read into another scan (see shared/filterSet.ts).
   handle('run:filters:export', async (_e, id: unknown, meta: unknown): Promise<FilterExportResult> => {
     try {
       const src = typeof id === 'string' ? runs.filtersOf(id) : undefined
       if (!src) return { error: 'This scan is not available.' }
-      if (src.filters.length === 0) return { error: 'This scan has no filters to export.' }
+      if (src.filters.length === 0 && src.rules.length === 0) return { error: 'This scan has no filters and no hidden rule matches to export.' }
       const m = (meta && typeof meta === 'object' ? meta : {}) as Record<string, unknown>
       const name = checkSetName(typeof m.name === 'string' ? m.name.slice(0, 1000) : undefined)
       const description = checkSetDescription(typeof m.description === 'string' ? m.description.slice(0, 5000) : undefined)
@@ -865,9 +864,9 @@ app.whenReady().then(async () => {
         { ownName: /\.thor-filters\.json$/i, inResults: `Inside a scan's results folder, use a file name that ends in ${FILTER_SET_SUFFIX}.`, inEvidence: 'Choose a place outside the evidence directories of your scans.' }
       )
       if (problem) return { error: problem }
-      await writeWhole(dest, filterSetJson(src.filters, { appVersion: app.getVersion(), exportedAt: new Date().toISOString(), name, description }))
+      await writeWhole(dest, filterSetJson(src.filters, { appVersion: app.getVersion(), exportedAt: new Date().toISOString(), name, description }, src.rules))
       exported.add(dest) // so that Show in folder can open it
-      return { ok: true, path: dest, count: src.filters.length }
+      return { ok: true, path: dest, count: src.filters.length, rules: src.rules.length }
     } catch (e: any) {
       return { error: e?.code ? `The file could not be written (${e.code}).` : (e?.message ?? String(e)) }
     }
@@ -894,6 +893,23 @@ app.whenReady().then(async () => {
     typeof id === 'string' && typeof token === 'string' ? runs.importFilters(id, token.slice(0, 64)) : { ok: false, error: 'That is not an import.' }
   )
   handle('run:filters:cancel', (_e, token: unknown) => void (typeof token === 'string' && runs.cancelFilterImport(token.slice(0, 64))))
+  handle('run:filters:undo', (_e, id: unknown, ids: unknown, keys: unknown) =>
+    typeof id === 'string' && Array.isArray(ids) && Array.isArray(keys) ? runs.undoImport(id, textList(ids, MAX_FILTERS, 80), textList(keys, MAX_RULES_OFF, RULE_KEY_MAX)) : undefined
+  )
+  // The rules that matched the findings of a scan (the Matching rules tab), and deactivating them (see shared/rules.ts).
+  handle('run:rules', (_e, id: unknown) => (typeof id === 'string' ? runs.rules(id) : undefined))
+  handle('run:rule', (_e, id: unknown, key: unknown) => (typeof id === 'string' && typeof key === 'string' ? runs.ruleDetail(id, key.slice(0, RULE_KEY_MAX)) : undefined))
+  handle('run:rules:off', (_e, id: unknown, list: unknown): RuleChangeResult => {
+    if (typeof id !== 'string' || !Array.isArray(list)) return { ok: false, error: 'That is not a list of rules.' }
+    const rules = list
+      .slice(0, MAX_RULES_OFF)
+      .filter((x): x is { key: string; createdAt?: unknown } => !!x && typeof x === 'object' && typeof (x as any).key === 'string')
+      .map((x) => ({ key: x.key.slice(0, RULE_KEY_MAX), ...(typeof x.createdAt === 'string' ? { createdAt: x.createdAt.slice(0, 64) } : {}) }))
+    return runs.deactivateRules(id, rules)
+  })
+  handle('run:rules:on', (_e, id: unknown, keys: unknown): RuleChangeResult =>
+    typeof id === 'string' && Array.isArray(keys) ? runs.activateRules(id, textList(keys, MAX_RULES_OFF, RULE_KEY_MAX)) : { ok: false, error: 'That is not a list of rules.' }
+  )
   handle('run:note', (_e, id: string, seq: number) => runs.note(id, seq))
   handle('run:note:set', (_e, id: unknown, seq: unknown, key: unknown, text: unknown, expectedAt: unknown) => {
     if (typeof id !== 'string' || !Number.isInteger(seq) || typeof key !== 'string' || typeof text !== 'string' || (expectedAt !== undefined && typeof expectedAt !== 'string')) throw new Error('Invalid note')

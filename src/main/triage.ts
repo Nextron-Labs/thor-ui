@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import { checkRule, MAX_RULES_OFF, ruleKey } from '../shared/rules'
 import { MAX_FILTERS, parseFilterText } from '../shared/triage'
-import type { ExclusionFilter, MarkRef, Severity } from '../shared/types'
+import type { DeactivatedRule, ExclusionFilter, MarkRef, Severity } from '../shared/types'
 import type { Mark } from './findings'
 
 /**
@@ -12,6 +13,8 @@ import type { Mark } from './findings'
  * The file is JSON, written whole and replaced atomically, small enough to read and edit by hand. A relevant finding is identified by
  * `key`, a hash of its record in THOR's log (see recordKey), and carries a short description of it (`ref`), so the file still says what
  * was marked when the log is not at hand.
+ * Deactivated rules (`rules`, by name and kind) came later in the same format version: a version of THOR UI that does not know them reads
+ * the file all the same, and leaves them out when it saves.
  */
 export const TRIAGE_VERSION = 1
 /** What a file may hold before it is not read: a person marks hundreds of findings, not hundreds of thousands. */
@@ -21,6 +24,7 @@ export const MAX_MARKS = 200_000
 export interface StoredTriage {
   filters: ExclusionFilter[]
   marks: Map<string, Mark>
+  rules: DeactivatedRule[]
   /** The file was there but could not be used. Say so. */
   problem?: string
   /**
@@ -49,7 +53,7 @@ function cleanRef(v: any): MarkRef | undefined {
 
 /** Reads and checks the saved decisions. What cannot be used is left out; a file that is no use as a whole is set aside under another name. */
 export function readTriage(file: string): StoredTriage {
-  const empty: StoredTriage = { filters: [], marks: new Map() }
+  const empty: StoredTriage = { filters: [], marks: new Map(), rules: [] }
   const name = path.basename(file)
   let text: string
   try {
@@ -86,7 +90,17 @@ export function readTriage(file: string): StoredTriage {
       if (!key) continue
       marks.set(key, { at: isTime(m?.at) ? m.at : new Date(0).toISOString(), ref: cleanRef(m?.ref) })
     }
-    return { filters, marks }
+    const rules: DeactivatedRule[] = []
+    const keys = new Set<string>()
+    for (const r of Array.isArray(data.rules) ? data.rules : []) {
+      const checked = checkRule(r?.name, r?.kind)
+      if (!checked.ok || rules.length >= MAX_RULES_OFF) continue
+      const key = ruleKey(checked.kind, checked.name)
+      if (keys.has(key)) continue
+      keys.add(key)
+      rules.push({ name: checked.name, kind: checked.kind, createdAt: isTime(r?.createdAt) ? r.createdAt : new Date(0).toISOString() })
+    }
+    return { filters, marks, rules }
   } catch (e: any) {
     return setAside(file, empty, e?.message ?? String(e))
   }
@@ -125,7 +139,7 @@ function setAside(file: string, empty: StoredTriage, why: string): StoredTriage 
  * one. The new name is not guessable and must not exist (a results folder can come from anywhere: a link of that name must not be followed),
  * and it does not stay behind when something fails.
  */
-export function writeTriage(file: string, scan: string, filters: ExclusionFilter[], marks: Map<string, Mark>) {
+export function writeTriage(file: string, scan: string, filters: ExclusionFilter[], marks: Map<string, Mark>, rules: DeactivatedRule[] = []) {
   // What would not be read again is not written: it would be set aside at the next start (see readTriage).
   if (marks.size > MAX_MARKS) throw new Error(`more than ${MAX_MARKS.toLocaleString('en-US')} findings are marked relevant`)
   const data = {
@@ -133,6 +147,7 @@ export function writeTriage(file: string, scan: string, filters: ExclusionFilter
     scan,
     updatedAt: new Date().toISOString(),
     filters,
+    ...(rules.length > 0 ? { rules: rules.map((r) => ({ name: r.name, kind: r.kind, createdAt: r.createdAt })) } : {}),
     relevant: [...marks].map(([key, m]) => ({ key, at: m.at, ref: m.ref }))
   }
   const body = JSON.stringify(data, null, 2) + '\n'

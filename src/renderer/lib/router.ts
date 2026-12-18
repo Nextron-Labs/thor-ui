@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 
-export type RunTab = 'findings' | 'issues' | 'activity' | 'config' | 'diagnostics'
-export const RUN_TABS: RunTab[] = ['findings', 'issues', 'activity', 'config', 'diagnostics']
+export type RunTab = 'findings' | 'rules' | 'issues' | 'activity' | 'config' | 'diagnostics'
+export const RUN_TABS: RunTab[] = ['findings', 'rules', 'issues', 'activity', 'config', 'diagnostics']
 
 export type Route =
   | { name: 'scans'; workflowRun?: string }
   | { name: 'new' }
   | { name: 'settings' }
   | { name: 'search' }
-  | { name: 'run'; id: string; tab: RunTab; finding?: number; findingKey?: string }
+  /** `rule`: the Findings tab lists the findings of this rule (its key, see shared/rules.ts); the Matching rules tab opens it. */
+  | { name: 'run'; id: string; tab: RunTab; finding?: number; findingKey?: string; rule?: string }
   | { name: 'workflows' }
   /** The editor: a saved workflow's id, "new", or "example-<key>". */
   | { name: 'workflow'; id: string }
@@ -41,7 +42,8 @@ export function parseRoute(hash: string): Route {
     try { id = decodeURIComponent(parts[1]) } catch { return { name: 'scans' } }
     const n = params.get('finding')
     const finding = n !== null && /^\d+$/.test(n) && Number.isSafeInteger(Number(n)) ? Number(n) : undefined
-    return { name: 'run', id, tab, ...(finding !== undefined ? { finding, findingKey: params.get('key') ?? undefined } : {}) }
+    const rule = params.get('rule')
+    return { name: 'run', id, tab, ...(finding !== undefined ? { finding, findingKey: params.get('key') ?? undefined } : {}), ...(rule ? { rule } : {}) }
   }
   const wr = params.get('workflowRun')
   return wr ? { name: 'scans', workflowRun: wr } : { name: 'scans' }
@@ -61,8 +63,13 @@ export function hrefFor(r: Route): string {
       return `#/workflows/${encodeURIComponent(r.id)}`
     case 'workflow-run':
       return `#/workflow-runs/${encodeURIComponent(r.id)}${r.item !== undefined ? `?item=${r.item}` : ''}`
-    case 'run':
-      return `#/scans/${encodeURIComponent(r.id)}${r.tab === 'findings' ? '' : `/${r.tab}`}${r.finding !== undefined ? `?finding=${r.finding}&key=${encodeURIComponent(r.findingKey ?? '')}` : ''}`
+    case 'run': {
+      const q = [
+        ...(r.finding !== undefined ? [`finding=${r.finding}`, `key=${encodeURIComponent(r.findingKey ?? '')}`] : []),
+        ...(r.rule ? [`rule=${encodeURIComponent(r.rule)}`] : [])
+      ]
+      return `#/scans/${encodeURIComponent(r.id)}${r.tab === 'findings' ? '' : `/${r.tab}`}${q.length > 0 ? `?${q.join('&')}` : ''}`
+    }
     default:
       return r.workflowRun ? `#/scans?workflowRun=${encodeURIComponent(r.workflowRun)}` : '#/scans'
   }

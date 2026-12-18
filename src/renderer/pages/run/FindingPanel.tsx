@@ -1,10 +1,10 @@
 import { ArrowLeft, CircleAlert, EyeOff, Pilcrow, Star, X } from 'lucide-react'
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { hasHidden, visibleJson, visibleText } from '../../../shared/evidenceText'
 import { formatBytes, formatCount, formatDateTimeZone } from '../../../shared/format'
 import { describeIssue } from '../../../shared/findingIssues'
 import { hidingFilters } from '../../../shared/triage'
-import type { FindingDetail } from '../../../shared/types'
+import type { FindingDetail, NoteState } from '../../../shared/types'
 import { useAsync } from '../../lib/useAsync'
 import { SeverityBadge } from '../../ui/Badges'
 import { Button } from '../../ui/Button'
@@ -17,6 +17,8 @@ import { ReasonsList } from './ReasonsList'
 import { hiddenObjectText, type PanelTab } from './FindingGrid'
 
 const RAW_LIMIT = 150_000
+/** How long the finding before stays on screen while the next one is read; after that the details say they are loading. */
+const KEEP_MS = 300
 
 const KV = ({ label, children }: { label: string; children: ReactNode }) => (
   <>
@@ -203,12 +205,38 @@ interface Props {
   onClose(): void
   /** Marks the finding relevant (true) or takes the mark off (false). The key is the finding's identity as the panel read it. */
   onRelevant(on: boolean, key?: string): void
+  /** The rule behind a reason (its key): list its findings, deactivate it, or activate it again. */
+  onRule?(key: string, action: 'show' | 'off' | 'on'): void
   style?: React.CSSProperties
 }
 
-export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRelevant, style }: Props) {
+export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRelevant, onRule, style }: Props) {
   const d = useAsync(() => window.lab.finding(runId, seq), [runId, seq, rev])
-  const detail = d.data && d.data.row.seq === seq ? d.data : undefined
+  // With the note open, the note of the next finding is read with it, so that the note changes in one step too (not after a "Loading note…").
+  const note = useAsync(tab === 'notes' ? () => window.lab.note(runId, seq).then((n) => ({ seq, n })) : null, [runId, seq, tab])
+  const noteReady = tab !== 'notes' || !!note.error || !note.data || note.data.seq === seq
+  const current = d.data && d.data.row.seq === seq && noteReady ? d.data : undefined
+  /**
+   * While the next finding is read (a few milliseconds; the details follow the arrow keys in the list), the one before stays on screen
+   * instead of a flash of "Loading…", and everything in the details belongs to it until the next one is there. Only for KEEP_MS: a finding
+   * that takes longer to read says it is loading.
+   */
+  const visit = useRef({ runId, seq, n: 0 })
+  // Each finding asked for is a visit of its own: back on a finding within KEEP_MS (Down, then Up) is not one that took long.
+  if (visit.current.runId !== runId || visit.current.seq !== seq) visit.current = { runId, seq, n: visit.current.n + 1 }
+  const n = visit.current.n
+  const [late, setLate] = useState(-1)
+  useEffect(() => {
+    const t = window.setTimeout(() => setLate(n), KEEP_MS)
+    return () => window.clearTimeout(t)
+  }, [n])
+  const currentNote = current && note.data?.seq === seq ? note.data.n : undefined
+  const shown = useRef<{ runId: string; detail: NonNullable<typeof current>; note?: NoteState }>(undefined)
+  if (current) shown.current = { runId, detail: current, note: currentNote }
+  const stale = !current && !d.error && late !== n && shown.current?.runId === runId ? shown.current.detail : undefined
+  const detail = current ?? stale
+  const shownNote = current ? currentNote : stale ? shown.current?.note : undefined
+  const shownSeq = detail?.row.seq ?? seq
   const ref = useRef<HTMLElement>(null)
 
   useEffect(() => {
@@ -282,7 +310,7 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
                   className={`relbtn${row.relevant ? ' relbtn--on' : ''}`}
                   aria-label={row.relevant ? 'Relevant. Take the mark off' : undefined}
                   title={row.relevant ? 'Relevant: listed first, and no filter hides it. Click to take the mark off (M in the list).' : 'Mark this finding as relevant: it is then listed first, and no filter hides it (M in the list).'}
-                  onClick={() => onRelevant(!row.relevant, detail?.recordKey)}
+                  onClick={() => !stale && onRelevant(!row.relevant, detail?.recordKey)} // the mark is for the finding being opened, not this one
                 >
                   {row.relevant ? 'Relevant' : 'Mark relevant'}
                 </Button>
@@ -345,6 +373,7 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
                 {row.severity}
                 {row.score !== undefined ? `, score ${row.score}` : ''}) is unchanged.
                 {!!row.relevant.excludedBy && ` It contains the text of ${hidingFilters(row.relevant.excludedBy)} and stays visible because it is relevant.`}
+                {row.relevant.rulesOff && ' The matches of every rule that matched it are hidden; it stays visible because it is relevant.'}
               </span>
             </p>
           )}
@@ -354,6 +383,12 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
               <span>
                 {detail.hiddenBy === 1 ? 'A filter hides' : `${detail.hiddenBy} filters hide`} this finding in the normal list (you can still read it here). Mark it relevant to keep it in the list.
               </span>
+            </p>
+          )}
+          {detail?.hiddenByRules && (
+            <p className="dpanel__note dpanel__note--hidden">
+              <Ic as={EyeOff} size={14} />
+              <span>The matches of every rule that matched this finding are hidden, so it is not in the normal list (you can still read it here). Show the matches of one of them under Reasons, or mark it relevant to keep it in the list.</span>
             </p>
           )}
           {d.error && <p className="status status--err">{d.error}</p>}
@@ -379,19 +414,19 @@ export function FindingPanel({ runId, seq, rev, tab, onTab, mode, onClose, onRel
             ]}
           />
         </div>
-        <div className="dpanel__body" role="tabpanel" id={`fp-panel-${tab}`} aria-labelledby={`fp-tab-${tab}`} tabIndex={0}>
+        <div className={`dpanel__body${stale ? ' dpanel__body--stale' : ''}`} role="tabpanel" id={`fp-panel-${tab}`} aria-labelledby={`fp-tab-${tab}`} aria-busy={!!stale || undefined} tabIndex={0}>
           {!detail ? (
             d.error ? null : <p className="muted">Loading…</p>
           ) : tab === 'object' ? (
             <ObjectTab d={detail} />
           ) : tab === 'reasons' ? (
-            <ReasonsList runId={runId} seq={seq} total={detail.row.reasonCount} />
+            <ReasonsList runId={runId} seq={shownSeq} total={detail.row.reasonCount} rev={rev} onRule={onRule} />
           ) : tab === 'notes' ? (
-            <NoteEditor key={`${runId}:${seq}`} runId={runId} seq={seq} />
+            <NoteEditor key={`${runId}:${shownSeq}`} runId={runId} seq={shownSeq} loaded={shownNote} />
           ) : tab === 'context' ? (
             <ContextTab d={detail} />
           ) : (
-            <RawTab runId={runId} seq={seq} />
+            <RawTab runId={runId} seq={shownSeq} />
           )}
         </div>
       </aside>

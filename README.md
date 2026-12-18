@@ -179,7 +179,8 @@ diskutil eject /dev/disk5
 
 - **Filter out:** select any text in a finding, and Filter out hides every finding that contains it, also new ones. A message says how many were hidden, by level, with **Undo**.
 - **Relevant:** the star (or **M**) marks a finding as relevant. Relevant findings are listed first, and no filter hides them.
-- **Filter sets:** export the filters of one case to a file and import them into the scans of the next, with a preview of what they would hide.
+- **Matching rules:** the rules that matched, most findings first, with their counts by level. Hide the matches of a noisy rule and the findings only it matched leave the list; any rule selects its findings in the list.
+- **Filter sets:** export the filters and hidden rule matches of one case to a file and import them into the scans of the next, with a preview of what they would hide.
 - **Analyst notes** go with each finding. **Export handover** writes the relevant findings to HTML or JSON.
 - **Search** looks across the findings of all your scans.
 - Your decisions are saved with the scan. THOR's log and reports stay as THOR wrote them.

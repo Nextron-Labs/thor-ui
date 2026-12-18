@@ -4,6 +4,7 @@ How to hide the noise, mark what matters, write notes, hand findings over, searc
 
 - [The findings table](#the-findings-table)
 - [Hiding noise and marking what matters](#hiding-noise-and-marking-what-matters)
+- [Matching rules](#matching-rules)
 - [Analyst notes](#analyst-notes)
 - [Export handover](#export-handover)
 - [Search across scans](#search-across-scans)
@@ -19,7 +20,7 @@ How to hide the noise, mark what matters, write notes, hand findings over, searc
 
 ## Hiding noise and marking what matters
 
-A scan of a whole system reports findings nobody needs to look at twice (an administration tool that matches a rule, the same file in a dozen folders) among the ones that matter. Two decisions on the **Findings** tab take the first kind out of the way and keep the second in sight. Both are saved with the scan. Neither changes THOR's log or its reports.
+A scan of a whole system reports findings nobody needs to look at twice (an administration tool that matches a rule, the same file in a dozen folders) among the ones that matter. Two decisions on the **Findings** tab take the first kind out of the way and keep the second in sight; a third, on the **Matching rules** tab, switches off a noisy rule ([Matching rules](#matching-rules)). All are saved with the scan. None changes THOR's log or its reports.
 
 | | |
 | --- | --- |
@@ -57,14 +58,15 @@ Select text anywhere in the findings, in the list or in the details of one. A sm
 
 ### The Hidden button
 
-The **Hidden** button in the filter bar says how many findings the text filters hide, as the chips beside it count findings.
+The **Hidden** button in the filter bar says how many findings the text filters and the [hidden rule matches](#matching-rules) hide, as the chips beside it count findings.
 
 - With a filter set it is amber, and the count beside the list reads "4,644 of 9,834 shown".
 - It opens the list of filters. Each filter shows what it hides by level in words ("7 Warnings, 7 Notices"), the eye, and an X that removes it.
 - A field in that list takes a typed or pasted text. That is also how to set a filter without the pointer.
 - **Remove all** (it asks first) and **Undo** are there too.
 - Removing a filter lists its findings again, unless another filter hides them.
-- **Import…** and **Export…** take the filters from one case to the next ([below](#reuse-filters-across-cases)).
+- Under **Rules with hidden matches** it lists the rules whose matches you hid on the Matching rules tab, with what each hides, the eye to look at those findings, and an X that shows the rule's matches again.
+- **Import…** and **Export…** take the filters and hidden rule matches from one case to the next ([below](#reuse-filters-across-cases)).
 
 ### Relevant
 
@@ -79,12 +81,12 @@ The **Hidden** button in the filter bar says how many findings the text filters 
 
 **A mark does not move its row at once.** The row stays where it is, with its star, until the list is sorted, filtered, searched or refreshed. Then the relevant findings come first. So the row under the cursor is still the one that was marked, and **M** again takes the mark off it. A key held down, or a double click on a star, counts once.
 
-**Reset view** in the filter bar clears the search, the level, the module and the chips. The text filters stay.
+**Reset view** in the filter bar clears the search, the level, the module, the rule and the chips. The text filters and the hidden rule matches stay.
 
 ### How the decisions work together
 
-- **A filter never hides a relevant finding.** Marking is a decision about that finding, a filter one about a text, and the finding you singled out should not disappear behind a broad text.
-  - A relevant finding that a filter would otherwise hide carries a small crossed eye, and the list of filters says how many there are.
+- **A filter never hides a relevant finding,** and neither does hiding the matches of a rule. Marking is a decision about that finding, a filter one about a text, and the finding you singled out should not disappear behind a broad text.
+  - A relevant finding that a filter or hidden rule matches would otherwise hide carries a small crossed eye, and the list of filters says how many there are.
   - Take the mark off and the filter hides it once the list is sorted, filtered or refreshed.
 - **The search, the level and the module filters still apply to relevant findings:** they are what you are looking through right now.
 - **A running scan keeps its findings in place while you read.** New ones are offered. **Show new findings** keeps the row you were looking at where it was, wherever the new ones sort in. The filters and the marks apply to the new findings and to those already there.
@@ -92,7 +94,7 @@ The **Hidden** button in the filter bar says how many findings the text filters 
 
 **Keyboard:**
 
-- The arrow keys move, **Enter** opens the details, **M** marks relevant, **Esc** closes the details (a line under the list says so).
+- The arrow keys move, **Enter** opens the details, **M** marks relevant, **Esc** closes the details (a line under the list says so). While the details are open beside the list, they move along with the arrow keys (and Page Up, Page Down, Home, End): they show the finding you move to, in the same tab. A key held down shows the finding where you let go.
 - Beside the list, the keyboard stays in the list. Which finding is open is said to a screen reader.
 - **Esc** in a field of the details (Search reasons, the note) leaves the field first.
 
@@ -110,6 +112,7 @@ Characters that are invisible or that change the reading direction are shown as 
 The decisions are in `triage.json` in the scan's folder, next to `run.json`:
 
 - the texts of the filters;
+- the rules whose matches are hidden, by type and name (`"rules": [{ "name": "WinSCP - Potential Exfiltration Tool IOC", "kind": "Filename IOC", "createdAt": "…" }]`, only when there are any; an older THOR UI reads the file and leaves them out);
 - for every relevant finding: its identity, the time it was marked, and a line about it (name, path, level, score, module), so the file can be read without the log.
 
 ```json
@@ -147,7 +150,7 @@ The same noise comes back in every case: administration tools, the component sto
 
 *The filters of the scan of one Windows image, about to be imported into the scan of another (two real scans). One filter would take 552 Warnings with it, and is marked.*
 
-**Export.** In the list of filters (the **Hidden** button), **Export…** writes the text filters of the scan to a `<name>.thor-filters.json` file. A name and a short description are optional.
+**Export.** In the list of filters (the **Hidden** button), **Export…** writes the text filters and the [rules with hidden matches](#matching-rules) of the scan to a `<name>.thor-filters.json` file. A name and a short description are optional.
 
 - Relevant marks and analyst notes are not exported. They belong to one case, and name findings by the hash of their record.
 - The save dialog chooses the place. An export into the evidence directory of a scan is refused, also through a link. Inside a scan's results folder only a name that ends in `.thor-filters.json` is taken, so no file of a scan is ever replaced.
@@ -173,35 +176,84 @@ The same noise comes back in every case: administration tools, the component sto
       ],
       "createdAt": "2026-12-18T11:17:05.000Z"
     }
+  ],
+  "rules": [
+    {
+      "name": "LOG_SUSP_PowerShell_Keywords_Jun21_1",
+      "kind": "YARA Rule",
+      "createdAt": "2026-12-18T11:17:40.000Z"
+    }
   ]
 }
 ```
 
+A rule is named by its type and its name, as THOR logs them. `rules` is there only when the matches of a rule are hidden; `filters` is always there, also when it is empty.
+
 **Import.** **Import…** reads such a file into the scan that is open, finished or still running. Nothing is applied before you have seen what it would do:
 
-- how many filters are new, and how many are set in the scan already (skipped; case does not matter);
-- how many findings the new filters would hide, by level ("would hide 1,760 findings: 552 Warnings, 1,208 Notices"), and what each filter hides;
+- how many filters and rules are new, and how many are set in the scan already (skipped; case does not matter for a filter);
+- how many findings the new filters and rules would hide together, by level ("would hide 1,760 findings: 552 Warnings, 1,208 Notices"), and what each one hides. A rule hides here what it would hide in this scan: only the findings that no other rule matched whose matches are not hidden;
 - a warning when Warnings or Alerts are among them, with those filters marked. A broad text can hide real malware, in this case as in the last one;
 - the name and description of the set, and which version of THOR UI exported it, and when.
 
-**Import** then adds the new filters to the ones the scan has. It never replaces them.
+**Import** then adds the new filters to the ones the scan has, and hides the matches of the new rules. It never replaces anything, and never shows the matches of a rule again.
 
 - One **Undo** in the message takes the whole import back.
 - Relevant findings stay in the list, as with any filter.
-- The filters are saved in `triage.json`, like typed ones.
-- A filter that hides nothing in this scan is added all the same, so that the set stays whole when you export it again.
+- The filters and rules are saved in `triage.json`, like the ones set by hand.
+- A filter or rule that hides nothing in this scan is added all the same, so that the set stays whole when you export it again. A rule this scan has no finding of is kept too.
 - Importing the same file again adds nothing, and says so.
 
 **The file is checked whole before anything is applied.** It is refused, with the reason and with nothing changed, when:
 
 - it is damaged, or is not a filter set (a scan's `triage.json` is named as such);
 - it was written by a newer version of THOR UI: update THOR UI to import it;
-- it holds more than 200 filters, or more than the scan has room for;
-- one of its filters could not be typed in the list of filters: shorter than three characters, a line break in a part, more than 8 parts or 1,000 characters. The message names the filter by its number.
+- it holds more than 200 filters or 1,000 rules, or more than the scan has room for;
+- it holds neither filters nor rules;
+- one of its filters could not be typed in the list of filters: shorter than three characters, a line break in a part, more than 8 parts or 1,000 characters. The message names the filter by its number;
+- one of its rules has no name or no type, a line break, or a name longer than 300 characters. The message names the rule by its number.
 
-Everything a file holds (the texts, the name, the description) is shown as plain text.
+Everything a file holds (the texts, the rule names, the name, the description) is shown as plain text.
 
 **Speed.** Everything is done in the main process, over every finding of the scan, not over the rows on screen. A filter looks at each finding once when it is set (a million synthetic findings: 0.4 s) and once more for every finding that arrives. Marking or removing something does not sort the scan again.
+
+## Matching rules
+
+The **Matching rules** tab of a scan looks at the same findings from the side of the rules: which rules matched, how often, and at what level. It is where a noisy rule is found and switched off.
+
+![The Matching rules tab](screenshots/51-matching-rules.png)
+
+*The rules of a real scan of a Windows image, most findings first; the matches of the IOC rule with the most findings are hidden. The details of a YARA rule say that hiding its matches would hide 417 Notices, and that 244 of its findings, its Alerts and Warnings among them, stay because other rules matched them too.*
+
+**The list.** One row per rule (a YARA, Sigma or IOC rule, or one of THOR's own checks), sorted by number of findings. The columns:
+
+- **Score**: the score THOR gave the rule, or the range when it differs between findings (when the list is narrow, for example beside the details, the score is in the details only);
+- **Findings**: how many findings the rule matched, each once, also when it matched one finding several times;
+- **Alerts**, **Warnings**, **Notices**: the same, by THOR's level of the finding;
+- **Only rule**: the findings no other rule matched. These are the ones that hiding its matches takes out of the list on its own.
+
+Every column sorts. The search box looks in the rule names and types, the menu beside it narrows the list to one type of rule, and the **Matches hidden** chip to the rules whose matches you hid. While a scan runs, the list keeps up with it.
+
+**The details of a rule** (click its name, or the arrow keys):
+
+- what hiding its matches would do: how many findings leave the list, by level, and how many stay and why: another rule matched them too and its matches are not hidden, they are relevant, a filter hides them already, or THOR logged only some of their reasons;
+- a warning when Alerts or Warnings would leave the list. A noisy rule can also match the one file that matters;
+- the folders with most of its findings (log lines and event log entries have no path in THOR's log, and are counted apart);
+- the rules that matched the same findings, each a click away;
+- what the rule says about itself: description, author, date, tags, references, and the false positives it names.
+
+**Show findings** opens the Findings tab with only the findings of this rule. A chip in the filter bar names the rule; its X shows all findings again. The details of a finding offer the same for every reason: **Findings of this rule**, and **Hide matches** or **Show matches**.
+
+**Hide matches** (the button on a rule's row, in its details, or under a reason) takes the findings of the rule out of the Findings list. **Show matches** brings them back:
+
+- A finding leaves the list only when the matches of **every** rule that matched it are hidden. One that another rule matched too stays, as long as the matches of that rule are not hidden. In the real scan above, 244 of the 661 findings of the PowerShell keyword rule were matched by other rules too, its Alerts and Warnings among them, and stayed. This is the difference from a text filter with the rule's name, which hides every finding that mentions it.
+- A finding whose reasons THOR did not all log (it says how many it counted) is never hidden by rules: its other rules are not known.
+- Relevant findings stay, as with filters.
+- The message says what left the list, by level, and offers **Undo**. While a scan runs, findings of the rule that arrive later are hidden too.
+- The Hidden button counts the findings rules hide along with the ones filters hide. In its list, **Rules with hidden matches** has the eye, to look at the findings hidden with a rule, and the X, which shows its matches again. On the Findings tab, the line above the findings of such a rule offers **Look at hidden matches** too.
+- Hidden rule matches are saved in the scan's `triage.json` ([above](#saved-with-the-scan)) and travel in [filter sets](#reuse-filters-across-cases), because the same noisy rules come back in the next image.
+
+THOR's log and reports are not changed, and THOR still runs the rule in the next scan: hiding its matches is a decision about what THOR UI lists, like a filter.
 
 ## Analyst notes
 

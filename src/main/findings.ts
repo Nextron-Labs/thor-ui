@@ -1,8 +1,26 @@
 import { createHash } from 'node:crypto'
 import { plural } from '../shared/format'
+import { MAX_RULES_OFF, ruleKey, ruleMeta, type RuleMeta } from '../shared/rules'
 import { containsAll, containsPart, filterKey, filterLabel, lowerParts, MAX_FILTERS, parseFilterText, searchTerms } from '../shared/triage'
+import type { FindingRules } from './events'
 import { MAX_MARKS } from './triage'
-import type { ExclusionFilter, ExclusionFilterInfo, FilterSetPreview, FindingPage, FindingQuery, FindingRow, FindingSort, MarkRef, Severity } from '../shared/types'
+import type {
+  DeactivatedRule,
+  DeactivatedRuleInfo,
+  ExclusionFilter,
+  ExclusionFilterInfo,
+  FilterSetPreview,
+  FindingPage,
+  FindingQuery,
+  FindingRow,
+  FindingSort,
+  MarkRef,
+  RuleDetail,
+  RuleEffect,
+  RuleList,
+  RuleRow,
+  Severity
+} from '../shared/types'
 
 interface Entry {
   row: FindingRow
@@ -16,7 +34,36 @@ interface Entry {
   key: string
   /** How many exclusion filters this finding contains. Above 0 it is hidden, unless it is relevant. */
   hid: number
+  /** The rules that matched it (their numbers in FindingStore.rules), each once. */
+  rules: number[]
+  /** How many of them are deactivated. When all are, it is hidden (see ruleHidden), unless it is relevant. */
+  off: number
+  /** THOR logged every reason it counted and each names a rule: only then can the rules hide it (see FindingRules). */
+  whole: boolean
 }
+
+/** A rule that matched findings of the run (see shared/rules.ts). */
+interface Rule {
+  key: string
+  name: string
+  kind: string
+  scoreMin?: number
+  scoreMax?: number
+  /** Every finding it matched (seq), relevant and hidden ones included. */
+  hits: number[]
+  sev: Record<Severity, number>
+  /** Findings no other rule matched (and whose reasons THOR logged all of). */
+  alone: number
+  meta: RuleMeta
+  /** When it was deactivated; undefined while it is on. */
+  off?: string
+}
+
+const NO_RULES: number[] = []
+/** Every rule that matched the finding is deactivated: it is hidden, unless it is relevant. One that another rule matched too stays. */
+const ruleHidden = (e: Entry): boolean => e.whole && e.off > 0 && e.off === e.rules.length
+/** Hidden by a filter or by the deactivated rules (unless it is relevant, which the caller looks at). */
+const hiddenNow = (e: Entry): boolean => e.hid > 0 || ruleHidden(e)
 
 /** A finding the reader called relevant. */
 export interface Mark {
@@ -98,6 +145,11 @@ export class FindingStore {
   /** The same lists with the decisions applied. */
   private views = new Map<string, View>()
   private filters: Filter[] = []
+  /** The rules that matched findings of the run, in the order they first did; `ruleIndex` finds one by its key. */
+  private rules: Rule[] = []
+  private ruleIndex = new Map<string, number>()
+  /** The deactivated rules, by key, in the order they were deactivated. Kept when the log is read again, like the filters. */
+  private rulesOff = new Map<string, DeactivatedRule>()
   private marks = new Map<string, Mark>()
   /** Keys of marks that have a finding in the log. */
   private present = new Set<string>()
@@ -128,6 +180,8 @@ export class FindingStore {
     this.latest.clear()
     this.present.clear()
     this.seen.clear()
+    this.rules = []
+    this.ruleIndex.clear()
     for (const f of this.filters) {
       f.hits = []
       f.sev = noSeverity()
@@ -135,13 +189,46 @@ export class FindingStore {
     this.touch()
   }
 
-  add(row: Omit<FindingRow, 'seq'>, search: string, offset: number, length: number, key = `o${offset}`, hashes = ''): FindingRow {
+  /** The number of a rule, made when the run has not had it yet. */
+  private ruleOf(kind: string, name: string, reason: unknown): number {
+    const key = ruleKey(kind, name)
+    let i = this.ruleIndex.get(key)
+    if (i === undefined) {
+      i = this.rules.length
+      this.ruleIndex.set(key, i)
+      const off = this.rulesOff.get(key)
+      this.rules.push({ key, name, kind, hits: [], sev: noSeverity(), alone: 0, meta: ruleMeta(reason), ...(off ? { off: off.createdAt } : {}) })
+    }
+    return i
+  }
+
+  add(row: Omit<FindingRow, 'seq'>, search: string, offset: number, length: number, key = `o${offset}`, hashes = '', rules?: FindingRules): FindingRow {
     const seq = this.entries.length
     const times = (this.seen.get(key) ?? 0) + 1
     this.seen.set(key, times)
     if (times > 1) key = `${key}.${times}`
     const full: FindingRow = { ...row, seq }
-    const entry: Entry = { row: full, search, hashes, offset, length, key, hid: 0 }
+    // The rules that matched it, each once (THOR can name a rule in several reasons of one finding).
+    let ids = NO_RULES
+    let off = 0
+    if (rules && rules.hits.length > 0) {
+      ids = []
+      for (const h of rules.hits) {
+        const i = this.ruleOf(h.kind, h.name, h.reason)
+        const r = this.rules[i]
+        if (h.score !== undefined) {
+          r.scoreMin = Math.min(r.scoreMin ?? h.score, h.score)
+          r.scoreMax = Math.max(r.scoreMax ?? h.score, h.score)
+        }
+        if (ids.includes(i)) continue
+        ids.push(i)
+        r.hits.push(seq)
+        r.sev[row.severity]++
+        if (r.off !== undefined) off++
+      }
+      if (ids.length === 1 && rules.whole) this.rules[ids[0]].alone++
+    }
+    const entry: Entry = { row: full, search, hashes, offset, length, key, hid: 0, rules: ids, off, whole: rules?.whole ?? false }
     this.entries.push(entry)
     if (row.module) this.moduleSet.add(row.module)
     // A finding that arrives while the scan runs meets the filters that are set already.
@@ -162,7 +249,12 @@ export class FindingStore {
     if (!e) return undefined
     const mark = this.marks.size > 0 ? this.marks.get(e.key) : undefined
     const note = this.noted.size > 0 && this.noted.has(e.key)
-    return { ...e.row, key: e.key, ...(mark ? { relevant: { at: mark.at, ...(e.hid > 0 ? { excludedBy: e.hid } : {}) } } : {}), ...(note ? { hasNote: true } : {}) }
+    return {
+      ...e.row,
+      key: e.key,
+      ...(mark ? { relevant: { at: mark.at, ...(e.hid > 0 ? { excludedBy: e.hid } : {}), ...(ruleHidden(e) ? { rulesOff: true } : {}) } } : {}),
+      ...(note ? { hasNote: true } : {})
+    }
   }
 
   key(seq: number): string | undefined { return this.entries[seq]?.key }
@@ -200,13 +292,16 @@ export class FindingStore {
     const dir = q.dir ?? 'asc'
     const terms = searchTerms(q.search ?? '')
     const sev = q.severity && q.severity !== 'all' ? q.severity : ''
-    const shape = [sev, q.module ?? '', terms.join(' '), sort, dir].join('\u0001')
+    // Only the findings of one rule: one that the run has not had (yet) has none.
+    const rule = q.rule ? (this.ruleIndex.get(q.rule) ?? -1) : undefined
+    const shape = [sev, q.module ?? '', terms.join(' '), sort, dir, q.rule ?? ''].join('\u0001')
     const key = `${shape}\u0001${upTo}`
     const hit = this.cache.get(key)
     if (hit) return { key, list: hit }
     const cmp = this.compare(sort)
     const order = (a: Entry, b: Entry) => (dir === 'desc' ? -1 : 1) * cmp(a, b) || a.row.seq - b.row.seq
-    const passes = (e: Entry) => (!sev || e.row.severity === sev) && (!q.module || e.row.module === q.module) && terms.every((t) => containsPart(e.search, e.hashes, t))
+    const passes = (e: Entry) =>
+      (!sev || e.row.severity === sev) && (!q.module || e.row.module === q.module) && (rule === undefined || e.rules.includes(rule)) && terms.every((t) => containsPart(e.search, e.hashes, t))
     // While a scan runs every snapshot is a little larger than the last: the findings added since are sorted on their own and merged in.
     const before = this.latest.get(shape)
     let out: number[]
@@ -256,9 +351,10 @@ export class FindingStore {
    */
   private view(q: FindingQuery, upTo: number): View {
     const { key, list } = this.sorted(q, upTo)
-    if (!q.hiddenBy && this.filters.length === 0 && this.marks.size === 0 && !q.relevantOnly && !q.withNotes && this.markLog.length === 0) return { list, hidden: 0, relevant: 0 }
+    if (!q.hiddenBy && !q.hiddenByRule && this.filters.length === 0 && this.rulesOff.size === 0 && this.marks.size === 0 && !q.relevantOnly && !q.withNotes && this.markLog.length === 0)
+      return { list, hidden: 0, relevant: 0 }
     const then = this.marksAt(q.firstAsOf)
-    const viewKey = `${key}\u0002${this.revision}\u0002${q.relevantOnly ? 1 : 0}\u0002${q.withNotes ? 1 : 0}\u0002${q.hiddenBy ?? ''}\u0002${then ? q.firstAsOf : ''}`
+    const viewKey = `${key}\u0002${this.revision}\u0002${q.relevantOnly ? 1 : 0}\u0002${q.withNotes ? 1 : 0}\u0002${q.hiddenBy ?? ''}\u0002${q.hiddenByRule ?? ''}\u0002${then ? q.firstAsOf : ''}`
     const hit = this.views.get(viewKey)
     if (hit) return hit
     let out: View
@@ -268,6 +364,20 @@ export class FindingStore {
       const mask = new Uint8Array(this.entries.length)
       for (const s of f?.hits ?? []) mask[s] = 1
       out = { list: f ? list.filter((s) => mask[s] === 1) : [], hidden: 0, relevant: 0 }
+    } else if (q.hiddenByRule) {
+      // What a deactivated rule hides: its findings that no rule that is on matched. Relevant ones are among them, not moved.
+      const i = this.ruleIndex.get(q.hiddenByRule)
+      out = {
+        list:
+          i === undefined
+            ? []
+            : list.filter((s) => {
+                const e = this.entries[s]
+                return e.rules.includes(i) && ruleHidden(e)
+              }),
+        hidden: 0,
+        relevant: 0
+      }
     } else {
       const first: number[] = []
       const rest: number[] = []
@@ -281,7 +391,7 @@ export class FindingStore {
         if (front.size > 0 && front.has(e.key)) first.push(s)
         else if (marked && this.marks.has(e.key)) rest.push(s) // marked since the list was opened: in its place, and not hidden
         else if (q.relevantOnly) continue
-        else if (e.hid > 0) hidden++
+        else if (hiddenNow(e)) hidden++
         else rest.push(s)
       }
       out = { list: first.length > 0 ? first.concat(rest) : rest, hidden, relevant: first.length }
@@ -312,7 +422,7 @@ export class FindingStore {
     const hits: { row: FindingRow; key: string; hidden: boolean; matchedHash?: string }[] = []
     for (let i = start; i < Math.min(end, this.entries.length); i++) {
       const e = this.entries[i]
-      const hidden = e.hid > 0 && !this.marks.has(e.key)
+      const hidden = hiddenNow(e) && !this.marks.has(e.key)
       if ((!includeHidden && hidden) || (severity !== 'all' && e.row.severity !== severity)) continue
       if (!terms.every(t => containsPart(e.search, e.hashes, t))) continue
       // A term found only in the file's hashes: the row shows none of them, so the hash goes with it (audit L-70).
@@ -339,18 +449,31 @@ export class FindingStore {
    * Takes over saved decisions. Meant for before the log is read, so that each finding meets them as it comes in; findings that are
    * there already are looked at again.
    */
-  loadTriage(filters: ExclusionFilter[], marks: Map<string, Mark>) {
+  loadTriage(filters: ExclusionFilter[], marks: Map<string, Mark>, rules: DeactivatedRule[] = []) {
     this.filters = []
     for (const f of filters) {
       const parsed = parseFilterText(f.text)
       if (!parsed.ok || this.filters.length >= MAX_FILTERS) continue
       this.filters.push({ id: f.id, text: parsed.text, parts: lowerParts(parsed.text), createdAt: f.createdAt, hits: [], sev: noSeverity() })
     }
+    this.rulesOff = new Map()
+    for (const r of rules) {
+      const key = ruleKey(r.kind, r.name)
+      if (this.rulesOff.size >= MAX_RULES_OFF || this.rulesOff.has(key)) continue
+      this.rulesOff.set(key, { name: r.name, kind: r.kind, createdAt: r.createdAt })
+    }
+    for (const r of this.rules) {
+      const off = this.rulesOff.get(r.key)
+      if (off) r.off = off.createdAt
+      else delete r.off
+    }
     this.marks = new Map(marks)
     this.markLog = []
     this.present.clear()
     this.entries.forEach((e, seq) => {
       e.hid = 0
+      e.off = 0
+      for (const i of e.rules) if (this.rules[i].off !== undefined) e.off++
       for (const f of this.filters) {
         if (containsAll(e.search, e.hashes, f.parts)) {
           f.hits.push(seq)
@@ -364,8 +487,8 @@ export class FindingStore {
   }
 
   /** What has to be saved. */
-  snapshot(): { filters: ExclusionFilter[]; marks: Map<string, Mark> } {
-    return { filters: this.filters.map((f) => ({ id: f.id, text: f.text, createdAt: f.createdAt })), marks: new Map(this.marks) }
+  snapshot(): { filters: ExclusionFilter[]; marks: Map<string, Mark>; rules: DeactivatedRule[] } {
+    return { filters: this.filters.map((f) => ({ id: f.id, text: f.text, createdAt: f.createdAt })), marks: new Map(this.marks), rules: [...this.rulesOff.values()].map((r) => ({ ...r })) }
   }
 
   /**
@@ -394,7 +517,7 @@ export class FindingStore {
       f.hits.push(seq)
       f.sev[e.row.severity]++
       if (marked && this.marks.has(e.key)) kept++
-      else if (e.hid === 0) {
+      else if (!hiddenNow(e)) {
         newlyHidden++
         newlyHiddenBySeverity[e.row.severity]++
       }
@@ -406,11 +529,12 @@ export class FindingStore {
   }
 
   /**
-   * What a set of filters would do if it were added now, without adding it: which of its texts are filters already, and for each new
-   * one how many findings contain it. `wouldHide` counts each finding once that is in the list now and that one of the new filters at
-   * least would take out of it (a relevant finding stays: `kept`).
+   * What a set of filters and rules would do if it were added now, without adding it: which of its texts are filters already and which
+   * rules are deactivated already, and for each new one how many findings it would take. `wouldHide` counts each finding once that is in
+   * the list now and that one of the new filters, or the new rules together with the ones that are off, would take out of it (a relevant
+   * finding stays: `kept`).
    */
-  previewFilters(texts: string[]): FilterSetPreview {
+  previewFilters(texts: string[], rules: { name: string; kind: string }[] = []): FilterSetPreview {
     const have = new Set(this.filters.map((f) => filterKey(f.text)))
     const seen = new Set<string>()
     const existing: string[] = []
@@ -424,13 +548,45 @@ export class FindingStore {
       if (have.has(key)) existing.push(parsed.text)
       else fresh.push({ text: parsed.text, parts: lowerParts(parsed.text), hides: 0, bySeverity: noSeverity() })
     }
+    // The rules: the ones that are off already are skipped; for each finding, how many of its rules the new ones would switch off.
+    const seenRules = new Set<string>()
+    const existingRules: { name: string; kind: string }[] = []
+    const freshRules: { name: string; kind: string; idx?: number; findings: number; hides: number; bySeverity: Record<Severity, number> }[] = []
+    const extra = new Map<number, number>()
+    for (const r of rules) {
+      const key = ruleKey(r.kind, r.name)
+      if (seenRules.has(key)) continue
+      seenRules.add(key)
+      if (this.rulesOff.has(key)) {
+        existingRules.push({ name: r.name, kind: r.kind })
+        continue
+      }
+      const idx = this.ruleIndex.get(key)
+      const hits = idx === undefined ? [] : this.rules[idx].hits
+      for (const s of hits) extra.set(s, (extra.get(s) ?? 0) + 1)
+      freshRules.push({ name: r.name, kind: r.kind, idx, findings: hits.length, hides: 0, bySeverity: noSeverity() })
+    }
+    const ruleHides = (e: Entry, seq: number) => {
+      const more = extra.get(seq) ?? 0
+      return more > 0 && e.whole && e.off + more === e.rules.length
+    }
+    for (const f of freshRules) {
+      if (f.idx === undefined) continue
+      for (const s of this.rules[f.idx].hits) {
+        const e = this.entries[s]
+        if (!ruleHides(e, s)) continue
+        f.hides++
+        f.bySeverity[e.row.severity]++
+      }
+    }
     let wouldHide = 0
     const wouldHideBySeverity = noSeverity()
     let kept = 0
     const marked = this.marks.size > 0
-    if (fresh.length > 0) {
-      for (const e of this.entries) {
-        let hit = false
+    if (fresh.length > 0 || extra.size > 0) {
+      for (let seq = 0; seq < this.entries.length; seq++) {
+        const e = this.entries[seq]
+        let hit = ruleHides(e, seq)
         for (const f of fresh) {
           if (!containsAll(e.search, e.hashes, f.parts)) continue
           f.hides++
@@ -439,7 +595,7 @@ export class FindingStore {
         }
         if (!hit) continue
         if (marked && this.marks.has(e.key)) kept++
-        else if (e.hid === 0) {
+        else if (!hiddenNow(e)) {
           wouldHide++
           wouldHideBySeverity[e.row.severity]++
         }
@@ -448,10 +604,13 @@ export class FindingStore {
     return {
       fresh: fresh.map(({ text, hides, bySeverity }) => ({ text, hides, bySeverity })),
       existing,
+      freshRules: freshRules.map(({ name, kind, findings, hides, bySeverity }) => ({ name, kind, findings, hides, bySeverity })),
+      existingRules,
       wouldHide,
       wouldHideBySeverity,
       kept,
       room: Math.max(0, MAX_FILTERS - this.filters.length),
+      ruleRoom: Math.max(0, MAX_RULES_OFF - this.rulesOff.size),
       findings: this.entries.length
     }
   }
@@ -496,7 +655,7 @@ export class FindingStore {
         }
         if (e.hid === before) continue
         if (marked && this.marks.has(e.key)) kept++
-        else if (before === 0) {
+        else if (before === 0 && !ruleHidden(e)) {
           newlyHidden++
           newlyHiddenBySeverity[e.row.severity]++
         }
@@ -582,6 +741,191 @@ export class FindingStore {
     return e && e.hid > 0 && !this.marks.has(e.key) ? e.hid : 0
   }
 
+  /** Every rule that matched this finding is deactivated, so it is not in the list (false for a relevant one). */
+  hiddenByRules(seq: number): boolean {
+    const e = this.entries[seq]
+    return !!e && ruleHidden(e) && !this.marks.has(e.key)
+  }
+
+  // ---- Rules: the ones that matched the findings of this run, and the deactivated ones ----
+
+  isRuleOff(key: string): boolean {
+    return this.rulesOff.has(key)
+  }
+
+  private ruleRow(r: Rule): RuleRow {
+    let hides = 0
+    if (r.off !== undefined) for (const s of r.hits) if (this.hiddenByRuleNow(this.entries[s])) hides++
+    return {
+      key: r.key,
+      name: r.name,
+      kind: r.kind,
+      ...(r.scoreMax !== undefined ? { score: r.scoreMax } : {}),
+      ...(r.scoreMin !== undefined && r.scoreMin !== r.scoreMax ? { scoreMin: r.scoreMin } : {}),
+      findings: r.hits.length,
+      bySeverity: { ...r.sev },
+      alone: r.alone,
+      ...(r.off !== undefined ? { off: r.off } : {}),
+      hides
+    }
+  }
+
+  /** Every rule that matched a finding of the run, with its numbers. Unsorted: the page sorts. */
+  ruleList(): RuleList {
+    return { rev: this.revision, findings: this.entries.length, rules: this.rules.map((r) => this.ruleRow(r)) }
+  }
+
+  /**
+   * One rule: what it says about itself, where its findings are, which rules matched them too, and what deactivating it does to the list
+   * (for a rule that is on: would do now).
+   */
+  ruleDetail(key: string): RuleDetail | undefined {
+    const i = this.ruleIndex.get(key)
+    if (i === undefined) return undefined
+    const r = this.rules[i]
+    const effect: RuleEffect = { hides: 0, bySeverity: noSeverity(), shared: 0, kept: 0, filtered: 0, partial: 0 }
+    const places = new Map<string, number>()
+    let noPlace = 0
+    const also = new Map<number, number>()
+    const modules = new Map<string, number>()
+    const thisOn = r.off === undefined ? 1 : 0
+    for (const s of r.hits) {
+      const e = this.entries[s]
+      const place = e.row.location ?? e.row.dir
+      if (place) places.set(place, (places.get(place) ?? 0) + 1)
+      else noPlace++
+      if (e.row.module) modules.set(e.row.module, (modules.get(e.row.module) ?? 0) + 1)
+      for (const j of e.rules) if (j !== i) also.set(j, (also.get(j) ?? 0) + 1)
+      if (!e.whole) effect.partial++
+      else if (e.off + thisOn < e.rules.length) effect.shared++
+      else if (this.marks.size > 0 && this.marks.has(e.key)) effect.kept++
+      else if (e.hid > 0) effect.filtered++
+      else {
+        effect.hides++
+        effect.bySeverity[e.row.severity]++
+      }
+    }
+    const most = <K>(m: Map<K, number>, n: number) => [...m].sort((a, b) => b[1] - a[1]).slice(0, n)
+    return {
+      row: this.ruleRow(r),
+      ...r.meta,
+      effect,
+      places: most(places, 8).map(([place, n]) => ({ place, n })),
+      placeCount: places.size,
+      noPlace,
+      also: most(also, 10).map(([j, n]) => {
+        const o = this.rules[j]
+        return { key: o.key, name: o.name, kind: o.kind, n, ...(o.off !== undefined ? { off: true } : {}) }
+      }),
+      modules: most(modules, 10).map(([name, n]) => ({ name, n }))
+    }
+  }
+
+  /**
+   * Deactivates rules, in one step: all of them or none. A finding is hidden when every rule that matched it is deactivated; one that a
+   * rule that is on matched too stays. Rules that are off already are skipped. A rule the run has not had (from a filter set) is kept and
+   * hides the findings of it that arrive.
+   */
+  setRulesOff(
+    list: DeactivatedRule[]
+  ): { ok: true; changed: string[]; skipped: number; findings: number; bySeverity: Record<Severity, number>; shared: number; partial: number; kept: number } | { ok: false; error: string } {
+    const fresh: { key: string; rule: DeactivatedRule }[] = []
+    const seen = new Set<string>()
+    let skipped = 0
+    for (const r of list) {
+      const key = ruleKey(r.kind, r.name)
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (this.rulesOff.has(key)) skipped++
+      else fresh.push({ key, rule: { name: r.name, kind: r.kind, createdAt: r.createdAt } })
+    }
+    if (this.rulesOff.size + fresh.length > MAX_RULES_OFF) {
+      return { ok: false, error: `This scan hides the matches of ${plural(this.rulesOff.size, 'rule')} and would hide those of ${fresh.length} more: a scan hides the matches of at most ${MAX_RULES_OFF} rules. Show the matches of some first.` }
+    }
+    const bySeverity = noSeverity()
+    let findings = 0
+    let shared = 0
+    let partial = 0
+    let kept = 0
+    if (fresh.length > 0) {
+      // Each finding is looked at once, however many of the rules matched it: hidden before or not, and after.
+      const before = new Map<number, boolean>()
+      for (const { key, rule } of fresh) {
+        this.rulesOff.set(key, rule)
+        const i = this.ruleIndex.get(key)
+        if (i === undefined) continue
+        const r = this.rules[i]
+        r.off = rule.createdAt
+        for (const s of r.hits) {
+          const e = this.entries[s]
+          if (!before.has(s)) before.set(s, hiddenNow(e))
+          e.off++
+        }
+      }
+      for (const [s, was] of before) {
+        const e = this.entries[s]
+        if (!e.whole) partial++
+        else if (!ruleHidden(e)) shared++
+        else if (this.marks.size > 0 && this.marks.has(e.key)) kept++
+        else if (!was) {
+          findings++
+          bySeverity[e.row.severity]++
+        }
+      }
+      this.touch()
+    }
+    return { ok: true, changed: fresh.map((f) => f.key), skipped, findings, bySeverity, shared, partial, kept }
+  }
+
+  /** Activates deactivated rules again (by key); keys that are not deactivated are passed over. Says how many findings are listed again. */
+  setRulesOn(keys: Iterable<string>): { changed: string[]; findings: number; bySeverity: Record<Severity, number> } {
+    const changed: string[] = []
+    const before = new Map<number, boolean>()
+    for (const key of keys) {
+      if (!this.rulesOff.delete(key)) continue
+      changed.push(key)
+      const i = this.ruleIndex.get(key)
+      if (i === undefined) continue
+      const r = this.rules[i]
+      delete r.off
+      for (const s of r.hits) {
+        const e = this.entries[s]
+        if (!before.has(s)) before.set(s, hiddenNow(e))
+        e.off--
+      }
+    }
+    const bySeverity = noSeverity()
+    let findings = 0
+    for (const [s, was] of before) {
+      const e = this.entries[s]
+      if (was && !hiddenNow(e) && !(this.marks.size > 0 && this.marks.has(e.key))) {
+        findings++
+        bySeverity[e.row.severity]++
+      }
+    }
+    if (changed.length > 0) this.touch()
+    return { changed, findings, bySeverity }
+  }
+
+  private ruleInfo(key: string, d: DeactivatedRule): DeactivatedRuleInfo {
+    const i = this.ruleIndex.get(key)
+    const r = i === undefined ? undefined : this.rules[i]
+    let hides = 0
+    const bySeverity = noSeverity()
+    for (const s of r?.hits ?? []) {
+      const e = this.entries[s]
+      if (!this.hiddenByRuleNow(e)) continue
+      hides++
+      bySeverity[e.row.severity]++
+    }
+    return { key, name: d.name, kind: d.kind, createdAt: d.createdAt, findings: r?.hits.length ?? 0, hides, bySeverity }
+  }
+
+  /** Every rule of the finding is deactivated and it is not relevant: the rules leave it out of the list (a filter may too). */
+  private hiddenByRuleNow(e: Entry): boolean {
+    return ruleHidden(e) && !(this.marks.size > 0 && this.marks.has(e.key))
+  }
+
   private stats() {
     const key = `${this.revision}:${this.entries.length}`
     if (this.statsKey !== key) {
@@ -589,14 +933,14 @@ export class FindingStore {
       let kept = 0
       let noted = 0
       let notedOnly = 0
-      if (this.filters.length > 0 || this.noted.size > 0) {
+      if (this.filters.length > 0 || this.rulesOff.size > 0 || this.noted.size > 0) {
         for (const e of this.entries) {
           const marked = this.marks.size > 0 && this.marks.has(e.key)
           if (this.noted.size > 0 && this.noted.has(e.key)) {
             noted++
             if (!marked) notedOnly++
           }
-          if (e.hid === 0) continue
+          if (!hiddenNow(e)) continue
           if (marked) kept++
           else hidden++
         }
@@ -607,11 +951,22 @@ export class FindingStore {
     return this.statsValue
   }
 
-  state(): { rev: number; filters: ExclusionFilterInfo[]; relevant: number; hidden: number; keptVisible: number; unmatched: number; noted: number; notedOnly: number } {
+  state(): {
+    rev: number
+    filters: ExclusionFilterInfo[]
+    rules: DeactivatedRuleInfo[]
+    relevant: number
+    hidden: number
+    keptVisible: number
+    unmatched: number
+    noted: number
+    notedOnly: number
+  } {
     const { hidden, kept, noted, notedOnly } = this.stats()
     return {
       rev: this.revision,
       filters: this.filters.map((f) => this.info(f)),
+      rules: [...this.rulesOff].map(([key, d]) => this.ruleInfo(key, d)),
       relevant: this.present.size,
       hidden,
       keptVisible: kept,

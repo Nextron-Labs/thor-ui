@@ -3,6 +3,9 @@ import type {
   FilterExportResult,
   FilterImportOpen,
   FilterImportResult,
+  RuleChangeResult,
+  RuleDetail,
+  RuleList,
   CrossScanQuery,
   CrossScanResult,
   NoteState,
@@ -102,6 +105,16 @@ export interface LabApi {
   applyFilterImport(id: string, token: string): Promise<FilterImportResult>
   /** Forgets a previewed set that will not be imported. */
   cancelFilterImport(token: string): Promise<void>
+  /** The Undo of an import: removes the filters it added and activates the rules it deactivated, in one step. */
+  undoFilterImport(id: string, ids: string[], keys: string[]): Promise<TriageState | undefined>
+  /** The rules that matched the findings of a scan, with their numbers (the Matching rules tab). Undefined for a scan that is not known. */
+  rules(id: string): Promise<RuleList | undefined>
+  /** One rule of a scan: what it says about itself, where its findings are, what deactivating it does. */
+  rule(id: string, key: string): Promise<RuleDetail | undefined>
+  /** Deactivates rules: a finding is hidden when every rule that matched it is deactivated. */
+  deactivateRules(id: string, list: { key: string; createdAt?: string }[]): Promise<RuleChangeResult>
+  /** Activates deactivated rules again. */
+  activateRules(id: string, keys: string[]): Promise<RuleChangeResult>
   /** Saves notes while the page waits (from beforeunload). One answer per note. */
   flushNotes(items: { id: string; seq: number; key: string; text: string; at?: string }[]): ({ ok: true } | { error: string })[] | { error: string }
   note(id: string, seq: number): Promise<NoteState>

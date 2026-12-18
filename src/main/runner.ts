@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { showFlags, thorSaid } from '../shared/customFlags'
 import type { FilterSet } from '../shared/filterSet'
+import { checkRule, MAX_RULES_OFF, parseRuleKey, ruleKey, ruleOf } from '../shared/rules'
 import { filterKey, MAX_FILTERS, searchTerms } from '../shared/triage'
 import { formatBytes, formatDuration } from '../shared/format'
 import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
@@ -12,6 +13,7 @@ import { autoThreads, clampThreads, cpuCeiling, scansTogether } from '../shared/
 import { toLevels } from '../shared/workers'
 import type {
   AddFilterResult,
+  DeactivatedRule,
   CrossScanQuery,
   CrossScanResult,
   ExclusionFilter,
@@ -24,6 +26,9 @@ import type {
   IssueRow,
   ProgressDetail,
   ReasonsPage,
+  RuleChangeResult,
+  RuleDetail,
+  RuleList,
   RunActionResult,
   RunConfig,
   RunDiagnostics,
@@ -564,7 +569,7 @@ export class RunManager extends EventEmitter {
           time: ev.row.time || new Date().toISOString()
         })
       }
-      h.store.add(ev.row, ev.searchText, offset, length, recordKey(raw), ev.hashText)
+      h.store.add(ev.row, ev.searchText, offset, length, recordKey(raw), ev.hashText, ev.rules)
       s.counts[ev.row.severity]++
       if (isScanModule(ev.row.module) && !s.progress.reporting) s.progress.phase = ev.row.module
     } else if (ev.kind === 'infoAssessment') {
@@ -1463,7 +1468,7 @@ export class RunManager extends EventEmitter {
     const stored = readTriage(runPaths(h.summary.config).triage)
     h.triageProblem = stored.problem
     h.triageLocked = stored.locked
-    h.store.loadTriage(stored.filters, stored.marks)
+    h.store.loadTriage(stored.filters, stored.marks, stored.rules)
     // Which findings have a note: the list marks them and can show only them.
     h.store.setNoted(this.notes(h).keys())
   }
@@ -1491,15 +1496,17 @@ export class RunManager extends EventEmitter {
       const now = h.store.snapshot()
       const filters = [...stored.filters]
       for (const f of now.filters) if (!filters.some((g) => filterKey(g.text) === filterKey(f.text))) filters.push(f)
-      h.store.loadTriage(filters.slice(0, MAX_FILTERS), new Map([...stored.marks, ...now.marks]))
+      const rules = [...stored.rules]
+      for (const r of now.rules) if (!rules.some((g) => ruleKey(g.kind, g.name) === ruleKey(r.kind, r.name))) rules.push(r)
+      h.store.loadTriage(filters.slice(0, MAX_FILTERS), new Map([...stored.marks, ...now.marks]), rules.slice(0, MAX_RULES_OFF))
       h.triageLocked = false
       h.triageProblem = stored.problem
     }
-    const { filters, marks } = h.store.snapshot()
+    const { filters, marks, rules } = h.store.snapshot()
     // A scan nobody made a decision about has no such file; one that had decisions and has none now keeps its (empty) file.
-    if (filters.length === 0 && marks.size === 0 && !fs.existsSync(file) && !h.triageSaveError) return
+    if (filters.length === 0 && marks.size === 0 && rules.length === 0 && !fs.existsSync(file) && !h.triageSaveError) return
     try {
-      writeTriage(file, h.summary.config.id, filters, marks)
+      writeTriage(file, h.summary.config.id, filters, marks, rules)
       h.triageSaveError = undefined
     } catch (e: any) {
       h.triageSaveError = `The decisions could not be saved to ${path.basename(file)}: ${writeProblem(e)}.`
@@ -1555,10 +1562,52 @@ export class RunManager extends EventEmitter {
     return this.triageState(h)
   }
 
-  /** The filters of a scan as they are saved, for an export, and the scan they belong to. */
-  filtersOf(id: string): { filters: ExclusionFilter[]; config: RunConfig } | undefined {
+  /** The filters and deactivated rules of a scan as they are saved, for an export, and the scan they belong to. */
+  filtersOf(id: string): { filters: ExclusionFilter[]; rules: DeactivatedRule[]; config: RunConfig } | undefined {
     const h = this.runs.get(id)
-    return h && { filters: h.store.snapshot().filters, config: h.summary.config }
+    if (!h) return undefined
+    const { filters, rules } = h.store.snapshot()
+    return { filters, rules, config: h.summary.config }
+  }
+
+  // ---- The rules that matched the findings of a scan (the Matching rules tab) ----
+
+  rules(id: string): RuleList | undefined {
+    return this.runs.get(id)?.store.ruleList()
+  }
+
+  ruleDetail(id: string, key: string): RuleDetail | undefined {
+    return this.runs.get(id)?.store.ruleDetail(key)
+  }
+
+  /**
+   * Deactivates rules (named by key, as the page has them): a finding is hidden when every rule that matched it is deactivated. All of
+   * them or none; saved once. `createdAt` is given back by an Undo, so a rule keeps the time it was first deactivated.
+   */
+  deactivateRules(id: string, list: { key: string; createdAt?: string }[]): RuleChangeResult {
+    const h = this.runs.get(id)
+    if (!h) return { ok: false, error: 'This scan is not available.' }
+    const now = new Date().toISOString()
+    const rules: DeactivatedRule[] = []
+    for (const item of list) {
+      const id = parseRuleKey(item.key)
+      const checked = id && checkRule(id.name, id.kind)
+      if (!checked || !checked.ok) return { ok: false, error: 'That is not a rule of THOR’s log.', state: this.triageState(h) }
+      rules.push({ name: checked.name, kind: checked.kind, createdAt: item.createdAt && !Number.isNaN(Date.parse(item.createdAt)) ? item.createdAt : now })
+    }
+    const r = h.store.setRulesOff(rules)
+    if (!r.ok) return { ok: false, error: r.error, state: this.triageState(h) }
+    if (r.changed.length > 0) this.saveTriage(h)
+    return { ok: true, changed: r.changed, findings: r.findings, bySeverity: r.bySeverity, shared: r.shared, partial: r.partial, kept: r.kept, state: this.triageState(h) }
+  }
+
+  /** Activates deactivated rules again: their findings are listed again, unless a filter hides them. Saved once. */
+  activateRules(id: string, keys: string[]): RuleChangeResult {
+    const h = this.runs.get(id)
+    if (!h) return { ok: false, error: 'This scan is not available.' }
+    const r = h.store.setRulesOn(keys)
+    if (r.changed.length > 0) this.saveTriage(h)
+    return { ok: true, changed: r.changed, findings: r.findings, bySeverity: r.bySeverity, state: this.triageState(h) }
   }
 
   /** Filter sets that were read and previewed, waiting for Import or Cancel. Import applies exactly what was shown. */
@@ -1575,7 +1624,10 @@ export class RunManager extends EventEmitter {
     // A preview that was never answered is forgotten after a few others: one person reads one file at a time.
     while (this.pendingImports.size >= 8) this.pendingImports.delete(this.pendingImports.keys().next().value as string)
     this.pendingImports.set(token, { runId: id, set, file })
-    const p = h.store.previewFilters(set.filters.map((f) => f.text))
+    const p = h.store.previewFilters(
+      set.filters.map((f) => f.text),
+      set.rules
+    )
     return {
       ...p,
       token,
@@ -1585,6 +1637,7 @@ export class RunManager extends EventEmitter {
       ...(set.appVersion ? { appVersion: set.appVersion } : {}),
       ...(set.exportedAt ? { exportedAt: set.exportedAt } : {}),
       total: set.filters.length,
+      totalRules: set.rules.length,
       repeated: set.repeated
     }
   }
@@ -1604,21 +1657,40 @@ export class RunManager extends EventEmitter {
     if (!pending || pending.runId !== id) return { ok: false, error: 'This import is not available any more. Choose Import again.' }
     if (!h) return { ok: false, error: 'This scan is not available.' }
     const now = new Date().toISOString()
-    // A filter keeps the time it was first made, when the file says it: it is the same filter, used again in another case.
+    // A filter or a rule keeps the time it was first made, when the file says it: it is the same decision, used again in another case.
+    // The rules first: when the filters are then refused (too many), the rules are taken back, so that nothing of the set is applied.
+    const rules = h.store.setRulesOff(pending.set.rules.map((r) => ({ name: r.name, kind: r.kind, createdAt: r.createdAt ?? now })))
+    if (!rules.ok) return { ok: false, error: rules.error, file: pending.file, state: this.triageState(h) }
     const r = h.store.addFilters(pending.set.filters.map((f) => ({ text: f.text, id: newId(), createdAt: f.createdAt ?? now })))
-    if (!r.ok) return { ok: false, error: r.error, file: pending.file, state: this.triageState(h) }
+    if (!r.ok) {
+      h.store.setRulesOn(rules.changed)
+      return { ok: false, error: r.error, file: pending.file, state: this.triageState(h) }
+    }
     this.pendingImports.delete(token)
-    if (r.added.length > 0) this.saveTriage(h)
+    if (r.added.length > 0 || rules.changed.length > 0) this.saveTriage(h)
+    const bySeverity = { ...r.newlyHiddenBySeverity }
+    for (const k of ['Alert', 'Warning', 'Notice'] as const) bySeverity[k] += rules.bySeverity[k]
     return {
       ok: true,
       added: r.added.map((f) => f.id),
-      skipped: r.skipped,
-      newlyHidden: r.newlyHidden,
-      newlyHiddenBySeverity: r.newlyHiddenBySeverity,
-      kept: r.kept,
+      addedRules: rules.changed,
+      skipped: r.skipped + rules.skipped,
+      newlyHidden: r.newlyHidden + rules.findings,
+      newlyHiddenBySeverity: bySeverity,
+      kept: r.kept + rules.kept,
       file: pending.file,
       state: this.triageState(h)
     }
+  }
+
+  /** The Undo of an import: removes the filters it added and activates the rules it deactivated, in one step, saved once. */
+  undoImport(id: string, filterIds: string[], ruleKeys: string[]): TriageState | undefined {
+    const h = this.runs.get(id)
+    if (!h) return undefined
+    const removed = h.store.removeFilters(filterIds)
+    const on = h.store.setRulesOn(ruleKeys)
+    if (removed > 0 || on.changed.length > 0) this.saveTriage(h)
+    return this.triageState(h)
   }
 
   /**
@@ -1728,12 +1800,29 @@ export class RunManager extends EventEmitter {
     const { h, rec, loc } = await this.record(id, seq)
     const row = h.store.row(seq)!
     const hiddenBy = h.store.hiddenBy(seq)
-    return { ...buildDetail(rec.obj, row, loc.length), recordKey: h.store.key(seq), localPath: row.path ? localPathFor(row.path, h.summary.config.mappings) : undefined, ...(hiddenBy > 0 ? { hiddenBy } : {}) }
+    return {
+      ...buildDetail(rec.obj, row, loc.length),
+      recordKey: h.store.key(seq),
+      localPath: row.path ? localPathFor(row.path, h.summary.config.mappings) : undefined,
+      ...(hiddenBy > 0 ? { hiddenBy } : {}),
+      ...(h.store.hiddenByRules(seq) ? { hiddenByRules: true } : {})
+    }
   }
 
   async reasons(id: string, seq: number, q: { search?: string; offset: number; limit: number }): Promise<ReasonsPage> {
-    const { rec } = await this.record(id, seq)
-    return buildReasons(rec.obj, q)
+    const { h, rec } = await this.record(id, seq)
+    const page = buildReasons(rec.obj, q)
+    // Each reason with the rule behind it, so that the page can show its findings or deactivate it (and says when it is off).
+    const reasons: any[] = Array.isArray(rec.obj?.reasons) ? rec.obj.reasons : []
+    return {
+      ...page,
+      items: page.items.map((x) => {
+        const rule = ruleOf(reasons[x.index])
+        if (!rule) return x
+        const key = ruleKey(rule.kind, rule.name)
+        return { ...x, ruleKey: key, ...(h.store.isRuleOff(key) ? { ruleOff: true } : {}) }
+      })
+    }
   }
 
   /** Complete original record as pretty-printed JSON. */

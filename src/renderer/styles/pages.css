@@ -738,7 +738,9 @@ a.statusbar__item:focus-visible {
   box-shadow: var(--ring), var(--bar-sel), var(--bar-rel);
   cursor: default;
 }
-.frow:hover {
+/* Not while the reader moves with the keys (data-keys, set by FindingGrid until the pointer moves): the row under a resting pointer would
+   look like a second place beside the cursor. */
+.fgrid__scroll:not([data-keys]) .frow:hover {
   background: var(--hover);
 }
 .frow[aria-selected='true'] {
@@ -749,7 +751,7 @@ a.statusbar__item:focus-visible {
   background: var(--mark-bg);
   --bar-rel: inset 3px 0 0 var(--mark);
 }
-.frow[data-relevant='true']:hover {
+.fgrid__scroll:not([data-keys]) .frow[data-relevant='true']:hover {
   background: linear-gradient(var(--hover), var(--hover)), var(--mark-bg);
 }
 .frow[data-relevant='true'][aria-selected='true'] {
@@ -960,6 +962,12 @@ a.statusbar__item:focus-visible {
   display: flex;
   flex-direction: column;
   gap: var(--s-5);
+}
+/* The finding before, kept while the next one is read (see FindingPanel): dimmed only when that takes a moment, so that moving through the
+   list with the arrow keys does not flicker. */
+.dpanel__body--stale {
+  opacity: 0.6;
+  transition: opacity 0s linear 120ms;
 }
 .dpanel__tags {
   display: inline-flex;
@@ -1257,7 +1265,7 @@ a.statusbar__item:focus-visible {
   transition: opacity 0.12s;
 }
 /* The star shows where the reader is looking: the row under the pointer, the open one, the one with keyboard focus; always on a relevant one. */
-.frow:hover .markbtn,
+.fgrid__scroll:not([data-keys]) .frow:hover .markbtn,
 .frow[aria-selected='true'] .markbtn,
 .fgrid__scroll:focus-visible .frow[data-active='true'] .markbtn,
 .markbtn:focus-visible,
@@ -2608,4 +2616,244 @@ a.statusbar__item:focus-visible {
   border: 1px solid var(--line);
   border-radius: var(--r-2);
   padding: 0 var(--s-2);
+}
+
+/* ---------- Matching rules ---------- */
+.rules {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--s-6);
+}
+.rules__intro {
+  flex: none;
+  margin: 0 0 var(--s-2);
+}
+.rules__scroll {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+.rtable th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+  border-bottom-color: var(--line-strong);
+}
+.rtable th:first-child,
+.rtable td:first-child {
+  padding-left: var(--s-6);
+}
+.rtable th:last-child,
+.rtable td:last-child {
+  padding-right: var(--s-6);
+}
+.rtable td {
+  padding-top: var(--s-2);
+  padding-bottom: var(--s-2);
+}
+.rtable .right {
+  text-align: right;
+}
+.rtable th.right .sorthead {
+  width: 100%;
+}
+.rtable__num {
+  width: 76px;
+}
+.rtable__sev {
+  width: 84px;
+}
+.rtable__alone {
+  width: 88px;
+}
+/* Room for "Show matches", the wider of the two words, with the padding of the last cell. */
+.rtable__act {
+  width: 176px;
+}
+.rtable tbody tr {
+  cursor: default;
+}
+/* Measured on the list, not the window: the details of a rule beside it take 480 px. Narrow, the score goes first (the details show it),
+   then the words on the row buttons (their names stay for screen readers), and the counts move closer, so the rule name keeps its room. */
+.rules__scroll {
+  container: rules / inline-size;
+}
+@container rules (max-width: 1000px) {
+  .rtable .rtable__score {
+    display: none;
+  }
+  .rtable__actlabel {
+    display: none;
+  }
+  .rtable__act {
+    width: 56px;
+  }
+  .rtable__num,
+  .rtable__sev {
+    width: 72px;
+  }
+  .rtable__alone {
+    width: 80px;
+  }
+}
+.rtable tbody tr[aria-selected='true'] {
+  background: var(--tint);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.rtable tbody tr[data-off] td:not(:last-child) {
+  color: var(--text-3);
+}
+.rtable tbody tr[data-off] .sevcount {
+  opacity: 0.55;
+}
+.rname {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+/* A long name wraps to a second line rather than losing its end, which is often the part that tells two rules apart (_Jun21_1, _Jun21_2). */
+.rname__name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+}
+.rname__kind {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 18px;
+}
+.rname__off,
+.reason__off {
+  gap: 4px;
+  color: var(--warning);
+}
+.rpanel {
+  width: 480px;
+}
+.rpanel .dpanel__title {
+  font: 600 14px/20px var(--font-mono);
+}
+.rpanel__text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.rpanel__effect,
+.rpanel__fp {
+  margin: var(--s-2) 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.rpanel__effect strong {
+  color: var(--text);
+}
+.rpanel__label {
+  margin: var(--s-3) 0 0;
+}
+.rpanel__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+.rpanel__list li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+  padding: 3px 0;
+  border-bottom: 1px solid var(--line);
+}
+.rpanel__place {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.rpanel__rule {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  overflow-wrap: anywhere;
+}
+.rpanel__rule .mono {
+  font-size: 12px;
+}
+.rpanel__n {
+  flex: none;
+  color: var(--text-2);
+  font-size: 12px;
+}
+.rpanel .dsection > .h2 {
+  margin-top: 0;
+}
+/* The rule whose findings the list shows: a chip with its name and an X, beside the level chips. */
+.chip--rule {
+  background: var(--tint);
+  border-color: var(--accent-line);
+  color: var(--text);
+  max-width: 340px;
+  padding-right: 2px;
+}
+.chip--rule__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.chip__x {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-1);
+  background: none;
+  color: var(--text-2);
+}
+.chip__x:hover {
+  background: var(--raised-hover);
+  color: var(--text);
+}
+.xpanel__subtitle {
+  margin: var(--s-3) 0 var(--s-2);
+  font: 500 12px/16px var(--font-body);
+  color: var(--text-2);
+}
+.xchip__kind {
+  margin-left: var(--s-2);
+  color: var(--text-3);
+  font-size: 12px;
+}
+.reason__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+  margin: var(--s-1) 0 0 calc(-1 * var(--s-2));
 }
