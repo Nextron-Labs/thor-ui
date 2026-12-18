@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AddFilterResult, TriageState } from '../../shared/types'
+import type { AddFilterResult, FilterImportResult, TriageState } from '../../shared/types'
 import { onNoteSaved } from './noteDrafts'
 
 export interface Triage {
@@ -9,6 +9,10 @@ export interface Triage {
   addFilter(text: string): Promise<AddFilterResult>
   removeFilter(id: string): Promise<TriageState | undefined>
   clearFilters(): Promise<TriageState | undefined>
+  /** Removes several filters in one step (the Undo of an import). */
+  removeFilters(ids: string[]): Promise<TriageState | undefined>
+  /** Adds the filters of a filter set that was read and previewed (see FilterImportPreview). */
+  applyImport(token: string): Promise<FilterImportResult>
   /**
    * Marks a finding (by its number in the scan, and its key when the page has it) relevant, or takes the mark off. Answers why it was
    * refused, when it was.
@@ -81,7 +85,23 @@ export function useTriage(runId: string, findings: number): Triage {
     },
     [runId, take]
   )
+  const removeFilters = useCallback(
+    async (ids: string[]) => {
+      const s = await window.lab.removeFilters(runId, ids)
+      take(runId, s)
+      return s
+    },
+    [runId, take]
+  )
+  const applyImport = useCallback(
+    async (token: string) => {
+      const r = await window.lab.applyFilterImport(runId, token)
+      take(runId, r.state)
+      return r
+    },
+    [runId, take]
+  )
   const retry = useCallback(async () => take(runId, await window.lab.retryTriage(runId)), [runId, take])
 
-  return { state, addFilter, removeFilter, clearFilters, setRelevant, retry }
+  return { state, addFilter, removeFilter, clearFilters, removeFilters, applyImport, setRelevant, retry }
 }

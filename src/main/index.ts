@@ -1,5 +1,4 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, net, Notification, screen, session, shell, utilityProcess, type ContextMenuParams, type IpcMainInvokeEvent } from 'electron'
-import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -8,12 +7,14 @@ import { notificationSettings } from '../shared/notifications'
 import { NotificationTracker, type ScanNotification } from './notifications'
 import { thorPreflight } from './workflows/preflight'
 import { CUSTOM_FLAGS_MAX_CHARS, checkFlagsText } from '../shared/customFlags'
+import { checkSetDescription, checkSetName, filterSetFileName, filterSetJson, FILTER_SET_SUFFIX, MAX_FILTER_SET_BYTES, parseFilterSet } from '../shared/filterSet'
 import { plural } from '../shared/format'
+import { MAX_FILTERS } from '../shared/triage'
 import { isOpenableLink } from '../shared/links'
-import type { Capabilities, FindingQuery, FlagCheck, RunActionResult, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
+import type { Capabilities, FilterExportResult, FilterImportOpen, FindingQuery, FlagCheck, RunActionResult, ScanDraft, Settings, SetupPick, SetupProgress, SetupResult, UtilAction } from '../shared/types'
 import { appFolder, dataDirFor, ensureWritableDir, freeSpace, fromStoredPath, resolveReal, toStoredPath, unwritableMessage } from './paths'
 import { initLog, log, logFile, logTail } from './appLog'
-import { isInside } from './pathmap'
+import { exportDestinationProblem, writeWhole } from './exportDest'
 import { crossScanQuery, findingQuery, Grants, int, reasonsQuery, scanDraft, text as checkedText } from './ipcInput'
 import { installAppMenu } from './appMenu'
 import { createQuitGuard } from './quitGuard'
@@ -182,15 +183,6 @@ function saveSettings(input: unknown) {
   settings = next
   // Saved settings are this version's: what the start reported about the file no longer applies.
   settingsState = { extras: settingsState.extras, version: settingsState.version }
-}
-
-const real = (p: string) => {
-  try {
-    // native: also the spelling the volume has, so that a path typed in another case is the same path.
-    return fs.realpathSync.native(p)
-  } catch {
-    return p
-  }
 }
 
 let win: BrowserWindow | null = null
@@ -847,6 +839,61 @@ app.whenReady().then(async () => {
     typeof id === 'string' && typeof seq === 'number' && typeof on === 'boolean' && (key === undefined || typeof key === 'string') ? runs.setRelevant(id, seq, on, key === undefined ? undefined : key.slice(0, 80)) : undefined
   )
   handle('run:triage:retry', (_e, id: unknown) => (typeof id === 'string' ? runs.retryTriage(id) : undefined))
+  handle('run:filter:removeMany', (_e, id: unknown, ids: unknown) =>
+    typeof id === 'string' && Array.isArray(ids) ? runs.removeFilters(id, ids.slice(0, MAX_FILTERS).filter((x): x is string => typeof x === 'string').map((x) => x.slice(0, 80))) : undefined
+  )
+  // Filter sets: the text filters of a scan written to a file, and read into another scan (see shared/filterSet.ts).
+  handle('run:filters:export', async (_e, id: unknown, meta: unknown): Promise<FilterExportResult> => {
+    try {
+      const src = typeof id === 'string' ? runs.filtersOf(id) : undefined
+      if (!src) return { error: 'This scan is not available.' }
+      if (src.filters.length === 0) return { error: 'This scan has no filters to export.' }
+      const m = (meta && typeof meta === 'object' ? meta : {}) as Record<string, unknown>
+      const name = checkSetName(typeof m.name === 'string' ? m.name.slice(0, 1000) : undefined)
+      const description = checkSetDescription(typeof m.description === 'string' ? m.description.slice(0, 5000) : undefined)
+      const r = await dialog.showSaveDialog(win!, {
+        title: 'Export the filters',
+        defaultPath: filterSetFileName(name, src.config.sourceHostname),
+        filters: [{ name: 'THOR UI filter set', extensions: ['json'] }]
+      })
+      if (r.canceled || !r.filePath) return { cancelled: true }
+      const dest = path.resolve(r.filePath)
+      // Not into the evidence of any scan, and in a results folder only as a filter set: never over a file of a scan.
+      const problem = exportDestinationProblem(
+        dest,
+        runs.list().map((s) => s.config),
+        { ownName: /\.thor-filters\.json$/i, inResults: `Inside a scan's results folder, use a file name that ends in ${FILTER_SET_SUFFIX}.`, inEvidence: 'Choose a place outside the evidence directories of your scans.' }
+      )
+      if (problem) return { error: problem }
+      await writeWhole(dest, filterSetJson(src.filters, { appVersion: app.getVersion(), exportedAt: new Date().toISOString(), name, description }))
+      exported.add(dest) // so that Show in folder can open it
+      return { ok: true, path: dest, count: src.filters.length }
+    } catch (e: any) {
+      return { error: e?.code ? `The file could not be written (${e.code}).` : (e?.message ?? String(e)) }
+    }
+  })
+  handle('run:filters:import', async (_e, id: unknown): Promise<FilterImportOpen> => {
+    if (typeof id !== 'string' || !runs.get(id)) return { error: 'This scan is not available.' }
+    const r = await dialog.showOpenDialog(win!, { title: 'Import filters', properties: ['openFile'], filters: [{ name: 'THOR UI filter set', extensions: ['json'] }] })
+    if (r.canceled || !r.filePaths[0]) return { cancelled: true }
+    const file = r.filePaths[0]
+    const name = path.basename(file)
+    try {
+      const st = fs.statSync(file)
+      if (!st.isFile()) return { error: 'This is not a file.', file: name }
+      if (st.size > MAX_FILTER_SET_BYTES) return { error: `This file is too large to be a filter set (more than ${MAX_FILTER_SET_BYTES / 1024 / 1024} MB).`, file: name }
+      const read = parseFilterSet(fs.readFileSync(file, 'utf8'))
+      if (!read.ok) return { error: read.error, file: name }
+      const preview = runs.previewFilterImport(id, read.set, name)
+      return preview ? { preview } : { error: 'This scan is not available.' }
+    } catch (e: any) {
+      return { error: `The file could not be read (${e?.code ?? e?.message ?? e}).`, file: name }
+    }
+  })
+  handle('run:filters:apply', (_e, id: unknown, token: unknown) =>
+    typeof id === 'string' && typeof token === 'string' ? runs.importFilters(id, token.slice(0, 64)) : { ok: false, error: 'That is not an import.' }
+  )
+  handle('run:filters:cancel', (_e, token: unknown) => void (typeof token === 'string' && runs.cancelFilterImport(token.slice(0, 64))))
   handle('run:note', (_e, id: string, seq: number) => runs.note(id, seq))
   handle('run:note:set', (_e, id: unknown, seq: unknown, key: unknown, text: unknown, expectedAt: unknown) => {
     if (typeof id !== 'string' || !Number.isInteger(seq) || typeof key !== 'string' || typeof text !== 'string' || (expectedAt !== undefined && typeof expectedAt !== 'string')) throw new Error('Invalid note')
@@ -879,16 +926,10 @@ app.whenReady().then(async () => {
       const file = await dialog.showSaveDialog(win!, { title: 'Export analyst handover', defaultPath: `handover-${id}.${format}`, filters: [{ name: format === 'html' ? 'HTML handover' : 'JSON handover', extensions: [format] }] })
       if (file.canceled || !file.filePath) return { ok: false, cancelled: true }
       const dest = path.resolve(file.filePath)
-      const actual = path.join(real(path.dirname(dest)), path.basename(dest))
-      // Real paths on both sides, compared the way the volume compares them (see isInside): a link or another spelling is the same place.
-      const under = (root: string) => isInside(actual, real(root))
-      if (data.scan.config.roots.some(r => under(path.resolve(r.path)) || under(data.scan.config.sourceBaseline?.find(s => s.path === r.path)?.identity?.realPath ?? path.resolve(r.path)))) throw new Error('Choose an export destination outside the evidence directories.')
-      // Never replace a scan log, manifest, notes or another operational file.
-      if (under(real(data.scan.config.outputDir)) && !/^handover[-.].*\.(html|json)$/i.test(path.basename(dest))) throw new Error('Use a filename beginning with handover- inside the scan results folder.')
-      const body = format === 'html' ? handoverHtml(data) : JSON.stringify(data, null, 2) + '\n'
-      const tmp = `${dest}.${crypto.randomBytes(6).toString('hex')}.tmp`
-      try { await fs.promises.writeFile(tmp, body, { flag: 'wx' }); await fs.promises.rename(tmp, dest) }
-      finally { await fs.promises.rm(tmp, { force: true }).catch(() => undefined) }
+      // Never into the evidence, never over a scan log, manifest, notes or another operational file.
+      const problem = exportDestinationProblem(dest, [data.scan.config], { ownName: /^handover[-.].*\.(html|json)$/i, inResults: 'Use a filename beginning with handover- inside the scan results folder.' })
+      if (problem) throw new Error(problem)
+      await writeWhole(dest, format === 'html' ? handoverHtml(data) : JSON.stringify(data, null, 2) + '\n')
       exported.add(dest)
       return { ok: true, path: dest }
     } catch (e: any) { return { ok: false, error: e.message } }

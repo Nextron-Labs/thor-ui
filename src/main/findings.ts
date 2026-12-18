@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
-import { containsAll, containsPart, filterKey, lowerParts, MAX_FILTERS, parseFilterText, searchTerms } from '../shared/triage'
+import { plural } from '../shared/format'
+import { containsAll, containsPart, filterKey, filterLabel, lowerParts, MAX_FILTERS, parseFilterText, searchTerms } from '../shared/triage'
 import { MAX_MARKS } from './triage'
-import type { ExclusionFilter, ExclusionFilterInfo, FindingPage, FindingQuery, FindingRow, FindingSort, MarkRef, Severity } from '../shared/types'
+import type { ExclusionFilter, ExclusionFilterInfo, FilterSetPreview, FindingPage, FindingQuery, FindingRow, FindingSort, MarkRef, Severity } from '../shared/types'
 
 interface Entry {
   row: FindingRow
@@ -404,13 +405,129 @@ export class FindingStore {
     return { ok: true, filter: this.info(f), duplicate: false, newlyHidden, newlyHiddenBySeverity, kept }
   }
 
+  /**
+   * What a set of filters would do if it were added now, without adding it: which of its texts are filters already, and for each new
+   * one how many findings contain it. `wouldHide` counts each finding once that is in the list now and that one of the new filters at
+   * least would take out of it (a relevant finding stays: `kept`).
+   */
+  previewFilters(texts: string[]): FilterSetPreview {
+    const have = new Set(this.filters.map((f) => filterKey(f.text)))
+    const seen = new Set<string>()
+    const existing: string[] = []
+    const fresh: { text: string; parts: string[]; hides: number; bySeverity: Record<Severity, number> }[] = []
+    for (const t of texts) {
+      const parsed = parseFilterText(t)
+      if (!parsed.ok) continue
+      const key = filterKey(parsed.text)
+      if (seen.has(key)) continue
+      seen.add(key)
+      if (have.has(key)) existing.push(parsed.text)
+      else fresh.push({ text: parsed.text, parts: lowerParts(parsed.text), hides: 0, bySeverity: noSeverity() })
+    }
+    let wouldHide = 0
+    const wouldHideBySeverity = noSeverity()
+    let kept = 0
+    const marked = this.marks.size > 0
+    if (fresh.length > 0) {
+      for (const e of this.entries) {
+        let hit = false
+        for (const f of fresh) {
+          if (!containsAll(e.search, e.hashes, f.parts)) continue
+          f.hides++
+          f.bySeverity[e.row.severity]++
+          hit = true
+        }
+        if (!hit) continue
+        if (marked && this.marks.has(e.key)) kept++
+        else if (e.hid === 0) {
+          wouldHide++
+          wouldHideBySeverity[e.row.severity]++
+        }
+      }
+    }
+    return {
+      fresh: fresh.map(({ text, hides, bySeverity }) => ({ text, hides, bySeverity })),
+      existing,
+      wouldHide,
+      wouldHideBySeverity,
+      kept,
+      room: Math.max(0, MAX_FILTERS - this.filters.length),
+      findings: this.entries.length
+    }
+  }
+
+  /**
+   * Adds several filters in one step (an imported set): all of them or none. Texts that are filters already, or that come twice, are
+   * skipped. Refused, with nothing added, when a text is not a filter or the scan would hold more than MAX_FILTERS.
+   */
+  addFilters(
+    list: { text: string; id: string; createdAt: string }[]
+  ): { ok: true; added: ExclusionFilterInfo[]; skipped: number; newlyHidden: number; newlyHiddenBySeverity: Record<Severity, number>; kept: number } | { ok: false; error: string } {
+    const have = new Set(this.filters.map((f) => filterKey(f.text)))
+    const fresh: Filter[] = []
+    let skipped = 0
+    for (const item of list) {
+      const parsed = parseFilterText(item.text)
+      if (!parsed.ok) return { ok: false, error: `“${filterLabel(item.text)}” is not a filter: ${parsed.error}` }
+      const key = filterKey(parsed.text)
+      if (have.has(key)) {
+        skipped++
+        continue
+      }
+      have.add(key)
+      fresh.push({ id: item.id, text: parsed.text, parts: lowerParts(parsed.text), createdAt: item.createdAt, hits: [], sev: noSeverity() })
+    }
+    if (this.filters.length + fresh.length > MAX_FILTERS) {
+      return { ok: false, error: `This scan has ${plural(this.filters.length, 'filter')} and would get ${fresh.length} more: a scan holds at most ${MAX_FILTERS}. Remove some first.` }
+    }
+    let newlyHidden = 0
+    const newlyHiddenBySeverity = noSeverity()
+    let kept = 0
+    const marked = this.marks.size > 0
+    if (fresh.length > 0) {
+      for (let seq = 0; seq < this.entries.length; seq++) {
+        const e = this.entries[seq]
+        const before = e.hid
+        for (const f of fresh) {
+          if (!containsAll(e.search, e.hashes, f.parts)) continue
+          f.hits.push(seq)
+          f.sev[e.row.severity]++
+          e.hid++
+        }
+        if (e.hid === before) continue
+        if (marked && this.marks.has(e.key)) kept++
+        else if (before === 0) {
+          newlyHidden++
+          newlyHiddenBySeverity[e.row.severity]++
+        }
+      }
+      this.filters.push(...fresh)
+      this.touch()
+    }
+    return { ok: true, added: fresh.map((f) => this.info(f)), skipped, newlyHidden, newlyHiddenBySeverity, kept }
+  }
+
   removeFilter(id: string): boolean {
-    const i = this.filters.findIndex((f) => f.id === id)
-    if (i < 0) return false
-    for (const seq of this.filters[i].hits) this.entries[seq].hid--
-    this.filters.splice(i, 1)
+    return this.removeFilters([id]) > 0
+  }
+
+  /** Removes the filters with these ids (an import that is undone); ids that are not there any more are passed over. Returns how many went. */
+  removeFilters(ids: Iterable<string>): number {
+    const gone = new Set(ids)
+    const keep: Filter[] = []
+    let n = 0
+    for (const f of this.filters) {
+      if (!gone.has(f.id)) {
+        keep.push(f)
+        continue
+      }
+      for (const seq of f.hits) this.entries[seq].hid--
+      n++
+    }
+    if (n === 0) return 0
+    this.filters = keep
     this.touch()
-    return true
+    return n
   }
 
   /** Removes every filter. Returns how many there were. */

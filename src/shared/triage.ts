@@ -35,6 +35,13 @@ export const searchTerms = (q: string): string[] =>
     .filter(Boolean)
     .map((t) => foldText(t).toLowerCase())
 
+/** The parts a text breaks into (see SEPARATORS), each folded and trimmed, empty ones left out. Short ones are still there. */
+export const filterPieces = (raw: string): string[] =>
+  String(raw ?? '')
+    .split(SEPARATORS)
+    .map((p) => foldText(p).trim())
+    .filter(Boolean)
+
 export type FilterText = { ok: true; text: string; parts: string[] } | { ok: false; error: string }
 
 /**
@@ -42,10 +49,7 @@ export type FilterText = { ok: true; text: string; parts: string[] } | { ok: fal
  * the list of filters is what hides findings. Case is kept for display; matching ignores it.
  */
 export function parseFilterText(raw: string): FilterText {
-  const pieces = String(raw ?? '')
-    .split(SEPARATORS)
-    .map((p) => foldText(p).trim())
-    .filter(Boolean)
+  const pieces = filterPieces(raw)
   const usable = pieces.filter((p) => p.length >= MIN_PART_CHARS)
   if (usable.length === 0) return { ok: false, error: pieces.length > 0 ? `Use at least ${MIN_PART_CHARS} characters.` : 'There is no text to filter out.' }
   const seen = new Set<string>()

@@ -1,8 +1,10 @@
 import type { ChildProcess } from 'node:child_process'
+import crypto from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
 import { showFlags, thorSaid } from '../shared/customFlags'
+import type { FilterSet } from '../shared/filterSet'
 import { filterKey, MAX_FILTERS, searchTerms } from '../shared/triage'
 import { formatBytes, formatDuration } from '../shared/format'
 import { ALREADY_RUNNING, runsAlone } from '../shared/mode'
@@ -12,6 +14,9 @@ import type {
   AddFilterResult,
   CrossScanQuery,
   CrossScanResult,
+  ExclusionFilter,
+  FilterImportPreview,
+  FilterImportResult,
   NoteState,
   FindingDetail,
   FindingPage,
@@ -1540,6 +1545,80 @@ export class RunManager extends EventEmitter {
     if (!h) return undefined
     if (h.store.clearFilters() > 0) this.saveTriage(h)
     return this.triageState(h)
+  }
+
+  /** Removes several filters at once, and saves once: the Undo of an import. */
+  removeFilters(id: string, ids: string[]): TriageState | undefined {
+    const h = this.runs.get(id)
+    if (!h) return undefined
+    if (h.store.removeFilters(ids) > 0) this.saveTriage(h)
+    return this.triageState(h)
+  }
+
+  /** The filters of a scan as they are saved, for an export, and the scan they belong to. */
+  filtersOf(id: string): { filters: ExclusionFilter[]; config: RunConfig } | undefined {
+    const h = this.runs.get(id)
+    return h && { filters: h.store.snapshot().filters, config: h.summary.config }
+  }
+
+  /** Filter sets that were read and previewed, waiting for Import or Cancel. Import applies exactly what was shown. */
+  private pendingImports = new Map<string, { runId: string; set: FilterSet; file: string }>()
+
+  /**
+   * What a filter set that was read and checked would do in this scan: shown before anything is applied. The set is kept under a token
+   * until it is imported (or another one is read).
+   */
+  previewFilterImport(id: string, set: FilterSet, file: string): FilterImportPreview | undefined {
+    const h = this.runs.get(id)
+    if (!h) return undefined
+    const token = crypto.randomBytes(12).toString('hex')
+    // A preview that was never answered is forgotten after a few others: one person reads one file at a time.
+    while (this.pendingImports.size >= 8) this.pendingImports.delete(this.pendingImports.keys().next().value as string)
+    this.pendingImports.set(token, { runId: id, set, file })
+    const p = h.store.previewFilters(set.filters.map((f) => f.text))
+    return {
+      ...p,
+      token,
+      file,
+      ...(set.name ? { name: set.name } : {}),
+      ...(set.description ? { description: set.description } : {}),
+      ...(set.appVersion ? { appVersion: set.appVersion } : {}),
+      ...(set.exportedAt ? { exportedAt: set.exportedAt } : {}),
+      total: set.filters.length,
+      repeated: set.repeated
+    }
+  }
+
+  /** Drops a previewed set that will not be imported. */
+  cancelFilterImport(token: string) {
+    this.pendingImports.delete(token)
+  }
+
+  /**
+   * Adds the filters of a previewed set to the scan, in one step: merged with the filters it has (never replacing them), each text once,
+   * saved once. The findings are counted again here: a running scan has more of them than when the preview was made.
+   */
+  importFilters(id: string, token: string): FilterImportResult {
+    const pending = this.pendingImports.get(token)
+    const h = this.runs.get(id)
+    if (!pending || pending.runId !== id) return { ok: false, error: 'This import is not available any more. Choose Import again.' }
+    if (!h) return { ok: false, error: 'This scan is not available.' }
+    const now = new Date().toISOString()
+    // A filter keeps the time it was first made, when the file says it: it is the same filter, used again in another case.
+    const r = h.store.addFilters(pending.set.filters.map((f) => ({ text: f.text, id: newId(), createdAt: f.createdAt ?? now })))
+    if (!r.ok) return { ok: false, error: r.error, file: pending.file, state: this.triageState(h) }
+    this.pendingImports.delete(token)
+    if (r.added.length > 0) this.saveTriage(h)
+    return {
+      ok: true,
+      added: r.added.map((f) => f.id),
+      skipped: r.skipped,
+      newlyHidden: r.newlyHidden,
+      newlyHiddenBySeverity: r.newlyHiddenBySeverity,
+      kept: r.kept,
+      file: pending.file,
+      state: this.triageState(h)
+    }
   }
 
   /**

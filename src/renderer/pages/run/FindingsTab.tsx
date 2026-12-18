@@ -2,7 +2,7 @@ import { CircleAlert, CircleCheck, Eye, ListFilter, Radar, Search, Star, StickyN
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { visibleText } from '../../../shared/evidenceText'
 import { formatCount, plural } from '../../../shared/format'
-import type { ExclusionFilterInfo, FindingRow, FindingSort, RunSummary, Severity } from '../../../shared/types'
+import type { ExclusionFilterInfo, FilterImportPreview, FindingRow, FindingSort, RunSummary, Severity } from '../../../shared/types'
 import { useFindingPages } from '../../lib/useFindingPages'
 import { useFailedNotes } from '../../lib/noteDrafts'
 import { useTriage } from '../../lib/useTriage'
@@ -16,6 +16,7 @@ import { FilterChips } from '../../ui/Chips'
 import { EmptyState } from '../../ui/EmptyState'
 import { Ic } from '../../ui/Ic'
 import { bySeverityText, ExclusionPanel, HiddenButton } from './ExclusionFilters'
+import { ExportFiltersDialog, ImportPreviewDialog, ImportRefusedDialog } from './FilterSetDialogs'
 import { FindingGrid, type GridPlace, type PanelTab } from './FindingGrid'
 import { FindingPanel } from './FindingPanel'
 import { SelectionMenu } from './SelectionMenu'
@@ -191,7 +192,7 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
 
   // What the reader decided about this scan's findings (what to hide, what is relevant). The main process applies it to every finding.
   const triage = useTriage(id, total)
-  const { addFilter, removeFilter, clearFilters, setRelevant } = triage
+  const { addFilter, removeFilter, clearFilters, removeFilters, applyImport, setRelevant } = triage
   const failedNotes = useFailedNotes(id)
   const rev = triage.state?.rev ?? 0
   const [filtersOpen, setFiltersOpen] = useState(saved?.filtersOpen ?? false)
@@ -226,6 +227,8 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
     setWithNotes(false)
     setReviewing(null)
     setFiltersOpen(false)
+    setExportOpen(false)
+    setImporting(null)
   }, [id])
   // Kept for when this scan's findings are looked at again.
   useEffect(() => {
@@ -486,6 +489,52 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
       }
     })
   }, [triage.state, clearFilters, addFilter, say, reopen])
+  /**
+   * Filter sets. Export writes this scan's filters to a file; Import reads one, checks all of it and shows what it would do before
+   * anything is applied, then adds its new filters in one step, with one Undo for the whole import.
+   */
+  const [exportOpen, setExportOpen] = useState(false)
+  const [importing, setImporting] = useState<{ preview: FilterImportPreview; busy?: boolean; error?: string } | { refused: string; file?: string } | null>(null)
+  const startImport = useCallback(async () => {
+    const r = await window.lab.importFilters(id)
+    if ('cancelled' in r) return
+    if ('error' in r) setImporting({ refused: r.error, file: r.file })
+    else setImporting({ preview: r.preview })
+  }, [id])
+  const closeImport = useCallback(() => {
+    if (importing && 'preview' in importing) void window.lab.cancelFilterImport(importing.preview.token)
+    setImporting(null)
+  }, [importing])
+  const runImport = useCallback(async () => {
+    if (!importing || !('preview' in importing)) return
+    const { preview } = importing
+    setImporting({ preview, busy: true })
+    const r = await applyImport(preview.token)
+    reopen(r.state?.rev)
+    if (!r.ok) return setImporting({ preview, error: r.error ?? 'The filters could not be imported.' })
+    setImporting(null)
+    const added = r.added ?? []
+    const from = preview.name ? `“${preview.name}”` : preview.file
+    const skipped = (r.skipped ?? 0) > 0 ? ` ${plural(r.skipped ?? 0, 'filter')} ${r.skipped === 1 ? 'was' : 'were'} set already.` : ''
+    const kept = r.kept ?? 0
+    const keptText = kept > 0 ? ` ${plural(kept, 'relevant finding')} contain${kept === 1 ? 's' : ''} their text and ${kept === 1 ? 'stays' : 'stay'} in the list.` : ''
+    const hid = r.newlyHidden ?? 0
+    const levels = r.newlyHiddenBySeverity ? bySeverityText(r.newlyHiddenBySeverity) : ''
+    say({
+      tone: (r.newlyHiddenBySeverity?.Alert ?? 0) > 0 ? 'warning' : 'info',
+      text: (
+        <>
+          Imported {plural(added.length, 'filter')} from {from}.{' '}
+          {hid > 0 ? `They hide ${plural(hid, 'finding')}${levels ? ` (${levels})` : ''}.` : 'They hide no finding yet.'}
+          {keptText}
+          {isActive(run.state) ? ' Findings that arrive and contain their text are hidden too.' : ''}
+          {skipped}
+        </>
+      ),
+      undo: async () => reopen((await removeFilters(added))?.rev),
+      filters: true
+    })
+  }, [importing, applyImport, removeFilters, say, reopen, run.state])
   /** Marks a finding relevant or takes the mark off, by its number and its key. A refusal (it is not that finding any more) is said. */
   const mark = useCallback(
     async (seq: number, on: boolean, key?: string) => {
@@ -727,8 +776,15 @@ export function FindingsTab({ run, initialFinding, initialKey }: { run: RunSumma
           onReview={review}
           onRemove={removeOne}
           onClear={() => setConfirmAll(true)}
+          onImport={() => void startImport()}
+          onExport={() => setExportOpen(true)}
         />
       )}
+      {exportOpen && <ExportFiltersDialog runId={id} count={triage.state?.filters.length ?? 0} onClose={() => setExportOpen(false)} />}
+      {importing && 'preview' in importing && (
+        <ImportPreviewDialog preview={importing.preview} running={isActive(run.state)} busy={!!importing.busy} error={importing.error} onImport={() => void runImport()} onClose={closeImport} />
+      )}
+      {importing && 'refused' in importing && <ImportRefusedDialog file={importing.file} error={importing.refused} onClose={() => setImporting(null)} />}
       {/* A message about what was just done, between the filter bar and the list. It stays for a moment and folds away. */}
       <div className="fnotice" data-open={noticeOpen || undefined} data-noselmenu>
         <div className="fnotice__clip">

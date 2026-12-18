@@ -264,6 +264,63 @@ export interface AddFilterResult {
   kept?: number
 }
 
+/** What the filters of a set would do in a scan if they were added now (see FindingStore.previewFilters). */
+export interface FilterSetPreview {
+  /** The filters that are not set in this scan yet, with the findings that contain each, relevant ones included. */
+  fresh: { text: string; hides: number; bySeverity: Record<Severity, number> }[]
+  /** Texts of the set that are filters of this scan already: skipped. */
+  existing: string[]
+  /** Findings in the list now that the new filters would take out of it, each counted once. */
+  wouldHide: number
+  wouldHideBySeverity: Record<Severity, number>
+  /** Relevant findings that contain the text of a new filter: they stay in the list. */
+  kept: number
+  /** How many more filters the scan can hold. */
+  room: number
+  /** The findings of the scan so far. */
+  findings: number
+}
+
+/** A filter set that was read and checked, and what it would do in the scan: shown before anything is applied. */
+export interface FilterImportPreview extends FilterSetPreview {
+  /** Names this read of the file in the main process: Import applies exactly what was previewed. */
+  token: string
+  /** The file name, without its folder. */
+  file: string
+  name?: string
+  description?: string
+  appVersion?: string
+  exportedAt?: string
+  /** Filters in the file, each counted once. */
+  total: number
+  /** Filters the file holds more than once. */
+  repeated: number
+}
+
+export type FilterImportOpen = { cancelled: true } | { error: string; file?: string } | { preview: FilterImportPreview }
+
+export interface FilterImportResult {
+  ok: boolean
+  error?: string
+  /** The ids of the filters the import added: Undo removes these. */
+  added?: string[]
+  /** Texts of the set that were filters already. */
+  skipped?: number
+  newlyHidden?: number
+  newlyHiddenBySeverity?: Record<Severity, number>
+  kept?: number
+  file?: string
+  state?: TriageState
+}
+
+export interface FilterExportResult {
+  ok?: boolean
+  cancelled?: boolean
+  error?: string
+  path?: string
+  count?: number
+}
+
 /** What the saved metadata remembers about a relevant finding, so that the file can be read without the log. */
 export interface MarkRef {
   time: string

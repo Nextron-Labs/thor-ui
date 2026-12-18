@@ -1385,7 +1385,9 @@ a.statusbar__item:focus-visible {
   flex: 1 1 100%;
   margin: 0;
 }
-.xpanel__head > .btn {
+.xpanel__tools {
+  display: flex;
+  gap: var(--s-2);
   margin-left: auto;
 }
 .xpanel__empty,
@@ -1597,6 +1599,92 @@ a.statusbar__item:focus-visible {
 .source-health .break-anywhere { overflow-wrap: anywhere; min-width: 0; }
 .analyst-note { width: 100%; resize: vertical; min-height: 160px; }
 .note-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s-3); margin-top: var(--s-3); }
+/* Filter sets: export and the preview of an import. Everything from a file is text. */
+.dialog--filterset {
+  width: min(620px, 94vw);
+  max-height: 90vh;
+  overflow-y: auto;
+}
+.fset-form {
+  display: grid;
+  gap: var(--s-3);
+}
+.fset-form p {
+  margin: 0;
+}
+.fset-source {
+  display: grid;
+  gap: var(--s-1);
+}
+.fset-file {
+  color: var(--text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.fset-desc {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.fset-effect strong {
+  color: var(--text);
+}
+.fset-list {
+  display: grid;
+  gap: var(--s-1);
+}
+.fset-list__head {
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.fset-list ul,
+.fset-existing ul {
+  display: grid;
+  gap: 2px;
+  max-height: 220px;
+  margin: 0;
+  padding: var(--s-1);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-2);
+  list-style: none;
+}
+.fset-list li,
+.fset-existing li {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-height: 26px;
+  padding: 0 var(--s-2);
+  border-radius: var(--r-1);
+}
+.fset-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fset-text code {
+  font: 13px/20px var(--font-mono);
+  color: var(--text);
+}
+/* A filter that would take Warnings or Alerts with it: to be looked at before it is imported. */
+.fset-list li[data-serious] {
+  background: var(--warning-bg);
+}
+.fset-list li[data-serious] .xchip__n {
+  background: none;
+  color: var(--warning);
+  font-weight: 600;
+}
+.fset-existing summary {
+  cursor: default;
+  color: var(--text-2);
+}
+.fset-existing ul {
+  margin-top: var(--s-1);
+}
 .handover-form { display: grid; gap: var(--s-3); }
 .handover-form p { margin: 0; }
 .handover-format { display: grid; gap: var(--s-1); }

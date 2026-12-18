@@ -40,7 +40,7 @@ Select text anywhere in the findings, in the list or in the details of one. A sm
 - Not THOR's score or level. Selecting the score, the level or the number of reasons offers nothing.
 - A selection over several lines of a row, or on both sides of the "…" of a shortened path, becomes several parts. A finding is hidden when it contains all of them.
 - Only the text of a finding offers Filter out. The labels and headings of the details do not.
-- In a finished scan, a text that no finding contains is not kept (it would hide nothing). While a scan runs it is, for the findings still to come.
+- In a finished scan, a text that no finding contains is not kept (it would hide nothing). While a scan runs it is, for the findings still to come. A filter that comes with an [imported filter set](#reuse-filters-across-cases) is always kept.
 
 **A filter can hide more than you expect.** A finding is hidden when the text is in *any* of its reasons, also when another rule is its main reason. In the scan above, hiding the rule "WinSxS Executable File Creation By Non-System Process" also took 8 Warnings of a malware persistence rule with it. That is why:
 
@@ -64,6 +64,7 @@ The **Hidden** button in the filter bar says how many findings the text filters 
 - A field in that list takes a typed or pasted text. That is also how to set a filter without the pointer.
 - **Remove all** (it asks first) and **Undo** are there too.
 - Removing a filter lists its findings again, unless another filter hides them.
+- **Import…** and **Export…** take the filters from one case to the next ([below](#reuse-filters-across-cases)).
 
 ### Relevant
 
@@ -137,6 +138,68 @@ The decisions are in `triage.json` in the scan's folder, next to `run.json`:
 - When the decisions cannot be saved (a read-only folder or share, a full disk), a banner above the list says so for as long as it is so, with **Try again**. The marks and filters hold until the app is closed.
 
 Copy the scan's folder and the decisions come with it.
+
+### Reuse filters across cases
+
+The same noise comes back in every case: administration tools, the component store, the files of the collector. Take the filters of one case to the next instead of setting them again one by one.
+
+![The preview of an import](screenshots/50-triage-import-preview.png)
+
+*The filters of the scan of one Windows image, about to be imported into the scan of another (two real scans). One filter would take 552 Warnings with it, and is marked.*
+
+**Export.** In the list of filters (the **Hidden** button), **Export…** writes the text filters of the scan to a `<name>.thor-filters.json` file. A name and a short description are optional.
+
+- Relevant marks and analyst notes are not exported. They belong to one case, and name findings by the hash of their record.
+- The save dialog chooses the place. An export into the evidence directory of a scan is refused, also through a link. Inside a scan's results folder only a name that ends in `.thor-filters.json` is taken, so no file of a scan is ever replaced.
+- The file is plain JSON, small enough to send by e-mail or keep in a Git repository. A filter of several parts (a finding must contain all of them) is a list:
+
+```json
+{
+  "format": "thor-ui-filters",
+  "version": 1,
+  "name": "Windows client noise",
+  "description": "Administration tools and component store files",
+  "appVersion": "0.8.0",
+  "exportedAt": "2026-12-18T11:18:02.000Z",
+  "filters": [
+    {
+      "text": "WinSCP - Potential Exfiltration Tool IOC",
+      "createdAt": "2026-12-18T11:16:40.000Z"
+    },
+    {
+      "text": [
+        "\\Windows\\WinSxS\\",
+        "WerFault.exe"
+      ],
+      "createdAt": "2026-12-18T11:17:05.000Z"
+    }
+  ]
+}
+```
+
+**Import.** **Import…** reads such a file into the scan that is open, finished or still running. Nothing is applied before you have seen what it would do:
+
+- how many filters are new, and how many are set in the scan already (skipped; case does not matter);
+- how many findings the new filters would hide, by level ("would hide 1,760 findings: 552 Warnings, 1,208 Notices"), and what each filter hides;
+- a warning when Warnings or Alerts are among them, with those filters marked. A broad text can hide real malware, in this case as in the last one;
+- the name and description of the set, and which version of THOR UI exported it, and when.
+
+**Import** then adds the new filters to the ones the scan has. It never replaces them.
+
+- One **Undo** in the message takes the whole import back.
+- Relevant findings stay in the list, as with any filter.
+- The filters are saved in `triage.json`, like typed ones.
+- A filter that hides nothing in this scan is added all the same, so that the set stays whole when you export it again.
+- Importing the same file again adds nothing, and says so.
+
+**The file is checked whole before anything is applied.** It is refused, with the reason and with nothing changed, when:
+
+- it is damaged, or is not a filter set (a scan's `triage.json` is named as such);
+- it was written by a newer version of THOR UI: update THOR UI to import it;
+- it holds more than 200 filters, or more than the scan has room for;
+- one of its filters could not be typed in the list of filters: shorter than three characters, a line break in a part, more than 8 parts or 1,000 characters. The message names the filter by its number.
+
+Everything a file holds (the texts, the name, the description) is shown as plain text.
 
 **Speed.** Everything is done in the main process, over every finding of the scan, not over the rows on screen. A filter looks at each finding once when it is set (a million synthetic findings: 0.4 s) and once more for every finding that arrives. Marking or removing something does not sort the scan again.
 

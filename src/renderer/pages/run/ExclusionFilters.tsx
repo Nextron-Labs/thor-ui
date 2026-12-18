@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Plus, X } from 'lucide-react'
+import { Download, Eye, EyeOff, Plus, Upload, X } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { formatCount, plural } from '../../../shared/format'
 import { filterLabel, parseFilterText } from '../../../shared/triage'
@@ -94,7 +94,9 @@ export function ExclusionPanel({
   onAdd,
   onReview,
   onRemove,
-  onClear
+  onClear,
+  onImport,
+  onExport
 }: {
   id: string
   state: TriageState
@@ -104,6 +106,10 @@ export function ExclusionPanel({
   onReview(f: ExclusionFilterInfo): void
   onRemove(f: ExclusionFilterInfo): void
   onClear(): void
+  /** Reads a filter set file into this scan (a preview first). */
+  onImport(): void
+  /** Writes this scan's filters to a filter set file. */
+  onExport(): void
 }) {
   const [text, setText] = useState('')
   const [error, setError] = useState<string | undefined>()
@@ -127,11 +133,27 @@ export function ExclusionPanel({
           <span role="status">{filters.length === 0 ? 'No filters.' : `${plural(hidden, 'finding')} hidden by ${plural(filters.length, 'filter')}.`}</span> A finding that contains the text of a filter is left out of the list.
           Findings you marked relevant are never left out.
         </p>
-        {filters.length > 1 && (
-          <Button variant="ghost" size="sm" onClick={onClear}>
-            Remove all
+        <div className="xpanel__tools">
+          {/* Filter sets: the filters of one case, used again in the scans of the next ones. */}
+          <Button size="sm" icon={Upload} onClick={onImport} title="Add the filters of a filter set file (.thor-filters.json) to this scan. You see what they would hide first.">
+            Import…
           </Button>
-        )}
+          <Button
+            size="sm"
+            icon={Download}
+            onClick={onExport}
+            disabled={filters.length === 0}
+            reason="There is no filter to export yet. Set one first."
+            title="Write the filters of this scan to a file, to import into the scans of other cases"
+          >
+            Export…
+          </Button>
+          {filters.length > 1 && (
+            <Button variant="ghost" size="sm" onClick={onClear}>
+              Remove all
+            </Button>
+          )}
+        </div>
       </div>
       {filters.length === 0 ? (
         <p className="muted xpanel__empty">Select text in the list or in the details of a finding and choose <strong>Filter out</strong>: every finding that contains it is hidden. You can also type a text below.</p>
