@@ -15,7 +15,7 @@ A desktop app for Windows, Linux and macOS that runs and watches THOR 11 scans o
 > [!IMPORTANT]
 > THOR UI needs **THOR 11**. THOR 10 is not supported: scans may not start, or may show no findings. See [THOR versions](#thor-versions).
 
-https://github.com/user-attachments/assets/c2771cc7-400c-45b5-8f4c-e29f140583c3
+https://github.com/user-attachments/assets/3f611c5e-2026-4c0f-8788-c5ab2c84e103
 
 A five-minute tour (no sound): a Windows 11 disk image is mounted read-only and scanned with real THOR. Nothing is mocked.
 
