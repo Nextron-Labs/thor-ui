@@ -17,7 +17,7 @@ A desktop app for Windows, Linux and macOS that runs and watches THOR 11 scans o
 
 https://github.com/user-attachments/assets/3f611c5e-2026-4c0f-8788-c5ab2c84e103
 
-A five-minute tour (no sound): a Windows 11 disk image is mounted read-only and scanned with real THOR. Nothing is mocked.
+A seven-minute tour of THOR UI 0.9.1 (no sound): files from a Windows 11 system are scanned with real THOR. Nothing is mocked.
 
 ## Quick start
 
@@ -76,7 +76,7 @@ Get-Partition -DiskNumber $disk.Number | Format-Table PartitionNumber, DriveLett
 - A partition without a drive letter gets one with `Add-PartitionAccessPath -DiskNumber $disk.Number -PartitionNumber <n> -AssignDriveLetter`.
 - Raw images, E01 and VMDK need a tool such as Arsenal Image Mounter. Mount them read-only.
 
-**macOS** (raw images: `.raw`, `.dd`, `.img`), as in the video:
+**macOS** (raw images: `.raw`, `.dd`, `.img`):
 
 ```bash
 # optional: compare with the hash of the acquisition
